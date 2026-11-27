@@ -359,3 +359,13 @@ img.thumb, img.card-img, .img-box img { mix-blend-mode: multiply; }
 @media (max-width: 700px) {
   .sell-extras { grid-template-columns: 1fr; }
 }
+
+/* Perecederos en cuadrícula */
+.per-grid { max-height: 62vh; overflow: auto; margin: 10px 0; padding: 2px; }
+.per-cell { display: flex; flex-direction: column; gap: 6px; }
+.per-cell .tile { width: 100%; }
+.per-cell .per-price { width: auto; font-size: .78rem; }
+.tile-price small { font-weight: 600; font-size: .75em; color: var(--muted); }
+/* Vista previa como cajero */
+#previewBar { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; padding: 8px 12px; background: #f59e0b; color: #1f2933; font-size: .9rem; }
+#previewBar .btn { background: #fff; }

@@ -39,7 +39,17 @@ const PERMS = [
   ['settings', 'Configurar negocio, terminal y respaldos'],
 ];
 const DEFAULT_CASHIER_PERMS = { free_amount: true, cash_cut: true, returns: true };
-const me = () => (sync.status.loggedIn ? S.staff.find((x) => x.id === sync.userId()) || null : null);
+const realMe = () => (sync.status.loggedIn ? S.staff.find((x) => x.id === sync.userId()) || null : null);
+// Vista previa: el administrador ve la app con los permisos de un cajero. No se guarda nada mientras dura.
+const previewStaff = () => (S.previewAs && realMe()?.role === 'admin' ? S.staff.find((x) => x.id === S.previewAs && !x.deleted) || null : null);
+const me = () => previewStaff() || realMe();
+class PreviewBlocked extends Error {}
+function blockInPreview() {
+  if (!previewStaff()) return;
+  toast(`Vista previa como ${previewStaff().name || previewStaff().email}: esta acción sí está permitida, pero no se guarda nada`, 'ok');
+  throw new PreviewBlocked('vista previa');
+}
+addEventListener('unhandledrejection', (e) => { if (e.reason instanceof PreviewBlocked) e.preventDefault(); });
 // local: sin nube (dueño, todo permitido) · locked: dispositivo ligado a la nube sin sesión
 // pending: esperando descargar permisos · noaccess: usuario sin alta o desactivado · ok
 function accessMode() {
@@ -369,7 +379,7 @@ function withHistory(pairs, ctx = {}) {
   }
   return [...pairs, ...extra];
 }
-async function saveMany(pairs, ctx) { await db.saveMany(withHistory(pairs, ctx)); sync.schedule(); await refresh(); }
+async function saveMany(pairs, ctx) { blockInPreview(); await db.saveMany(withHistory(pairs, ctx)); sync.schedule(); await refresh(); }
 
 async function initDevice() {
   let d = await db.getMeta('device');
@@ -383,6 +393,7 @@ async function initDevice() {
   if (!S.settings.business_name || S.settings.business_name === 'Mi Negocio') { S.settings.business_name = DEFAULT_NAME; await db.setMeta('settings', S.settings); }
 }
 async function nextFolio(kind) {
+  blockInPreview(); // en vista previa no se gastan folios
   S.device.counter += 1;
   await db.setMeta('device', S.device);
   return `${kind}${S.device.prefix}-${String(S.device.counter).padStart(5, '0')}`;
@@ -436,7 +447,16 @@ function renderSyncBadge(st) {
   b.title = st.error || (st.lastSync ? `Última sincronización: ${dateTime(st.lastSync)}` : '');
 }
 
+function renderPreviewBar() {
+  let bar = $('#previewBar');
+  const p = previewStaff();
+  if (!p) { bar?.remove(); document.body.classList.remove('previewing'); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'previewBar'; document.body.prepend(bar); }
+  document.body.classList.add('previewing');
+  bar.innerHTML = `<span>Vista previa como <b>${esc(p.name || p.email)}</b> · no se guarda nada</span><button class="btn sm" data-action="preview-exit">Volver a administrador</button>`;
+}
 function render() {
+  renderPreviewBar();
   $('#brand').textContent = S.settings.business_name || DEFAULT_NAME;
   const mode = accessMode();
   const locked = !['local', 'ok'].includes(mode);
@@ -622,6 +642,7 @@ function choosePay(method, total) {
 }
 
 async function payWithPoint(total) {
+  blockInPreview(); // en vista previa nunca se manda un cobro real a la terminal
   const box = $('#payDetail');
   const ext = `POS-${S.device.prefix}-${Date.now()}`;
   let order;
@@ -778,14 +799,18 @@ function perishablesModal() {
   const edit = can('products_edit');
   openModal(`<h2>Perecederos <small class="muted">· venta por kilo</small></h2>
     ${list.length ? `<input type="search" id="perSearch" placeholder="Buscar…">` : ''}
-    <div class="per-list">${list.map((p) => `<div class="per-row" data-name="${esc(norm(p.name))}">
-      <button class="per-main" data-action="bulk-add" data-id="${p.id}">${imgTag(p, 'thumb') || '<span class="thumb empty"></span>'}
-        <span><b>${esc(p.name)}</b><br><small class="muted">${S.tracked.has(p.id) ? `Existencia ${kgFmt(stockOf(p.id))}` : 'Toca para vender a granel'}</small></span></button>
-      ${edit ? `<label class="per-price">$/kg<input class="num perPrice" data-id="${p.id}" inputmode="decimal" value="${Number(p.price).toFixed(2)}"></label>` : `<b class="per-price">${fmt(p.price)}/kg</b>`}
-    </div>`).join('') || '<p class="muted">Aún no hay productos por kilo. Créalos con la unidad <b>kg</b> (o cambia la unidad de uno existente en <b>Productos → Editar</b>).</p>'}</div>
+    <div class="tiles per-grid">${list.map((p) => { const src = imgSrc(p); return `<div class="per-cell" data-name="${esc(norm(p.name))}">
+      <button class="tile" data-action="bulk-add" data-id="${p.id}" title="${esc(p.name)}">
+        <span class="tile-media ${src ? 'has-photo' : ''}" style="--h:${hueOf(p.name)}"><span class="tile-initials">${esc(initials(p.name))}</span>
+          ${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" data-onerr="tile">` : ''}</span>
+        <span class="tile-body"><span class="tile-name">${esc(p.name)}</span>
+          <span class="tile-foot"><span class="tile-price">${fmt(p.price)}<small>/kg</small></span>${S.tracked.has(p.id) ? `<span class="tile-stock ${isLow(p) ? 'low' : ''}">${kgFmt(stockOf(p.id))}</span>` : ''}</span></span>
+      </button>
+      ${edit ? `<label class="per-price">Precio por kilo<input class="num perPrice" data-id="${p.id}" inputmode="decimal" value="${Number(p.price).toFixed(2)}"></label>` : ''}
+    </div>`; }).join('') || '<p class="muted">Aún no hay productos por kilo. Créalos con la unidad <b>kg</b> (o cambia la unidad de uno existente en <b>Productos → Editar</b>).</p>'}</div>
     ${edit ? '<p class="muted"><small>Los precios se guardan al salir de cada casilla y quedan en el historial de precios.</small></p>' : ''}
     <div class="row gap end wrap">${edit ? '<button class="btn" data-action="bulk-new">+ Nuevo producto por kilo</button>' : ''}<span class="grow"></span><button class="btn ghost" data-action="close">Cerrar</button></div>`, { wide: true });
-  $('#perSearch')?.addEventListener('input', (e) => { const t = norm(e.target.value); $$('.per-row').forEach((r) => { r.style.display = !t || r.dataset.name.includes(t) ? '' : 'none'; }); });
+  $('#perSearch')?.addEventListener('input', (e) => { const t = norm(e.target.value); $$('.per-cell').forEach((r) => { r.style.display = !t || r.dataset.name.includes(t) ? '' : 'none'; }); });
   $$('.perPrice').forEach((el) => el.addEventListener('change', async () => {
     const p = product(el.dataset.id);
     const price = r2(num(el.value));
@@ -1767,6 +1792,7 @@ function ticketAIModal() {
     } catch { toast('No se pudo leer la imagen', 'err'); }
   });
   $('#tkGo').addEventListener('click', async () => {
+    blockInPreview(); // en vista previa no se consume la IA
     $('#tkGo').disabled = true;
     $('#tkStatus').innerHTML = '<p class="center"><span class="spinner"></span> Leyendo el ticket… (puede tardar unos segundos)</p>';
     try {
@@ -2191,6 +2217,37 @@ afterRender.lock = (main) => {
   });
 };
 
+function passwordModal() {
+  if (previewStaff()) return toast('Sal de la vista previa para cambiar tu contraseña', 'err');
+  openModal(`<h2>Cambiar contraseña</h2>
+    <p class="muted">${esc(sync.status.email)}</p>
+    <label>Contraseña actual<input id="pwOld" type="password" autocomplete="current-password"></label>
+    <label>Contraseña nueva<input id="pwNew" type="password" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></label>
+    <label>Repite la contraseña nueva<input id="pwNew2" type="password" autocomplete="new-password"></label>
+    <label class="check"><input type="checkbox" id="pwShow"> Mostrar contraseñas</label>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="pwOk">Cambiar contraseña</button></div>`);
+  $('#pwShow').addEventListener('change', (e) => { $$('#pwOld, #pwNew, #pwNew2').forEach((el) => { el.type = e.target.checked ? 'text' : 'password'; }); });
+  $('#pwOk').addEventListener('click', async () => {
+    const cur = $('#pwOld').value;
+    const next = $('#pwNew').value;
+    if (!cur) return toast('Escribe tu contraseña actual', 'err');
+    if (next.length < 8) return toast('La contraseña nueva debe tener al menos 8 caracteres', 'err');
+    if (next !== $('#pwNew2').value) return toast('Las contraseñas nuevas no coinciden', 'err');
+    const btn = $('#pwOk');
+    btn.disabled = true;
+    btn.textContent = 'Cambiando…';
+    try {
+      await sync.changePassword(cur, next);
+      closeModal();
+      toast('Contraseña cambiada. Úsala la próxima vez que inicies sesión en cualquier dispositivo.', 'ok');
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = 'Cambiar contraseña';
+      toast(e.message, 'err');
+    }
+  });
+}
+
 function userMenu() {
   const mode = accessMode();
   const u = me();
@@ -2199,11 +2256,19 @@ function userMenu() {
       <p class="muted">Para tener cajeros con permisos distintos, conecta Supabase en <b>Ajustes</b> e inicia sesión: el primer usuario queda como administrador.</p>
       <div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>`);
   }
+  if (previewStaff()) {
+    return openModal(`<h2><i class="ic ic-user"></i> Vista previa como ${esc(u.name || u.email)}</h2>
+      <p>Estás viendo la app con los permisos de este cajero. Lo que no puede hacer no aparece; lo que sí puede, funciona pero <b>no se guarda</b>.</p>
+      <div class="row gap end"><button class="btn ghost" data-action="close">Seguir viendo</button><button class="btn primary" data-action="preview-exit">Volver a administrador</button></div>`);
+  }
   const perms = u?.role === 'admin' ? ['Todos (administrador)'] : PERMS.filter(([k]) => u?.permissions?.[k]).map(([, l]) => l);
+  const cashiers = u?.role === 'admin' ? S.staff.filter((x) => x.role !== 'admin' && x.active && !x.deleted) : [];
   openModal(`<h2><i class="ic ic-user"></i> ${esc(u?.name || sync.status.email)}</h2>
     <p>${esc(sync.status.email)} · <span class="badge ${u?.role === 'admin' ? 'received' : 'sent'}">${u?.role === 'admin' ? 'Administrador' : 'Cajero'}</span></p>
     <h3>Puede:</h3><ul class="perm-list"><li>Vender</li>${perms.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
-    <div class="row gap end"><button class="btn ghost" data-action="close">Cerrar</button><button class="btn" data-action="logout">Cambiar de usuario</button></div>`);
+    ${cashiers.length ? `<h3>Ver la app como cajero</h3><p class="muted"><small>Para comprobar sus permisos sin cerrar tu sesión. No se guarda nada mientras lo ves.</small></p>
+      <div class="row gap wrap">${cashiers.map((x) => `<button class="btn sm" data-action="preview-as" data-id="${x.id}">${esc(x.name || x.email)}</button>`).join('')}</div>` : ''}
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button><button class="btn" data-action="password">Cambiar contraseña</button><button class="btn" data-action="logout">Cambiar de usuario</button></div>`);
 }
 
 function viewUsersSection() {
@@ -2219,7 +2284,7 @@ function viewUsersSection() {
       const n = x.role === 'admin' ? 'Todos los permisos' : `${PERMS.filter(([k]) => x.permissions?.[k]).length} de ${PERMS.length} permisos`;
       return `<div class="list-row ${x.active ? '' : 'inactive'}"><div><b>${esc(x.name || x.email)}</b> ${x.id === sync.userId() ? '<small class="muted">(tú)</small>' : ''}<br>
         <small class="muted">${esc(x.email)} · ${x.role === 'admin' ? 'Administrador' : 'Cajero'} · ${n}${x.active ? '' : ' · <b class="low">Desactivado</b>'}</small></div>
-        <button class="btn sm" data-action="staff-edit" data-id="${x.id}">Permisos</button></div>`;
+        <div class="row gap">${x.role !== 'admin' && x.active ? `<button class="btn sm ghost" data-action="preview-as" data-id="${x.id}" title="Ver la app con sus permisos">Ver como</button>` : ''}<button class="btn sm" data-action="staff-edit" data-id="${x.id}">Permisos</button></div></div>`;
     }).join('')}</div>
     <div class="row gap end"><button class="btn primary" data-action="staff-new">+ Nuevo cajero</button></div>
     <p class="muted"><small>Crear usuarios y cambiar permisos necesita internet. Los permisos se guardan en cada dispositivo, así que se respetan aunque se vaya la conexión.</small></p>
@@ -2286,6 +2351,7 @@ function staffModal(x) {
     const btn = $('#stSave');
     btn.disabled = true;
     try {
+      blockInPreview();
       const res = await sync.callFunction('admin-users', body);
       await db.mergeRemote('staff', [res.staff], new Set());
       closeModal();
@@ -2533,10 +2599,23 @@ const actions = {
   },
   'logout': async () => {
     if (!confirm('¿Cerrar la sesión de este usuario? Los datos se conservan y otro usuario podrá entrar.')) return;
+    S.previewAs = null;
     await pushDetach(); // este dispositivo deja de recibir avisos a nombre de este usuario
     try { await sync.logout(); S.cart = []; closeModal(); render(); } catch (e) { toast(e.message, 'err'); pushRefresh(); }
   },
   'user-menu': userMenu,
+  'password': () => passwordModal(),
+  'preview-as': (el) => {
+    if (realMe()?.role !== 'admin') return;
+    S.previewAs = el.dataset.id;
+    S.cart = [];
+    closeModal();
+    if (!VIEW_ALLOWED[S.view]()) S.view = 'sell';
+    render();
+    window.scrollTo(0, 0);
+    toast(`Viendo la app como ${previewStaff()?.name || 'cajero'}`, 'ok');
+  },
+  'preview-exit': () => { S.previewAs = null; S.cart = []; closeModal(); render(); toast('De vuelta como administrador', 'ok'); },
   'go-settings': () => { S.view = 'settings'; closeModal(); render(); window.scrollTo(0, 0); },
   'app-install': async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; render(); },
   'push-on': () => pushEnable(),
@@ -2610,7 +2689,7 @@ async function pushDisable() {
 let pushUser = '';
 async function pushRefresh() {
   try {
-    if (!sync.status.loggedIn || accessMode() !== 'ok' || pushUser === sync.userId()) return;
+    if (!sync.status.loggedIn || accessMode() !== 'ok' || previewStaff() || pushUser === sync.userId()) return;
     const sub = await pushSub();
     if (!sub || !navigator.onLine) return;
     await pushRegister(sub);

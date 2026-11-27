@@ -117,6 +117,34 @@ export async function signUp(email, password) {
   return { confirmed: false }; // Supabase pide confirmar el correo
 }
 
+// Cambia la contraseña de quien tiene la sesión. Primero se comprueba la contraseña actual.
+export async function changePassword(current, next) {
+  if (!navigator.onLine) throw new Error('Se necesita internet para cambiar la contraseña');
+  if (!session) throw new Error('Inicia sesión primero');
+  try {
+    const j = await authRequest('token?grant_type=password', { email: session.email, password: current });
+    await storeSession(j, session.email);
+  } catch (e) {
+    throw new Error(/incorrect/i.test(e.message) ? 'La contraseña actual no es correcta' : e.message);
+  }
+  const r = await fetch(`${cfg.url}/auth/v1/user`, {
+    method: 'PUT',
+    headers: { apikey: cfg.anonKey, Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: next }),
+  });
+  if (!r.ok) {
+    const j = await r.json().catch(() => ({}));
+    const raw = j.msg || j.message || j.error_description || `Error ${r.status}`;
+    const es = [
+      [/different from the old/i, 'La contraseña nueva debe ser distinta a la actual'],
+      [/at least (\d+)/i, 'La contraseña nueva es demasiado corta'],
+      [/weak|pwned|leaked/i, 'Esa contraseña es muy débil o aparece en filtraciones conocidas; elige otra'],
+      [/reauthenticat/i, 'Supabase pide confirmar tu identidad por correo; cámbiala desde el panel de Supabase'],
+    ].find(([re]) => re.test(raw));
+    throw new Error(es ? es[1] : raw);
+  }
+}
+
 export async function logout({ force = false } = {}) {
   // Los cambios se suben con los permisos de quien tiene la sesión: hay que subirlos antes de cambiar de usuario
   if (!force && session) {
