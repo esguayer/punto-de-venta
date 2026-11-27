@@ -68,11 +68,11 @@ const VIEW_ALLOWED = {
 const S = {
   view: 'sell', products: [], suppliers: [], sales: [], pos: [], staff: [], movements: [], changes: [], stock: new Map(), localImgs: new Map(),
   cart: [], search: '', prodSearch: '', range: 'today', settings: {}, device: null,
-  returns: [], returnsBySale: new Map(), salesSearch: '', salesRange: 'today', salesLimit: 100,
+  returns: [], returnsBySale: new Map(), appSettings: new Map(), salesSearch: '', salesRange: 'today', salesLimit: 100,
 };
 
 async function loadAll() {
-  const [p, su, sa, po, mv, pc, cs, cm, sr] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
+  const [p, su, sa, po, mv, pc, cs, cm, sr, aps] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
   S.products = p.filter((x) => !x.deleted).sort(byName);
   S.suppliers = su.filter((x) => !x.deleted).sort(byName);
   S.sales = sa.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -89,6 +89,7 @@ async function loadAll() {
   S.cashSessions = cs.filter((x) => !x.deleted);
   S.cashMoves = cm.filter((x) => !x.deleted);
   S.returns = sr.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  S.appSettings = new Map(aps.filter((x) => !x.deleted).map((x) => [x.id, x]));
   S.returnsBySale = new Map();
   for (const r of S.returns) { if (!S.returnsBySale.has(r.sale_id)) S.returnsBySale.set(r.sale_id, []); S.returnsBySale.get(r.sale_id).push(r); }
   // La caja es del negocio, no del dispositivo: si se abrió en el celular, la web usa esa misma.
@@ -477,7 +478,7 @@ function searchProducts(q) {
   return S.products.filter((p) => p.active !== false && (norm(p.name).includes(t) || norm(p.sku) === t || p.barcode === q.trim() || norm(p.category).includes(t))).slice(0, 40);
 }
 const cartTotal = () => r2(S.cart.reduce((s, i) => s + i.qty * i.price, 0));
-const cartCount = () => S.cart.reduce((s, i) => s + i.qty, 0);
+const cartCount = () => S.cart.reduce((s, i) => s + (i.unit === 'kg' ? 1 : i.qty), 0);
 
 // Color estable por producto (para el recuadro con iniciales cuando no hay foto)
 const hueOf = (t) => { let h = 0; for (const ch of String(t)) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
@@ -514,6 +515,10 @@ function viewSell() {
         ${hasDetector ? '<button class="btn icon" data-action="scan-camera" title="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}
         ${can('free_amount') ? '<button class="btn icon" data-action="quick-item" title="Cobrar monto libre"><i class="ic ic-dollar"></i></button>' : ''}
       </div>
+      <div class="sell-extras">
+        ${fxCard()}
+        <button class="per-btn" data-action="perishables"><span class="per-ico">🥬</span><span><b>Perecederos</b><br><small>${bulkProducts().length} producto(s) por kilo</small></span></button>
+      </div>
       ${S.search ? `<h3>Resultados</h3><div class="tiles">${results.map((p) => productTile(p, p.is_favorite)).join('') || '<p class="muted">Sin resultados</p>'}</div>` : ''}
       <h3>Favoritos y más vendidos</h3>
       <div class="tiles">${favs.map(({ p, pin }) => productTile(p, pin)).join('') || '<p class="muted">Marca productos con <i class="ic ic-star-fill"></i> en <b>Productos</b>; aquí también aparecerán solos los más vendidos.</p>'}</div>
@@ -522,12 +527,15 @@ function viewSell() {
       <h3>Venta actual</h3>
       <div class="cart-items">
         ${S.cart.map((i, idx) => `<div class="cart-row">
-          <div class="cart-name">${esc(i.name)}<small>${fmt(i.price)}</small></div>
-          <div class="qty">
+          <div class="cart-name">${esc(i.name)}<small>${fmt(i.price)}${i.unit === 'kg' ? '/kg' : ''}</small></div>
+          ${i.unit === 'kg' ? `<div class="qty">
+            <button class="btn sm" data-action="cart-del" data-idx="${idx}" title="Quitar">✕</button>
+            <input class="qty-input" data-idx="${idx}" value="${i.qty}" inputmode="decimal"><small>kg</small>
+          </div>` : `<div class="qty">
             <button class="btn sm" data-action="cart-dec" data-idx="${idx}">−</button>
             <input class="qty-input" data-idx="${idx}" value="${i.qty}" inputmode="decimal">
             <button class="btn sm" data-action="cart-inc" data-idx="${idx}">+</button>
-          </div>
+          </div>`}
           <div class="cart-sub">${fmt(i.qty * i.price)}</div>
         </div>`).join('') || '<p class="muted">Toca un producto para agregarlo.</p>'}
       </div>
@@ -560,6 +568,7 @@ afterRender.sell = (main) => {
   }));
 };
 function addToCart(p) {
+  if (isBulk(p)) return bulkModal(p);
   const ex = S.cart.find((i) => i.product_id === p.id);
   if (ex) ex.qty += 1; else S.cart.push({ product_id: p.id, name: p.name, price: Number(p.price) || 0, qty: 1 });
   if (navigator.vibrate) navigator.vibrate(15);
@@ -653,7 +662,7 @@ async function completeSale(method, extra = {}) {
   const total = cartTotal();
   const sale = {
     id: uuid(), folio: await nextFolio('V'), device_id: S.device.id, session_id: S.session?.id || null,
-    items: S.cart.map((i) => ({ product_id: i.product_id, name: i.name, qty: i.qty, price: i.price })),
+    items: S.cart.map((i) => ({ product_id: i.product_id, name: i.name, qty: i.qty, price: i.price, ...(i.unit ? { unit: i.unit } : {}) })),
     subtotal: total, total, payment_method: method,
     cash_received: extra.cash_received ?? null, change_given: extra.change_given ?? null,
     mp_order_id: extra.mp_order_id ?? null, status: 'completed', seller: me()?.name || sync.userEmail(),
@@ -671,7 +680,7 @@ function ticketHtml(sale) {
   return `<div class="ticket">
     <h3>${esc(S.settings.business_name)}</h3>
     <p>${esc(sale.folio)} · ${dateTime(sale.created_at)}</p>
-    <table>${sale.items.map((i) => `<tr><td>${i.qty} × ${esc(i.name)}</td><td class="r">${fmt(i.qty * i.price)}</td></tr>`).join('')}</table>
+    <table>${sale.items.map((i) => `<tr><td>${i.unit === 'kg' ? `${kgFmt(i.qty)} × ${esc(i.name)} <small>(${fmt(i.price)}/kg)</small>` : `${i.qty} × ${esc(i.name)}`}</td><td class="r">${fmt(r2(i.qty * i.price))}</td></tr>`).join('')}</table>
     <p class="r"><b>Total ${fmt(sale.total)}</b></p>
     <p>${PAY[sale.payment_method]}${sale.cash_received != null ? ` · Recibido ${fmt(sale.cash_received)} · Cambio ${fmt(sale.change_given)}` : ''}</p>
     ${sale.status === 'cancelled' ? '<p><b>VENTA CANCELADA</b></p>' : ''}
@@ -723,6 +732,211 @@ async function scanCamera(onCode) {
     } catch { /* cuadro no listo */ }
   }
 }
+
+// ---------- productos a granel (por kilo), dólar y báscula ----------
+const isBulk = (p) => /^(kg|kgs|kilo|kilos|kilogramos?|g|gr|grs|gramos?)$/i.test(String(p?.unit || '').trim());
+const bulkProducts = () => S.products.filter((p) => isBulk(p) && p.active !== false);
+const kgFmt = (n) => `${(Math.round(Number(n) * 1000) / 1000).toLocaleString('es-MX', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} kg`;
+const qtyLabel = (i) => (i.unit === 'kg' ? kgFmt(i.qty) : String(i.qty));
+
+// Tipo de cambio del dólar: lo fija el administrador y se queda así hasta que él lo cambie.
+// Se guarda en la nube (app_settings) para que todos los dispositivos usen el mismo valor.
+const usdRate = () => S.appSettings.get('usd_rate') || null;
+function fxCard() {
+  const fx = usdRate();
+  const rate = Number(fx?.value?.rate) || 0;
+  const usd = rate ? cartTotal() / rate : 0;
+  return `<div class="fx-card">
+    <span class="fx-flag">US$</span>
+    <div class="grow">${rate ? `<b>1 dólar = ${fmt(rate)}</b><br><small class="muted">${isAdmin() ? `Fijado por ${esc(fx.user_name || 'el administrador')} · ` : 'Actualizado '}${dateTime(fx.updated_at)}</small>` : `<span class="muted">Tipo de cambio sin asignar${isAdmin() ? '' : ' (lo asigna el administrador)'}</span>`}</div>
+    ${rate && S.cart.length ? `<div class="r"><small class="muted">Venta actual</small><br><b>US$ ${usd.toFixed(2)}</b></div>` : ''}
+    ${isAdmin() ? `<button class="btn sm ${rate ? 'ghost' : 'primary'}" data-action="fx-edit">${rate ? 'Cambiar' : 'Asignar'}</button>` : ''}
+  </div>`;
+}
+function fxModal() {
+  if (!isAdmin()) return toast('Solo el administrador puede cambiar el tipo de cambio', 'err');
+  const cur = Number(usdRate()?.value?.rate) || '';
+  openModal(`<h2>Tipo de cambio del dólar</h2>
+    <p class="muted">El valor se queda fijo en todos los dispositivos hasta que lo vuelvas a cambiar.</p>
+    <label>1 dólar = (pesos)<input id="fxRate" inputmode="decimal" value="${cur}" placeholder="Ej. 18.50"></label>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="fxOk">Guardar</button></div>`);
+  $('#fxRate').select();
+  $('#fxOk').addEventListener('click', async () => {
+    const rate = r2(num($('#fxRate').value));
+    if (rate <= 0) return toast('Escribe un valor válido', 'err');
+    const prev = usdRate();
+    closeModal();
+    await saveMany([['app_settings', { ...(prev || {}), id: 'usd_rate', value: { rate }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }]]);
+    toast(`Dólar fijado en ${fmt(rate)}`, 'ok');
+  });
+}
+
+// Menú de perecederos (productos por kilo). Quien puede editar productos cambia el precio ahí mismo.
+function perishablesModal() {
+  const list = bulkProducts().sort(byName);
+  const edit = can('products_edit');
+  openModal(`<h2>Perecederos <small class="muted">· venta por kilo</small></h2>
+    ${list.length ? `<input type="search" id="perSearch" placeholder="Buscar…">` : ''}
+    <div class="per-list">${list.map((p) => `<div class="per-row" data-name="${esc(norm(p.name))}">
+      <button class="per-main" data-action="bulk-add" data-id="${p.id}">${imgTag(p, 'thumb') || '<span class="thumb empty"></span>'}
+        <span><b>${esc(p.name)}</b><br><small class="muted">${S.tracked.has(p.id) ? `Existencia ${kgFmt(stockOf(p.id))}` : 'Toca para vender a granel'}</small></span></button>
+      ${edit ? `<label class="per-price">$/kg<input class="num perPrice" data-id="${p.id}" inputmode="decimal" value="${Number(p.price).toFixed(2)}"></label>` : `<b class="per-price">${fmt(p.price)}/kg</b>`}
+    </div>`).join('') || '<p class="muted">Aún no hay productos por kilo. Créalos con la unidad <b>kg</b> (o cambia la unidad de uno existente en <b>Productos → Editar</b>).</p>'}</div>
+    ${edit ? '<p class="muted"><small>Los precios se guardan al salir de cada casilla y quedan en el historial de precios.</small></p>' : ''}
+    <div class="row gap end wrap">${edit ? '<button class="btn" data-action="bulk-new">+ Nuevo producto por kilo</button>' : ''}<span class="grow"></span><button class="btn ghost" data-action="close">Cerrar</button></div>`, { wide: true });
+  $('#perSearch')?.addEventListener('input', (e) => { const t = norm(e.target.value); $$('.per-row').forEach((r) => { r.style.display = !t || r.dataset.name.includes(t) ? '' : 'none'; }); });
+  $$('.perPrice').forEach((el) => el.addEventListener('change', async () => {
+    const p = product(el.dataset.id);
+    const price = r2(num(el.value));
+    if (!p || price <= 0) { el.value = Number(p?.price || 0).toFixed(2); return toast('Escribe un precio válido', 'err'); }
+    if (price === Number(p.price)) return;
+    await saveMany([['products', { ...p, price }]], { source: 'manual', note: 'Cambio desde Perecederos' });
+    el.value = price.toFixed(2);
+    toast(`${p.name}: ${fmt(price)}/kg`, 'ok');
+  }));
+}
+
+// Venta a granel: por peso (kg), por importe ($) o leyendo la báscula
+function bulkModal(p) {
+  if (!p) return;
+  const price = Number(p.price) || 0;
+  const sc = scaleCfg();
+  openModal(`<h2>${esc(p.name)}</h2>
+    <p class="muted">${fmt(price)} por kilo${S.tracked.has(p.id) ? ` · existencia ${kgFmt(stockOf(p.id))}` : ''}</p>
+    ${sc.enabled ? `<div class="scale-box"><div><small class="muted">Báscula</small><div class="scale-w" id="bkScale">—</div></div>
+      <div class="row gap wrap"><button class="btn" id="bkUseScale">Usar peso</button><button class="btn ghost sm" id="bkConnect">Conectar</button></div></div>` : ''}
+    <div class="form-grid">
+      <label>Peso (kg)<input id="bkKg" inputmode="decimal" placeholder="0.000"></label>
+      <label>o importe ($)<input id="bkAmt" inputmode="decimal" placeholder="0.00"></label>
+    </div>
+    <div class="row gap wrap">${[0.25, 0.5, 1, 2].map((k) => `<button class="btn sm" data-kg="${k}">${k === 0.25 ? '¼' : k === 0.5 ? '½' : k} kg</button>`).join('')}
+      ${[10, 20, 50, 100].map((a) => `<button class="btn sm ghost" data-amt="${a}">${fmt(a).replace('.00', '')}</button>`).join('')}</div>
+    <p class="change">Importe: <b id="bkTotal">${fmt(0)}</b></p>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="bkOk">Agregar a la venta</button></div>`);
+  const kgIn = $('#bkKg');
+  const amtIn = $('#bkAmt');
+  const setKg = (kg, from = 'kg') => {
+    kg = Math.max(0, Math.round(kg * 1000) / 1000);
+    if (from !== 'kg') kgIn.value = kg ? kg.toFixed(3) : '';
+    if (from !== 'amt') amtIn.value = kg ? (kg * price).toFixed(2) : '';
+    $('#bkTotal').textContent = fmt(kg * price);
+  };
+  kgIn.addEventListener('input', () => setKg(num(kgIn.value), 'kg'));
+  amtIn.addEventListener('input', () => { const a = num(amtIn.value); $('#bkTotal').textContent = fmt(a); kgIn.value = price ? (a / price).toFixed(3) : ''; });
+  $$('[data-kg]').forEach((b) => b.addEventListener('click', () => setKg(Number(b.dataset.kg), 'btn')));
+  $$('[data-amt]').forEach((b) => b.addEventListener('click', () => { amtIn.value = b.dataset.amt; amtIn.dispatchEvent(new Event('input')); }));
+  // Báscula: muestra el peso en vivo mientras la ventana está abierta
+  let stop = null;
+  if (sc.enabled) {
+    const show = (w) => { const el = $('#bkScale'); if (el) el.textContent = w == null ? '—' : kgFmt(w); };
+    const start = async (ask) => {
+      try { await scaleConnect(ask); stop = scaleWatch((w) => show(w)); } catch (e) { $('#bkScale').textContent = 'Sin conectar'; if (ask) toast(e.message, 'err'); }
+    };
+    $('#bkConnect').addEventListener('click', () => start(true));
+    $('#bkUseScale').addEventListener('click', () => { const w = scale.last?.kg; if (!w || w <= 0) return toast('La báscula no marca peso', 'err'); setKg(w, 'btn'); });
+    start(false);
+    modalClose = () => stop?.();
+  }
+  kgIn.focus();
+  $('#bkOk').addEventListener('click', () => {
+    const kg = Math.round(num(kgIn.value) * 1000) / 1000;
+    if (kg <= 0) return toast('Escribe el peso o el importe', 'err');
+    S.cart.push({ product_id: p.id, name: p.name, price, qty: kg, unit: 'kg' });
+    stop?.();
+    closeModal();
+    if (navigator.vibrate) navigator.vibrate(15);
+    toast(`${kgFmt(kg)} de ${p.name} · ${fmt(kg * price)}`, 'ok');
+    render();
+  });
+}
+
+// ---------- báscula (Web Serial: Chrome/Edge con báscula USB o serial) ----------
+// Configuración por dispositivo. La mayoría de las básculas comerciales mandan el peso como texto
+// ("  1.235 kg") ya sea continuamente o cuando se les envía un comando (por ejemplo "P").
+const SCALE_PRESETS = {
+  continuous: { label: 'Manda el peso continuamente', mode: 'continuous', command: '' },
+  torrey: { label: 'Torrey / Rhino / similares (piden el peso con "P")', mode: 'request', command: 'P' },
+  custom: { label: 'Personalizada', mode: 'request', command: 'P' },
+};
+const scaleCfg = () => ({ enabled: false, preset: 'continuous', mode: 'continuous', command: '', baud: 9600, parity: 'none', ...(S.settings.scale || {}) });
+const scale = { port: null, last: null, listeners: new Set(), buf: '', poll: null };
+const serialSupported = () => 'serial' in navigator;
+function parseWeight(line) {
+  const m = String(line).replace(',', '.').match(/(-?\d+(?:\.\d+)?)\s*(kg|g|lb)?/i);
+  if (!m) return null;
+  let v = Number(m[1]);
+  const unit = (m[2] || 'kg').toLowerCase();
+  if (unit === 'g') v /= 1000;
+  if (unit === 'lb') v *= 0.45359237;
+  return Math.round(v * 1000) / 1000;
+}
+async function scaleConnect(ask = false) {
+  if (!serialSupported()) throw new Error('Este navegador no puede conectarse a la báscula. Usa Chrome o Edge en una computadora.');
+  if (scale.port?.readable) return;
+  const cfg = scaleCfg();
+  let port = (await navigator.serial.getPorts())[0];
+  if (!port || ask) port = await navigator.serial.requestPort();
+  if (!port.readable) await port.open({ baudRate: Number(cfg.baud) || 9600, dataBits: 8, stopBits: 1, parity: cfg.parity || 'none' });
+  scale.port = port;
+  (async () => {
+    const dec = new TextDecoder();
+    while (port.readable) {
+      const reader = port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          scale.buf += dec.decode(value);
+          const parts = scale.buf.split(/[\r\n\x02\x03]+/);
+          scale.buf = parts.pop();
+          if (scale.buf.length > 64) { parts.push(scale.buf); scale.buf = ''; }
+          for (const ln of parts) {
+            const w = parseWeight(ln);
+            if (w != null) { scale.last = { kg: w, at: Date.now(), raw: ln.trim() }; scale.listeners.forEach((f) => f(w, ln)); }
+          }
+        }
+      } catch { break; } finally { reader.releaseLock(); }
+    }
+    scale.port = null;
+  })();
+}
+async function scaleRequest() {
+  const cfg = scaleCfg();
+  if (cfg.mode !== 'request' || !scale.port?.writable) return;
+  const w = scale.port.writable.getWriter();
+  try { await w.write(new TextEncoder().encode(`${cfg.command || 'P'}\r\n`)); } finally { w.releaseLock(); }
+}
+// Avisa cada lectura; si la báscula necesita comando, lo pide cada medio segundo. Devuelve la función para detener.
+function scaleWatch(fn) {
+  scale.listeners.add(fn);
+  if (scale.last && Date.now() - scale.last.at < 3000) fn(scale.last.kg);
+  const t = setInterval(() => scaleRequest().catch(() => {}), 500);
+  return () => { scale.listeners.delete(fn); clearInterval(t); };
+}
+function viewScaleSection() {
+  if (!can('settings')) return '';
+  const c = scaleCfg();
+  return `<section class="card"><h3>Báscula (este dispositivo)</h3>
+    ${serialSupported() ? '' : '<p class="warn">Este navegador no puede conectarse a básculas. Funciona con <b>Chrome o Edge en una computadora</b> (Windows, Mac o Linux) y una báscula con cable USB o serial. Sin báscula, el peso se escribe a mano.</p>'}
+    <label class="check"><input type="checkbox" id="scEnabled" ${c.enabled ? 'checked' : ''}> Usar báscula al vender productos por kilo</label>
+    <div class="form-grid">
+      <label class="span2">Tipo<select id="scPreset">${Object.entries(SCALE_PRESETS).map(([k, v]) => `<option value="${k}" ${c.preset === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>
+      <label>Velocidad (baudios)<select id="scBaud">${[1200, 2400, 4800, 9600, 19200, 38400, 115200].map((b) => `<option ${Number(c.baud) === b ? 'selected' : ''}>${b}</option>`).join('')}</select></label>
+      <label>Paridad<select id="scParity">${[['none', 'Ninguna'], ['even', 'Par'], ['odd', 'Impar']].map(([v, l]) => `<option value="${v}" ${c.parity === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Comando para pedir el peso<input id="scCmd" value="${esc(c.mode === 'request' ? c.command : '')}" placeholder="(vacío si manda el peso solo)"></label>
+    </div>
+    <div class="scale-box"><div><small class="muted">Lectura</small><div class="scale-w" id="scRead">—</div><small class="muted" id="scRaw"></small></div>
+      <div class="row gap wrap"><button class="btn" data-action="scale-test">Conectar y probar</button><button class="btn primary" data-action="scale-save">Guardar</button></div></div>
+    <p class="muted"><small>Conecta la báscula, presiona <b>Conectar y probar</b> y elige su puerto. Pon algo encima: si la lectura no cambia, prueba otra velocidad (la más común es 9600) o el tipo "Torrey". La configuración de la báscula está en su manual.</small></p>
+  </section>`;
+}
+function readScaleForm() {
+  const preset = $('#scPreset').value;
+  const cmd = $('#scCmd').value.trim();
+  const mode = preset === 'continuous' ? 'continuous' : (cmd || preset === 'torrey' ? 'request' : 'continuous');
+  return { enabled: $('#scEnabled').checked, preset, mode, command: mode === 'request' ? (cmd || SCALE_PRESETS[preset].command || 'P') : '', baud: Number($('#scBaud').value), parity: $('#scParity').value };
+}
+let scaleTestStop = null;
 
 // ---------- PRODUCTOS ----------
 function viewProducts() {
@@ -1886,6 +2100,8 @@ function viewSettings() {
 
     ${viewAppSection()}
 
+    ${viewScaleSection()}
+
     ${viewUsersSection()}
 
     <section class="card"><h3>Nube y sincronización (Supabase)</h3>
@@ -2246,6 +2462,24 @@ const actions = {
   'close': closeModal,
   'add-to-cart': (el) => { const p = product(el.dataset.id); if (p) { addToCart(p); render(); } },
   'cart-inc': (el) => { S.cart[el.dataset.idx].qty += 1; render(); },
+  'cart-del': (el) => { S.cart.splice(el.dataset.idx, 1); render(); },
+  'perishables': () => perishablesModal(),
+  'bulk-add': (el) => bulkModal(product(el.dataset.id)),
+  'bulk-new': guard('products_edit', () => productModal(null, { preset: { unit: 'kg' }, onSaved: () => perishablesModal() })),
+  'fx-edit': () => fxModal(),
+  'scale-test': async () => {
+    const box = $('#scRead');
+    const prev = S.settings.scale;
+    S.settings.scale = readScaleForm(); // se prueba con lo que está en pantalla
+    try {
+      await scaleConnect(true);
+      scaleTestStop?.();
+      scaleTestStop = scaleWatch((w, raw) => { const b = $('#scRead'); if (!b) { scaleTestStop?.(); return; } b.textContent = kgFmt(w); $('#scRaw').textContent = raw ? `Recibido: ${String(raw).trim().slice(0, 40)}` : ''; });
+      box.textContent = 'Esperando lectura…';
+    } catch (e) { if (e.name !== 'NotFoundError') toast(e.message, 'err'); }
+    finally { S.settings.scale = prev; }
+  },
+  'scale-save': guard('settings', async () => { await saveSettings({ scale: readScaleForm() }); toast('Báscula guardada', 'ok'); }),
   'cart-dec': (el) => { const i = S.cart[el.dataset.idx]; i.qty -= 1; if (i.qty <= 0) S.cart.splice(el.dataset.idx, 1); render(); },
   'cart-clear': () => {
     // Sin confirmación; por si fue un error, el aviso permite deshacer unos segundos

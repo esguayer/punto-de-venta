@@ -3,7 +3,7 @@
 // a Supabase cuando haya conexión.
 
 const DB_NAME = 'pos-db';
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 
 // Columnas de cada tabla (deben coincidir con supabase/schema.sql).
 export const COLUMNS = {
@@ -19,6 +19,8 @@ export const COLUMNS = {
   cash_movements: ['id', 'session_id', 'type', 'kind', 'amount', 'reason', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
   // Devoluciones de ventas (totales o parciales); una venta puede tener varias
   sale_returns: ['id', 'folio', 'sale_id', 'sale_folio', 'items', 'amount', 'refund_method', 'session_id', 'reason', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
+  // Ajustes del negocio compartidos entre dispositivos (id = nombre del ajuste, p. ej. 'usd_rate')
+  app_settings: ['id', 'value', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
 };
 export const TABLES = Object.keys(COLUMNS);
 // Tablas que solo se descargan (las administra el servidor): usuarios y permisos

@@ -341,3 +341,21 @@ img.thumb, img.card-img, .img-box img { mix-blend-mode: multiply; }
   #nav button[data-view="settings"] { display: none; }
   .topbar { padding-top: 6px; padding-bottom: 6px; }
 }
+
+/* Vender: dólar y perecederos */
+.sell-extras { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; margin: 10px 0; }
+.fx-card { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); font-size: .9rem; }
+.fx-flag { font-weight: 800; color: #166534; background: #dcfce7; border-radius: 8px; padding: 4px 6px; font-size: .8rem; }
+.per-btn { display: flex; align-items: center; gap: 10px; text-align: left; font: inherit; padding: 8px 14px; border: 1px solid #bbf7d0; background: #f0fdf4; border-radius: var(--radius); cursor: pointer; color: var(--text); }
+.per-btn:hover { border-color: var(--ok); }
+.per-ico { font-size: 1.6rem; line-height: 1; }
+.per-list { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow: auto; margin: 10px 0; }
+.per-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; }
+.per-main { flex: 1; display: flex; align-items: center; gap: 10px; text-align: left; font: inherit; background: none; border: 0; cursor: pointer; padding: 4px 0; color: var(--text); }
+.per-price { flex: none; width: 120px; flex-direction: column; gap: 2px; }
+.per-price input { text-align: right; }
+.scale-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; margin: 8px 0 12px; border: 1px dashed var(--primary); border-radius: var(--radius); background: #f0fdfa; }
+.scale-w { font-size: 1.8rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--primary); }
+@media (max-width: 700px) {
+  .sell-extras { grid-template-columns: 1fr; }
+}
