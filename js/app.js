@@ -965,9 +965,33 @@ function readScaleForm() {
 let scaleTestStop = null;
 
 // ---------- PRODUCTOS ----------
+// Filtros de existencia en Productos
+const STOCK_FILTERS = [
+  ['all', 'Toda la existencia'],
+  ['in', 'Con existencia'],
+  ['low', 'Existencia baja'],
+  ['out', 'Agotados (0 o menos)'],
+  ['untracked', 'Sin control de existencia'],
+];
+const stockFilter = (p, f) => {
+  if (f === 'all') return true;
+  const tr = S.tracked.has(p.id);
+  if (f === 'untracked') return !tr;
+  if (!tr) return false;
+  const st = stockOf(p.id);
+  if (f === 'in') return st > 0;
+  if (f === 'out') return st <= 0;
+  if (f === 'low') return isLow(p);
+  return true;
+};
 function viewProducts() {
   const t = norm(S.prodSearch);
-  const list = S.products.filter((p) => !t || norm(p.name).includes(t) || norm(p.sku).includes(t) || (p.barcode || '').includes(t) || norm(p.category).includes(t));
+  const cat = S.prodCat || '';
+  const sf = S.prodStock || 'all';
+  const cats = [...new Set(S.products.map((p) => p.category || ''))].sort((a, b) => (a ? (b ? a.localeCompare(b, 'es') : -1) : 1));
+  const list = S.products.filter((p) => (!t || norm(p.name).includes(t) || norm(p.sku).includes(t) || (p.barcode || '').includes(t) || norm(p.category).includes(t))
+    && (cat === '' || (cat === '__none' ? !p.category : p.category === cat)) && stockFilter(p, sf));
+  const filtered = t || cat || sf !== 'all';
   const low = S.products.filter(isLow).length;
   return `<div class="page">
     <div class="page-head"><h2>Productos <small class="muted">(${S.products.length})</small></h2>
@@ -977,7 +1001,13 @@ function viewProducts() {
         ${can('products_edit') ? '<button class="btn primary" data-action="product-new">+ Nuevo producto</button>' : ''}</div></div>
     ${low ? `<p class="warn"><i class="ic ic-alert"></i> ${low} producto(s) con existencia baja.${can('purchases') ? ' Puedes crear una orden de compra sugerida en <b>Compras</b>.' : ''}</p>` : ''}
     ${!S.products.length && can('import_products') ? '<p class="warn">¿Ya tienes tu inventario en Excel (por ejemplo, exportado de Mercado Pago)? Usa <b><i class="ic ic-import"></i> Importar desde Excel</b>.</p>' : ''}
-    <input id="prodSearch" type="search" placeholder="Buscar…" value="${esc(S.prodSearch)}">
+    <div class="prod-filters">
+      <input id="prodSearch" type="search" placeholder="Buscar…" value="${esc(S.prodSearch)}">
+      <select id="prodCat" aria-label="Categoría"><option value="">Todas las categorías</option>${cats.map((c) => `<option value="${c ? esc(c) : '__none'}" ${(c || '__none') === cat ? 'selected' : ''}>${c ? esc(c) : '(Sin categoría)'} (${S.products.filter((p) => (p.category || '') === c).length})</option>`).join('')}</select>
+      <select id="prodStock" aria-label="Existencia">${STOCK_FILTERS.map(([v, l]) => `<option value="${v}" ${sf === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      ${filtered ? '<button class="btn ghost" data-action="prod-filters-clear">Quitar filtros</button>' : ''}
+    </div>
+    ${filtered ? `<p class="muted"><small>Mostrando ${list.length} de ${S.products.length} productos</small></p>` : ''}
     <div class="table-wrap"><table class="table">
       <thead><tr><th></th><th>Producto</th><th>Código</th><th class="r">Precio</th>${can('see_costs') ? '<th class="r">Costo</th>' : ''}<th class="r">Existencia</th><th></th></tr></thead>
       <tbody>${list.map((p) => { const st = stockOf(p.id); return `<tr class="${p.active === false ? 'inactive' : ''}">
@@ -993,6 +1023,8 @@ function viewProducts() {
 afterRender.products = (main) => {
   const inp = $('#prodSearch', main);
   inp.addEventListener('input', () => { S.prodSearch = inp.value; const pos = inp.selectionStart; render(); const n = $('#prodSearch'); n.focus(); n.setSelectionRange(pos, pos); });
+  $('#prodCat', main).addEventListener('change', (e) => { S.prodCat = e.target.value; render(); });
+  $('#prodStock', main).addEventListener('change', (e) => { S.prodStock = e.target.value; render(); });
 };
 
 function productModal(p, { onSaved, preset } = {}) {
@@ -2582,6 +2614,7 @@ const actions = {
   'sales-go': () => { S.view = 'sales'; render(); },
   'cash-go': () => { S.view = 'cash'; render(); },
   'cash-open': () => openCashModal(),
+  'prod-filters-clear': () => { S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'all'; render(); },
   'bulk-images': guard('products_edit', () => bulkImagesModal()),
   'cash-in': guard('cash_moves', () => cashMoveModal('in')),
   'cash-out': guard('cash_moves', () => cashMoveModal('out')),
