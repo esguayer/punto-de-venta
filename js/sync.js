@@ -1,0 +1,322 @@
+// Sincronización con Supabase: sube la "outbox" y descarga los cambios de otros
+// dispositivos. Si no hay internet, no pasa nada: se reintenta sola.
+import * as db from './db.js';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+
+export const status = { online: navigator.onLine, syncing: false, lastSync: null, error: '', pending: 0, configured: false, loggedIn: false, email: '', userId: '', bound: false, pulledOnce: false, rejected: 0 };
+
+const statusListeners = new Set();
+const dataListeners = new Set();
+let cfg = null;
+let session = null;
+let timer = null;
+let running = null;
+let again = false;
+
+export const onStatus = (fn) => statusListeners.add(fn);
+export const onData = (fn) => dataListeners.add(fn);
+const emit = () => statusListeners.forEach((f) => f(status));
+
+export async function init() {
+  cfg = (await db.getMeta('supabase')) || (SUPABASE_URL && SUPABASE_KEY ? { url: SUPABASE_URL, anonKey: SUPABASE_KEY } : null);
+  session = await db.getMeta('session');
+  status.configured = !!(cfg?.url && cfg?.anonKey);
+  status.loggedIn = !!session;
+  status.email = session?.email || '';
+  status.userId = session ? (session.user_id || jwtSub(session.access_token)) : '';
+  // Con conexión predeterminada (app publicada para el negocio) siempre se pide iniciar sesión
+  status.bound = !!(await db.getMeta('bound')) || !!(SUPABASE_URL && SUPABASE_KEY);
+  status.rejected = (await db.getMeta('rejected'))?.length || 0;
+  status.lastSync = await db.getMeta('lastSync');
+  status.pending = await pendingCount();
+  addEventListener('online', () => { status.online = true; emit(); syncNow(); });
+  addEventListener('offline', () => { status.online = false; emit(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
+  setInterval(syncNow, 30000);
+  emit();
+  syncNow();
+}
+
+export const config = () => cfg;
+export const IMAGE_BUCKET = 'product-images';
+export const imageUrl = (path) => (cfg?.url && path ? `${cfg.url}/storage/v1/object/public/${IMAGE_BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}` : '');
+const pendingCount = async () => (await db.outboxCount()) + (await db.imageQueueCount());
+export const userEmail = () => session?.email || '';
+export const userId = () => status.userId;
+
+function jwtSub(token) {
+  try { return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub || ''; } catch { return ''; }
+}
+
+export async function setConfig(url, anonKey) {
+  cfg = { url: url.trim().replace(/\/+$/, ''), anonKey: anonKey.trim() };
+  await db.setMeta('supabase', cfg);
+  status.configured = !!(cfg.url && cfg.anonKey);
+  emit();
+}
+
+async function authRequest(path, body) {
+  const r = await fetch(`${cfg.url}/auth/v1/${path}`, {
+    method: 'POST',
+    headers: { apikey: cfg.anonKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const raw = j.error_description || j.msg || j.message || `Error ${r.status}`;
+    const es = [
+      [/invalid login credentials/i, 'Correo o contraseña incorrectos'],
+      [/email not confirmed/i, 'El correo aún no está confirmado'],
+      [/user is banned|banned/i, 'Este usuario está desactivado. Habla con el administrador.'],
+      [/rate limit|too many/i, 'Demasiados intentos. Espera un momento y vuelve a intentar.'],
+      [/signups not allowed|signup.*disabled/i, 'El registro está cerrado. Pide al administrador que te dé de alta.'],
+      [/password should be at least/i, 'La contraseña debe tener al menos 6 caracteres'],
+      [/already registered/i, 'Ya existe una cuenta con ese correo'],
+    ].find(([re]) => re.test(raw));
+    throw new Error(es ? es[1] : raw);
+  }
+  return j;
+}
+
+async function storeSession(j, fallbackEmail) {
+  session = {
+    access_token: j.access_token,
+    refresh_token: j.refresh_token,
+    expires_at: Date.now() + (j.expires_in || 3600) * 1000,
+    email: j.user?.email || fallbackEmail || '',
+    user_id: j.user?.id || jwtSub(j.access_token),
+  };
+  await db.setMeta('session', session);
+  status.loggedIn = true;
+  status.email = session.email;
+  status.userId = session.user_id;
+  emit();
+}
+
+export async function login(email, password) {
+  if (!status.configured) throw new Error('Primero guarda la URL y la clave de Supabase');
+  const j = await authRequest('token?grant_type=password', { email, password });
+  await storeSession(j, email);
+  await afterLogin();
+}
+
+// El primer usuario que entra a un proyecto nuevo queda como administrador.
+async function afterLogin() {
+  // Este dispositivo queda ligado a la nube: a partir de ahora siempre pide iniciar sesión
+  await db.setMeta('bound', true);
+  status.bound = true;
+  status.pulledOnce = false;
+  try { await api('/rest/v1/rpc/pos_claim_admin', { method: 'POST', body: '{}' }); } catch { /* el esquema aún no tiene la función */ }
+  await syncNow();
+}
+
+export async function signUp(email, password) {
+  if (!status.configured) throw new Error('Primero guarda la URL y la clave de Supabase');
+  const j = await authRequest('signup', { email, password });
+  if (j.access_token) { await storeSession(j, email); await afterLogin(); return { confirmed: true }; }
+  return { confirmed: false }; // Supabase pide confirmar el correo
+}
+
+export async function logout({ force = false } = {}) {
+  // Los cambios se suben con los permisos de quien tiene la sesión: hay que subirlos antes de cambiar de usuario
+  if (!force && session) {
+    await syncNow();
+    const n = await pendingCount();
+    if (n > 0) throw new Error(`Hay ${n} cambios sin subir. Conéctate a internet y espera a que se sincronicen antes de cambiar de usuario.`);
+  }
+  session = null;
+  await db.setMeta('session', null);
+  status.loggedIn = false;
+  status.email = '';
+  status.userId = '';
+  status.pulledOnce = false;
+  emit();
+}
+
+async function accessToken() {
+  if (!session) throw new Error('Inicia sesión en Ajustes');
+  if (Date.now() > session.expires_at - 60000) {
+    try {
+      const j = await authRequest('token?grant_type=refresh_token', { refresh_token: session.refresh_token });
+      await storeSession(j, session.email);
+    } catch (e) {
+      if (navigator.onLine && e.message && !/fetch/i.test(e.message)) { await logout({ force: true }); throw new Error('La sesión expiró, vuelve a iniciar sesión'); }
+      throw e;
+    }
+  }
+  return session.access_token;
+}
+
+async function api(path, opts = {}) {
+  const t = await accessToken();
+  const r = await fetch(cfg.url + path, {
+    ...opts,
+    headers: { apikey: cfg.anonKey, Authorization: `Bearer ${t}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+  });
+  if (!r.ok) {
+    const txt = await r.text();
+    let msg = txt;
+    try { const j = JSON.parse(txt); msg = j.error || j.message || j.msg || txt; } catch { /* texto plano */ }
+    const e = new Error(msg || `HTTP ${r.status}`);
+    e.status = r.status;
+    throw e;
+  }
+  const ct = r.headers.get('content-type') || '';
+  return ct.includes('json') ? r.json() : r.text();
+}
+
+// Llama a una función SQL (RPC) del servidor
+export async function rpc(name, args = {}) {
+  if (!navigator.onLine) throw new Error('Sin conexión a internet');
+  return api(`/rest/v1/rpc/${name}`, { method: 'POST', body: JSON.stringify(args) });
+}
+
+// Llama a una Edge Function de Supabase (Mercado Pago, IA)
+export async function callFunction(name, body) {
+  if (!navigator.onLine) throw new Error('Sin conexión a internet');
+  if (!status.configured) throw new Error('Configura Supabase en Ajustes');
+  return api(`/functions/v1/${name}`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function schedule() {
+  clearTimeout(timer);
+  timer = setTimeout(syncNow, 1500);
+  pendingCount().then((n) => { status.pending = n; emit(); });
+}
+
+export function syncNow() {
+  if (running) { again = true; return running; }
+  running = (async () => {
+    status.pending = await pendingCount();
+    status.online = navigator.onLine;
+    if (!status.configured || !session || !navigator.onLine) { emit(); return; }
+    status.syncing = true;
+    emit();
+    try {
+      await pushImages();
+      await push();
+      const changed = await pull();
+      status.lastSync = new Date().toISOString();
+      status.pulledOnce = true;
+      await db.setMeta('lastSync', status.lastSync);
+      status.error = missing.length ? 'Falta actualizar la base de datos: vuelve a ejecutar supabase/schema.sql en Supabase'
+        : status.rejected ? `${status.rejected} cambio(s) rechazados por falta de permisos` : '';
+      if (changed) dataListeners.forEach((f) => f());
+    } catch (e) {
+      status.error = e.message || String(e);
+    } finally {
+      status.syncing = false;
+      status.pending = await pendingCount();
+      emit();
+    }
+  })().finally(() => {
+    running = null;
+    if (again) { again = false; syncNow(); }
+  });
+  return running;
+}
+
+// Sube (o borra) en Supabase Storage las fotos guardadas en la cola
+async function pushImages() {
+  const items = await db.listImageQueue();
+  for (const it of items) {
+    try {
+      if (it.op === 'upload') {
+        const blob = await db.getImage(it.path);
+        if (blob) {
+          await api(`/storage/v1/object/${IMAGE_BUCKET}/${it.path}`, {
+            method: 'POST',
+            headers: { 'Content-Type': blob.type || 'image/webp', 'x-upsert': 'true', 'cache-control': '31536000' },
+            body: blob,
+          });
+        }
+      } else if (it.op === 'delete') {
+        await api(`/storage/v1/object/${IMAGE_BUCKET}`, { method: 'DELETE', body: JSON.stringify({ prefixes: [it.path] }) });
+      }
+      await db.deleteImageQueue(it.seq);
+    } catch (e) {
+      // Sin permiso, archivo inválido o ya borrado: se aparta para no trabar la cola
+      if ([400, 403, 404, 413, 415].includes(e.status)) {
+        await db.deleteImageQueue(it.seq);
+        if (it.op === 'upload' && e.status !== 404) {
+          const prev = (await db.getMeta('rejected')) || [];
+          await db.setMeta('rejected', [...prev, { table: 'fotos', row: { name: it.name || it.path }, at: new Date().toISOString(), user: session?.email }].slice(-500));
+          status.rejected = prev.length + 1;
+        }
+      } else throw e;
+    }
+  }
+}
+
+async function push() {
+  const items = await db.listOutbox();
+  if (!items.length) return;
+  const byTable = new Map();
+  for (const it of items) {
+    if (!byTable.has(it.table)) byTable.set(it.table, new Map());
+    byTable.get(it.table).set(it.record.id, it.record); // se queda la última versión
+  }
+  const upsert = (table, rows) => api(`/rest/v1/${table}?on_conflict=id`, {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify(rows),
+  });
+  const rejected = [];
+  for (const [table, map] of byTable) {
+    const rows = [...map.values()].map((r) => db.normalize(table, r));
+    for (let i = 0; i < rows.length; i += 500) {
+      const chunk = rows.slice(i, i + 500);
+      try {
+        await upsert(table, chunk);
+      } catch (e) {
+        if (e.status === 404) throw new Error('Falta actualizar la base de datos: vuelve a ejecutar supabase/schema.sql en Supabase');
+        if (e.status !== 403) throw e;
+        // Sin permiso: se sube uno por uno y se apartan los rechazados para no trabar la cola
+        for (const row of chunk) {
+          try { await upsert(table, [row]); } catch (e2) { if (e2.status !== 403) throw e2; rejected.push({ table, row, at: new Date().toISOString(), user: session?.email }); }
+        }
+      }
+    }
+  }
+  await db.deleteOutbox(items.map((i) => i.seq));
+  if (rejected.length) {
+    const prev = (await db.getMeta('rejected')) || [];
+    await db.setMeta('rejected', [...prev, ...rejected].slice(-500));
+    status.rejected = prev.length + rejected.length;
+  }
+}
+
+export const rejectedChanges = async () => (await db.getMeta('rejected')) || [];
+export async function clearRejected() { await db.setMeta('rejected', []); status.rejected = 0; emit(); }
+
+let missing = [];
+async function pull() {
+  missing = [];
+  let changed = 0;
+  const pending = new Set((await db.listOutbox()).map((i) => i.record.id));
+  for (const table of db.PULL_TABLES) {
+    const cursor = (await db.getMeta(`cursor:${table}`)) || '1970-01-01T00:00:00Z';
+    // 2 minutos de traslape para no perder registros; volver a recibirlos no hace daño
+    const since = new Date(new Date(cursor).getTime() - 120000).toISOString();
+    let max = cursor;
+    const PAGE = 1000;
+    for (let offset = 0; ; offset += PAGE) {
+      let rows;
+      try {
+        rows = await api(`/rest/v1/${table}?select=*&server_updated_at=gt.${encodeURIComponent(since)}&order=server_updated_at.asc,id.asc&limit=${PAGE}&offset=${offset}`);
+      } catch (e) {
+        if (e.status === 404) {
+          if (db.PULL_ONLY.includes(table)) throw new Error('Falta actualizar la base de datos: vuelve a ejecutar supabase/schema.sql en Supabase');
+          missing.push(table); // tabla nueva que aún no existe en la nube: se sigue con las demás
+          break;
+        }
+        throw e;
+      }
+      for (const r of rows) if (r.server_updated_at > max) max = r.server_updated_at;
+      if (rows.length) changed += await db.mergeRemote(table, rows, pending);
+      if (rows.length < PAGE) break;
+    }
+    if (!missing.includes(table)) await db.setMeta(`cursor:${table}`, max);
+  }
+  return changed;
+}

@@ -1,0 +1,2480 @@
+import * as db from './db.js';
+import * as sync from './sync.js';
+import * as imp from './importer.js';
+import { VAPID_PUBLIC_KEY } from './config.js';
+
+// ---------- utilidades ----------
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
+const fmt = (n) => money.format(Number(n) || 0);
+const num = (v) => { const n = parseFloat(String(v ?? '').replace(',', '.')); return Number.isFinite(n) ? n : 0; };
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
+const dateTime = (iso) => new Date(iso).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' });
+const byName = (a, b) => a.name.localeCompare(b.name, 'es');
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+
+const PAY = { cash: 'Efectivo', mp_point: 'Tarjeta (Mercado Pago Point)', card_other: 'Tarjeta (otra terminal)', transfer: 'Transferencia' };
+const PO_STATUS = { draft: 'Borrador', sent: 'Enviada', received: 'Recibida', cancelled: 'Cancelada' };
+
+// ---------- permisos ----------
+// El administrador tiene todos. A cada cajero se le activan/desactivan individualmente.
+// Vender siempre está permitido para cualquier usuario activo.
+const PERMS = [
+  ['free_amount', 'Cobrar monto libre (sin producto)'],
+  ['cancel_sales', 'Cancelar ventas'],
+  ['returns', 'Hacer devoluciones (totales o parciales)'],
+  ['cash_cut', 'Hacer corte y cerrar la caja'],
+  ['cash_moves', 'Registrar ingresos y egresos de efectivo'],
+  ['reports', 'Ver reportes de todas las ventas'],
+  ['see_costs', 'Ver costos y utilidad'],
+  ['products_edit', 'Crear y editar productos y precios'],
+  ['stock_adjust', 'Ajustar existencias (conteos, mermas)'],
+  ['import_products', 'Importar productos desde Excel'],
+  ['purchases', 'Órdenes de compra y recibir mercancía'],
+  ['ai_tickets', 'Analizar tickets de compra con IA'],
+  ['settings', 'Configurar negocio, terminal y respaldos'],
+];
+const DEFAULT_CASHIER_PERMS = { free_amount: true, cash_cut: true, returns: true };
+const me = () => (sync.status.loggedIn ? S.staff.find((x) => x.id === sync.userId()) || null : null);
+// local: sin nube (dueño, todo permitido) · locked: dispositivo ligado a la nube sin sesión
+// pending: esperando descargar permisos · noaccess: usuario sin alta o desactivado · ok
+function accessMode() {
+  if (!sync.status.loggedIn) return sync.status.bound ? 'locked' : 'local';
+  const m = me();
+  if (!m) return sync.status.pulledOnce ? 'noaccess' : 'pending';
+  return m.active && !m.deleted ? 'ok' : 'noaccess';
+}
+function can(perm) {
+  const mode = accessMode();
+  if (mode === 'local') return true;
+  if (mode !== 'ok') return false;
+  const m = me();
+  return m.role === 'admin' || !!m.permissions?.[perm];
+}
+const isAdmin = () => accessMode() === 'local' || (accessMode() === 'ok' && me().role === 'admin');
+const guard = (perm, fn) => (...a) => (can(perm) ? fn(...a) : toast('No tienes permiso para esta acción', 'err'));
+const VIEW_ALLOWED = {
+  sell: () => true, cash: () => true, products: () => true, settings: () => true,
+  sales: () => can('returns') || can('cancel_sales') || can('reports'),
+  purchases: () => can('purchases') || can('ai_tickets'),
+  reports: () => can('reports'),
+};
+
+// ---------- estado ----------
+const S = {
+  view: 'sell', products: [], suppliers: [], sales: [], pos: [], staff: [], movements: [], changes: [], stock: new Map(), localImgs: new Map(),
+  cart: [], search: '', prodSearch: '', range: 'today', settings: {}, device: null,
+  returns: [], returnsBySale: new Map(), salesSearch: '', salesRange: 'today', salesLimit: 100,
+};
+
+async function loadAll() {
+  const [p, su, sa, po, mv, pc, cs, cm, sr] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
+  S.products = p.filter((x) => !x.deleted).sort(byName);
+  S.suppliers = su.filter((x) => !x.deleted).sort(byName);
+  S.sales = sa.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  S.pos = po.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  S.staff = (await db.getAll('staff')).filter((x) => !x.deleted);
+  for (const path of await db.imagePaths()) {
+    if (S.localImgs.has(path)) continue;
+    const blob = await db.getImage(path);
+    if (blob) S.localImgs.set(path, URL.createObjectURL(blob));
+  }
+  S.stock = new Map();
+  S.movements = mv.filter((m) => !m.deleted);
+  S.changes = pc.filter((c) => !c.deleted);
+  S.cashSessions = cs.filter((x) => !x.deleted);
+  S.cashMoves = cm.filter((x) => !x.deleted);
+  S.returns = sr.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  S.returnsBySale = new Map();
+  for (const r of S.returns) { if (!S.returnsBySale.has(r.sale_id)) S.returnsBySale.set(r.sale_id, []); S.returnsBySale.get(r.sale_id).push(r); }
+  // La caja es del negocio, no del dispositivo: si se abrió en el celular, la web usa esa misma.
+  // Si por estar sin internet quedaron dos abiertas, todos usan la más reciente y las otras se avisan en Caja.
+  const open = S.cashSessions.filter((x) => x.status === 'open').sort((a, b) => String(b.opened_at).localeCompare(String(a.opened_at)));
+  S.session = open[0] || null;
+  S.otherOpen = open.slice(1);
+  S.tracked = new Set();
+  for (const m of S.movements) { S.stock.set(m.product_id, r2((S.stock.get(m.product_id) || 0) + Number(m.qty))); S.tracked.add(m.product_id); }
+}
+const stockOf = (id) => S.stock.get(id) || 0;
+// Existencia baja: solo productos con control de existencia (algún movimiento) que estén en su mínimo o por debajo.
+// Los que nunca tuvieron movimientos (p. ej. "stock indefinido" en Mercado Pago) no cuentan.
+const isLow = (p) => p.active !== false && S.tracked.has(p.id) && stockOf(p.id) <= (Number(p.min_stock) || 0);
+const product = (id) => S.products.find((x) => x.id === id);
+
+// ---------- fotos de productos ----------
+// La foto tomada en este dispositivo se muestra desde aquí mismo; las demás, desde Supabase Storage
+// (el service worker las guarda para verlas sin internet).
+const imgSrc = (p) => (p?.image_path ? S.localImgs.get(p.image_path) || sync.imageUrl(p.image_path) : '');
+const imgTag = (p, cls) => { const src = imgSrc(p); return src ? `<img class="${cls}" src="${esc(src)}" alt="" loading="lazy" decoding="async" data-onerr="self">` : ''; };
+
+// Reduce la foto a máx. 480 px y la convierte a WebP (o JPEG si el navegador no sabe WebP),
+// bajando la calidad hasta que pese menos de ~60 KB.
+async function compressImage(file, max = 480, limit = 60 * 1024) {
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { bmp = await createImageBitmap(file); }
+  const encode = (size, q) => new Promise((resolve) => {
+    const scale = Math.min(1, size / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(bmp.width * scale));
+    c.height = Math.max(1, Math.round(bmp.height * scale));
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(bmp, 0, 0, c.width, c.height);
+    c.toBlob((b) => {
+      if (b && b.type === 'image/webp') return resolve({ blob: b, w: c.width, h: c.height });
+      c.toBlob((j) => resolve({ blob: j, w: c.width, h: c.height }), 'image/jpeg', q);
+    }, 'image/webp', q);
+  });
+  let last;
+  for (const [size, q] of [[max, 0.78], [max, 0.62], [400, 0.55], [320, 0.5]]) {
+    last = await encode(size, q);
+    if (last.blob.size <= limit) break;
+  }
+  bmp.close?.();
+  return last;
+}
+const kb = (n) => `${Math.max(1, Math.round(n / 1024))} KB`;
+
+// Pone una foto ya optimizada a un producto (se sube a la nube al sincronizar) y borra la anterior
+async function attachImage(rec, img) {
+  const oldPath = rec.image_path || '';
+  rec.image_path = `${rec.id}/${Date.now()}.${img.blob.type === 'image/webp' ? 'webp' : 'jpg'}`;
+  await db.putImage(rec.image_path, img.blob);
+  await db.queueImage({ op: 'upload', path: rec.image_path, name: rec.name });
+  S.localImgs.set(rec.image_path, URL.createObjectURL(img.blob));
+  if (oldPath && oldPath !== rec.image_path) await db.queueImage({ op: 'delete', path: oldPath });
+}
+
+// ---------- fotos desde internet ----------
+// Fuentes gratuitas que se consultan directo desde el navegador: Open Food Facts (catálogo abierto
+// de productos de súper; busca por código de barras y por nombre) y Wikimedia Commons (fotos genéricas).
+// Para cualquier otra página se pega el enlace de la imagen.
+async function fetchJson(url, ms = 9000) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  try { const r = await fetch(url, { signal: c.signal }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return await r.json(); } finally { clearTimeout(t); }
+}
+const cleanBrand = (b) => String(b).replace(/^[a-z]{2}:/, '');
+// "Galletas Marías Gamesa 170g" → "galletas OR marias OR gamesa OR 170g": el buscador exige todas las
+// palabras si no se unen con OR; así trae primero los que más coinciden.
+const STOP = new Set(['de', 'del', 'la', 'el', 'los', 'las', 'con', 'sin', 'y', 'en', 'para', 'a', 'pz', 'pza', 'pzas', 'x']);
+const offQuery = (name) => [...new Set(norm(name).replace(/[^a-z0-9ñ.]+/g, ' ').split(' ').filter((w) => w && !STOP.has(w)))].slice(0, 8).join(' OR ');
+async function searchImages({ name = '', barcode = '' }, { commons = false } = {}) {
+  const out = [];
+  const seen = new Set();
+  const add = (x) => { if (x.url && !seen.has(x.url)) { seen.add(x.url); out.push(x); } };
+  const bc = String(barcode || '').replace(/\D/g, '');
+  const term = String(name || '').trim();
+  const tasks = [];
+  if (bc.length >= 8) {
+    tasks.push(fetchJson(`https://world.openfoodfacts.org/api/v2/product/${bc}.json?fields=product_name,brands,image_front_url,image_url`).then((j) => {
+      if (j.status === 1) add({ url: j.product.image_front_url || j.product.image_url, title: j.product.product_name || '', exact: true, source: 'Mismo código de barras' });
+    }).catch(() => {}));
+  }
+  if (offQuery(term)) {
+    tasks.push(fetchJson(`https://search.openfoodfacts.org/search?q=${encodeURIComponent(offQuery(term))}&page_size=24&fields=code,product_name,brands,image_front_url`).then((j) => {
+      for (const h of j.hits || []) add({ url: h.image_front_url, title: [h.product_name, (h.brands || []).map(cleanBrand).join(', ')].filter(Boolean).join(' · '), exact: !!bc && h.code === bc, source: 'Open Food Facts' });
+    }).catch(() => {}));
+  }
+  if (term && commons) {
+    tasks.push(fetchJson(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(`filetype:bitmap ${term}`)}&gsrnamespace=6&gsrlimit=10&prop=imageinfo&iiprop=url&iiurlwidth=400&format=json&origin=*`).then((j) => {
+      for (const pg of Object.values(j.query?.pages || {}).sort((a, b) => a.index - b.index)) add({ url: pg.imageinfo?.[0]?.thumburl, title: pg.title.replace(/^File:/, '').replace(/\.\w+$/, ''), source: 'Wikimedia Commons' });
+    }).catch(() => {}));
+  }
+  await Promise.all(tasks);
+  return out.sort((a, b) => (b.exact ? 1 : 0) - (a.exact ? 1 : 0));
+}
+// Descarga la imagen y la optimiza igual que una foto tomada con la cámara.
+// Si el sitio no deja descargarla desde el navegador, se pide a la función image-fetch de Supabase.
+async function downloadImage(url) {
+  let blob = null;
+  try {
+    const r = await fetch(url, { mode: 'cors', referrerPolicy: 'no-referrer' });
+    if (r.ok) blob = await r.blob();
+  } catch { /* el sitio no permite descargarla directo */ }
+  if (!blob || !/^image\//.test(blob.type)) {
+    let j;
+    try { j = await sync.callFunction('image-fetch', { url }); } catch (e) {
+      throw new Error(/not found|404|failed to fetch/i.test(e.message) ? 'Ese sitio no deja descargar la imagen. Prueba con otra, o guárdala y súbela con "Agregar foto".' : e.message);
+    }
+    const bin = atob(j.data);
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    blob = new Blob([u8], { type: j.type });
+  }
+  return compressImage(blob);
+}
+const googleImagesUrl = (q) => `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(q)}`;
+const webThumbs = (list, selected) => list.map((x, i) => `<button type="button" class="wi-opt ${selected === i ? 'on' : ''}" data-i="${i}" title="${esc(`${x.title}${x.title ? ' · ' : ''}${x.source}`)}">
+  <img src="${esc(x.url)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-onerr="parent">${x.exact ? '<span class="wi-tag">Código</span>' : ''}</button>`).join('');
+
+// Panel de búsqueda de imágenes dentro de un contenedor. onPick(url) recibe la imagen elegida.
+function webImagePanel(box, { name, barcode, onPick }) {
+  box.innerHTML = `<div class="web-img">
+    <div class="row gap"><input type="search" class="wiQ" value="${esc(name)}" placeholder="Nombre del producto"><button type="button" class="btn wiGo">Buscar</button></div>
+    <div class="wi-grid wiRes"></div>
+    <p class="muted wiMsg"></p>
+    <div class="row gap wrap"><button type="button" class="btn sm ghost wiMore">Más fotos (Wikimedia)</button>
+      <a class="btn sm ghost wiGoogle" target="_blank" rel="noopener">Buscar en Google Imágenes ↗</a></div>
+    <div class="row gap"><input class="wiUrl" inputmode="url" placeholder="…o pega aquí el enlace de una imagen"><button type="button" class="btn wiUse">Usar</button></div>
+    <small class="muted">En Google Imágenes abre la foto, mantén presionado (o clic derecho) → <i>Copiar dirección de la imagen</i> y pégala aquí.</small>
+  </div>`;
+  let list = [];
+  const q = $('.wiQ', box);
+  $('.wiGoogle', box).href = googleImagesUrl(name);
+  const go = async (commons = false) => {
+    const term = q.value.trim();
+    $('.wiGoogle', box).href = googleImagesUrl(term || name);
+    if (!term && !barcode) return;
+    if (!navigator.onLine) { $('.wiMsg', box).textContent = 'Sin conexión a internet.'; return; }
+    $('.wiMsg', box).innerHTML = '<span class="spinner"></span> Buscando…';
+    const more = await searchImages({ name: term, barcode: term === name ? barcode : '' }, { commons });
+    list = commons ? [...list, ...more.filter((m) => !list.some((x) => x.url === m.url))] : more;
+    $('.wiRes', box).innerHTML = webThumbs(list, -1);
+    $('.wiMsg', box).textContent = list.length ? 'Toca la imagen que corresponde al producto.' : 'No se encontraron fotos. Prueba con menos palabras, con "Más fotos" o con Google Imágenes.';
+  };
+  $('.wiGo', box).addEventListener('click', () => go());
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  $('.wiMore', box).addEventListener('click', () => go(true));
+  $('.wiRes', box).addEventListener('click', (e) => { const b = e.target.closest('.wi-opt'); if (b) onPick(list[Number(b.dataset.i)].url); });
+  $('.wiUse', box).addEventListener('click', () => { const u = $('.wiUrl', box).value.trim(); if (!/^https?:\/\//i.test(u)) return toast('Pega un enlace que empiece con http', 'err'); onPick(u); });
+  go();
+}
+
+// Asistente: busca foto para todos los productos activos que no tienen, de 20 en 20.
+function bulkImagesModal() {
+  const pending = S.products.filter((p) => !p.image_path && p.active !== false);
+  if (!pending.length) return toast('Todos los productos activos ya tienen foto', 'ok');
+  if (!navigator.onLine) return toast('Se necesita internet para buscar fotos', 'err');
+  const PAGE = 20;
+  let page = 0;
+  const rows = new Map(); // id del producto → { list, sel }
+  const chosenCount = () => [...rows.values()].filter((r) => r.sel >= 0).length;
+  const draw = () => {
+    const slice = pending.slice(page * PAGE, (page + 1) * PAGE);
+    const left = pending.length - (page + 1) * PAGE;
+    openModal(`<h2><i class="ic ic-camera"></i> Fotos desde internet</h2>
+      <p class="muted">${pending.length} producto(s) sin foto. Se buscan por código de barras y por nombre en <b>Open Food Facts</b> (catálogo abierto de productos). Las que coinciden por código de barras ya vienen marcadas; en las demás toca la correcta, o usa <b>Otra…</b> para buscar distinto o pegar un enlace.</p>
+      <div class="row gap wrap"><button class="btn sm" id="biFirst">Marcar la primera opción en todos</button><button class="btn sm ghost" id="biNone">Desmarcar todos</button></div>
+      <div class="bi-list">${slice.map((p) => `<div class="bi-row" data-id="${p.id}">
+        <div class="bi-name"><b>${esc(p.name)}</b><br><small class="muted">${esc(p.barcode || p.sku || '')}</small></div>
+        <button class="btn sm ghost bi-more">Otra…</button>
+        <div class="wi-grid bi-opts"><small class="muted"><span class="spinner"></span> Buscando…</small></div>
+        <div class="bi-panel"></div></div>`).join('')}</div>
+      <div class="row gap end wrap">
+        ${page > 0 ? '<button class="btn ghost" id="biPrev">← Anteriores</button>' : ''}
+        ${left > 0 ? `<button class="btn ghost" id="biNext">Siguientes ${Math.min(PAGE, left)} →</button>` : ''}
+        <span class="grow"></span><button class="btn ghost" data-action="close">Cerrar</button>
+        <button class="btn primary" id="biSave">Guardar <span id="biCount">${chosenCount()}</span> foto(s)</button></div>`, { wide: true });
+    const count = () => { const el = $('#biCount'); if (el) el.textContent = chosenCount(); };
+    const paint = (p) => {
+      const r = rows.get(p.id);
+      const el = $(`.bi-row[data-id="${p.id}"] .bi-opts`);
+      if (!el || !r) return;
+      el.innerHTML = r.list.length ? webThumbs(r.list.slice(0, 6), r.sel) : '<small class="muted">Sin resultados: usa "Otra…"</small>';
+    };
+    for (const p of slice) {
+      const row = $(`.bi-row[data-id="${p.id}"]`);
+      row.querySelector('.bi-opts').addEventListener('click', (e) => {
+        const b = e.target.closest('.wi-opt');
+        const r = rows.get(p.id);
+        if (!b || !r) return;
+        r.sel = r.sel === Number(b.dataset.i) ? -1 : Number(b.dataset.i);
+        paint(p); count();
+      });
+      row.querySelector('.bi-more').addEventListener('click', () => {
+        const panel = row.querySelector('.bi-panel');
+        if (panel.innerHTML) { panel.innerHTML = ''; return; }
+        webImagePanel(panel, { name: p.name, barcode: p.barcode, onPick: (url) => {
+          const r = rows.get(p.id) || { list: [], sel: -1 };
+          r.list = [{ url, title: '', source: 'Elegida a mano' }, ...r.list.filter((x) => x.url !== url)];
+          r.sel = 0;
+          rows.set(p.id, r);
+          panel.innerHTML = '';
+          paint(p); count();
+        } });
+      });
+    }
+    slice.filter((p) => rows.has(p.id)).forEach(paint);
+    // Busca de 3 en 3 para no saturar el servicio gratuito
+    const todo = slice.filter((p) => !rows.has(p.id));
+    let k = 0;
+    const worker = async () => {
+      while (k < todo.length) {
+        const p = todo[k++];
+        let list = [];
+        try { list = await searchImages(p); } catch { /* sin resultados */ }
+        if (!rows.has(p.id)) rows.set(p.id, { list, sel: list[0]?.exact ? 0 : -1 });
+        paint(p); count();
+      }
+    };
+    Promise.all([worker(), worker(), worker()]);
+    $('#biFirst').addEventListener('click', () => { for (const p of slice) { const r = rows.get(p.id); if (r?.list.length) { r.sel = 0; paint(p); } } count(); });
+    $('#biNone').addEventListener('click', () => { for (const p of slice) { const r = rows.get(p.id); if (r) { r.sel = -1; paint(p); } } count(); });
+    $('#biPrev')?.addEventListener('click', () => { page--; draw(); });
+    $('#biNext')?.addEventListener('click', () => { page++; draw(); });
+    $('#biSave').addEventListener('click', async () => {
+      const picks = [...rows.entries()].filter(([, r]) => r.sel >= 0);
+      if (!picks.length) return toast('Elige al menos una foto', 'err');
+      const btn = $('#biSave');
+      btn.disabled = true;
+      const pairs = [];
+      let fails = 0;
+      for (const [id, r] of picks) {
+        btn.textContent = `Descargando ${pairs.length + fails + 1} de ${picks.length}…`;
+        const p = product(id);
+        if (!p || p.image_path) continue;
+        try {
+          const rec = { ...p };
+          await attachImage(rec, await downloadImage(r.list[r.sel].url));
+          pairs.push(['products', rec]);
+        } catch { fails++; }
+      }
+      closeModal();
+      if (pairs.length) await saveMany(pairs);
+      toast(`${pairs.length} foto(s) guardadas${fails ? ` · ${fails} no se pudieron descargar (intenta con otra imagen)` : ''}`, fails ? '' : 'ok');
+    });
+  };
+  draw();
+}
+
+async function refresh() { await loadAll(); render(); }
+
+const userName = () => me()?.name || sync.userEmail() || 'Dueño';
+
+// Agrega al guardado un registro de historial por cada cambio de precio o costo.
+// ctx: { source: manual | purchase | ai_ticket | import, ref_id, note }
+function withHistory(pairs, ctx = {}) {
+  const extra = [];
+  for (const [table, rec] of pairs) {
+    if (table !== 'products') continue;
+    const prev = S.products.find((x) => x.id === rec.id);
+    for (const field of ['price', 'cost']) {
+      const nv = r2(rec[field]);
+      const ov = prev ? r2(prev[field]) : null;
+      const changed = prev ? nv !== ov : (field === 'price' || nv !== 0);
+      if (!changed || rec.deleted) continue;
+      extra.push(['product_changes', {
+        id: uuid(), product_id: rec.id, field, old_value: ov, new_value: nv,
+        source: ctx.source || 'manual', ref_id: ctx.ref_id || null,
+        note: ctx.note || (prev ? '' : 'Alta del producto'), user_name: userName(), device_id: S.device.id,
+      }]);
+    }
+  }
+  return [...pairs, ...extra];
+}
+async function saveMany(pairs, ctx) { await db.saveMany(withHistory(pairs, ctx)); sync.schedule(); await refresh(); }
+
+async function initDevice() {
+  let d = await db.getMeta('device');
+  if (!d) {
+    d = { id: uuid(), prefix: Math.random().toString(36).slice(2, 5).toUpperCase(), counter: 0 };
+    await db.setMeta('device', d);
+  }
+  S.device = d;
+  S.settings = (await db.getMeta('settings')) || { business_name: 'Mi Negocio', ticket_footer: '¡Gracias por su compra!' };
+}
+async function nextFolio(kind) {
+  S.device.counter += 1;
+  await db.setMeta('device', S.device);
+  return `${kind}${S.device.prefix}-${String(S.device.counter).padStart(5, '0')}`;
+}
+const movement = (product_id, qty, type, ref_id, note) => ['stock_movements', { id: uuid(), product_id, qty: r2(qty), type, ref_id, note, user_name: userName(), device_id: S.device.id }];
+
+// ---------- UI base ----------
+function toast(msg, kind = '', action) {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  if (action) {
+    const b = document.createElement('button');
+    b.className = 'toast-btn';
+    b.textContent = action.label;
+    b.addEventListener('click', () => { el.remove(); action.run(); });
+    el.append(b);
+  }
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), action ? 6000 : 3800);
+}
+let modalClose = null;
+function openModal(html, { wide = false, onClose, closeX = false } = {}) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="modal-box ${wide ? 'wide' : ''} ${closeX ? 'has-x' : ''}">${closeX ? '<button class="modal-x" data-action="close" title="Cerrar" aria-label="Cerrar"><i class="ic ic-x"></i></button>' : ''}${html}</div>`;
+  m.classList.remove('hidden');
+  modalClose = onClose || null;
+  const first = $('input:not([type=hidden]),select,textarea', m);
+  if (first && matchMedia('(pointer:fine)').matches) first.focus();
+  return m;
+}
+function closeModal() {
+  $('#modal').classList.add('hidden');
+  $('#modal').innerHTML = '';
+  const fn = modalClose; modalClose = null;
+  if (fn) fn();
+}
+
+function renderSyncBadge(st) {
+  const b = $('#syncBadge');
+  let txt, cls;
+  if (!st.online) { txt = `Sin internet${st.pending ? ` · ${st.pending} por subir` : ''}`; cls = 'off'; }
+  else if (!st.configured || !st.loggedIn) { txt = 'Solo local'; cls = 'local'; }
+  else if (st.syncing) { txt = 'Sincronizando…'; cls = 'busy'; }
+  else if (st.error) { txt = 'Error de sincronización'; cls = 'err'; }
+  else if (st.pending) { txt = `${st.pending} por subir`; cls = 'busy'; }
+  else { txt = 'Sincronizado'; cls = 'ok'; }
+  b.textContent = txt;
+  b.className = `sync-badge ${cls}`;
+  b.title = st.error || (st.lastSync ? `Última sincronización: ${dateTime(st.lastSync)}` : '');
+}
+
+function render() {
+  $('#brand').textContent = S.settings.business_name || 'Punto de Venta';
+  const mode = accessMode();
+  const locked = !['local', 'ok'].includes(mode);
+  if (!locked && !VIEW_ALLOWED[S.view]()) S.view = 'sell';
+  $('#nav').classList.toggle('hidden', locked);
+  $('#app').classList.toggle('locked', locked);
+  $$('#nav button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.view === S.view);
+    b.classList.toggle('hidden', !VIEW_ALLOWED[b.dataset.view]());
+  });
+  const u = me();
+  $('#userChip').innerHTML = `<i class="ic ic-user"></i> <span>${esc(mode === 'local' ? 'Dueño (local)' : u ? `${u.name || u.email}${u.role === 'admin' ? ' · Admin' : ''}` : sync.status.email || 'Sin sesión')}</span>`;
+  if (locked) { $('#main').innerHTML = viewLock(mode); afterRender.lock($('#main')); return; }
+  const views = { sell: viewSell, sales: viewSales, cash: viewCash, products: viewProducts, purchases: viewPurchases, reports: viewReports, settings: viewSettings };
+  const main = $('#main');
+  main.innerHTML = views[S.view]();
+  afterRender[S.view]?.(main);
+}
+const afterRender = {};
+
+// ---------- VENDER ----------
+function topSellers(days = 30, n = 12) {
+  const since = new Date(Date.now() - days * 864e5).toISOString();
+  const count = new Map();
+  for (const s of S.sales) {
+    if (s.status !== 'completed' || s.created_at < since) continue;
+    for (const it of s.items || []) if (it.product_id) count.set(it.product_id, (count.get(it.product_id) || 0) + Number(it.qty));
+  }
+  return [...count.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => product(id)).filter((p) => p && p.active !== false).slice(0, n);
+}
+function favoriteList() {
+  const pinned = S.products.filter((p) => p.is_favorite && p.active !== false);
+  const ids = new Set(pinned.map((p) => p.id));
+  const top = topSellers().filter((p) => !ids.has(p.id));
+  return [...pinned.map((p) => ({ p, pin: true })), ...top.map((p) => ({ p, pin: false }))].slice(0, 24);
+}
+function searchProducts(q) {
+  const t = norm(q);
+  if (!t) return [];
+  return S.products.filter((p) => p.active !== false && (norm(p.name).includes(t) || norm(p.sku) === t || p.barcode === q.trim() || norm(p.category).includes(t))).slice(0, 40);
+}
+const cartTotal = () => r2(S.cart.reduce((s, i) => s + i.qty * i.price, 0));
+const cartCount = () => S.cart.reduce((s, i) => s + i.qty, 0);
+
+// Color estable por producto (para el recuadro con iniciales cuando no hay foto)
+const hueOf = (t) => { let h = 0; for (const ch of String(t)) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
+const initials = (t) => String(t).replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '·';
+
+function productTile(p, pin) {
+  const src = imgSrc(p);
+  const tracked = S.tracked.has(p.id);
+  return `<button class="tile" data-action="add-to-cart" data-id="${p.id}" title="${esc(p.name)}">
+    <span class="tile-media ${src ? 'has-photo' : ''}" style="--h:${hueOf(p.name)}">
+      <span class="tile-initials">${esc(initials(p.name))}</span>
+      ${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" data-onerr="tile">` : ''}
+      ${pin ? '<span class="tile-badge fav" title="Favorito"><i class="ic ic-star-fill"></i></span>' : '<span class="tile-badge hot" title="De los más vendidos"><i class="ic ic-trending"></i></span>'}
+    </span>
+    <span class="tile-body">
+      <span class="tile-name">${esc(p.name)}</span>
+      <span class="tile-foot">
+        <span class="tile-price">${fmt(p.price)}</span>
+        ${tracked ? `<span class="tile-stock ${isLow(p) ? 'low' : ''}">${stockOf(p.id)} ${esc(p.unit || 'pz')}</span>` : ''}
+      </span>
+    </span>
+  </button>`;
+}
+
+function viewSell() {
+  const results = searchProducts(S.search);
+  const favs = favoriteList();
+  const hasDetector = 'BarcodeDetector' in window;
+  return `<div class="sell">
+    <section class="sell-left">
+      ${S.session ? '' : '<div class="warn row gap wrap"><span class="grow"><i class="ic ic-lock"></i> La caja está cerrada.</span><button class="btn sm primary" data-action="cash-open"><i class="ic ic-wallet"></i> Abrir caja</button></div>'}
+      <div class="searchbar">
+        <input id="sellSearch" type="search" placeholder="Buscar producto o escanear código de barras…" value="${esc(S.search)}" autocomplete="off">
+        ${hasDetector ? '<button class="btn icon" data-action="scan-camera" title="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}
+        ${can('free_amount') ? '<button class="btn icon" data-action="quick-item" title="Cobrar monto libre"><i class="ic ic-dollar"></i></button>' : ''}
+      </div>
+      ${S.search ? `<h3>Resultados</h3><div class="tiles">${results.map((p) => productTile(p, p.is_favorite)).join('') || '<p class="muted">Sin resultados</p>'}</div>` : ''}
+      <h3>Favoritos y más vendidos</h3>
+      <div class="tiles">${favs.map(({ p, pin }) => productTile(p, pin)).join('') || '<p class="muted">Marca productos con <i class="ic ic-star-fill"></i> en <b>Productos</b>; aquí también aparecerán solos los más vendidos.</p>'}</div>
+    </section>
+    <aside class="cart">
+      <h3>Venta actual</h3>
+      <div class="cart-items">
+        ${S.cart.map((i, idx) => `<div class="cart-row">
+          <div class="cart-name">${esc(i.name)}<small>${fmt(i.price)}</small></div>
+          <div class="qty">
+            <button class="btn sm" data-action="cart-dec" data-idx="${idx}">−</button>
+            <input class="qty-input" data-idx="${idx}" value="${i.qty}" inputmode="decimal">
+            <button class="btn sm" data-action="cart-inc" data-idx="${idx}">+</button>
+          </div>
+          <div class="cart-sub">${fmt(i.qty * i.price)}</div>
+        </div>`).join('') || '<p class="muted">Toca un producto para agregarlo.</p>'}
+      </div>
+      <div class="cart-total"><span>Total</span><b>${fmt(cartTotal())}</b></div>
+      <div class="row gap">
+        <button class="btn ghost" data-action="cart-clear" ${S.cart.length ? '' : 'disabled'}>Vaciar</button>
+        <button class="btn primary grow big" data-action="checkout" ${S.cart.length ? '' : 'disabled'}>Cobrar ${fmt(cartTotal())}</button>
+      </div>
+    </aside>
+    ${S.cart.length ? `<button class="mobile-pay" data-action="go-cart">Ver venta (${cartCount()}) · ${fmt(cartTotal())}</button>` : ''}
+  </div>`;
+}
+afterRender.sell = (main) => {
+  const inp = $('#sellSearch', main);
+  inp.addEventListener('input', () => { S.search = inp.value; const pos = inp.selectionStart; render(); const n = $('#sellSearch'); n.focus(); n.setSelectionRange(pos, pos); });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const q = inp.value.trim();
+    const exact = S.products.find((p) => p.barcode && p.barcode === q) || S.products.find((p) => p.sku && norm(p.sku) === norm(q));
+    const res = exact ? [exact] : searchProducts(q);
+    if (res.length === 1) { addToCart(res[0]); S.search = ''; render(); $('#sellSearch').focus(); }
+    else if (!res.length) toast('Producto no encontrado', 'err');
+  });
+  if (matchMedia('(pointer:fine)').matches && !S.search) inp.focus();
+  $$('.qty-input', main).forEach((el) => el.addEventListener('change', () => {
+    const i = S.cart[el.dataset.idx];
+    const q = num(el.value);
+    if (q <= 0) S.cart.splice(el.dataset.idx, 1); else i.qty = q;
+    render();
+  }));
+};
+function addToCart(p) {
+  const ex = S.cart.find((i) => i.product_id === p.id);
+  if (ex) ex.qty += 1; else S.cart.push({ product_id: p.id, name: p.name, price: Number(p.price) || 0, qty: 1 });
+  if (navigator.vibrate) navigator.vibrate(15);
+}
+
+function checkoutModal() {
+  if (!S.session) { toast('Abre la caja para empezar a cobrar'); return openCashModal(checkoutModal); }
+  sync.syncNow(); // por si la caja se cerró en otro dispositivo hace unos segundos
+  const total = cartTotal();
+  const term = S.settings.terminal_id;
+  openModal(`<h2>Cobrar ${fmt(total)}</h2>
+    <div class="pay-methods">
+      <button class="pay" data-method="cash"><i class="ic ic-banknote"></i><span>Efectivo</span></button>
+      <button class="pay" data-method="mp_point" ${term ? '' : 'title="Configura la terminal en Ajustes"'}><i class="ic ic-card"></i><span>Tarjeta<br><small>Mercado Pago Point</small></span></button>
+      <button class="pay" data-method="card_other"><i class="ic ic-card"></i><span>Tarjeta<br><small>otra terminal</small></span></button>
+      <button class="pay" data-method="transfer"><i class="ic ic-bank"></i><span>Transferencia</span></button>
+    </div>
+    <div id="payDetail"></div>
+    <div class="row end"><button class="btn ghost" data-action="close">Cancelar</button></div>`);
+  $$('.pay').forEach((b) => b.addEventListener('click', () => choosePay(b.dataset.method, total)));
+}
+function choosePay(method, total) {
+  const box = $('#payDetail');
+  $$('.pay').forEach((b) => b.classList.toggle('active', b.dataset.method === method));
+  if (method === 'cash') {
+    const quick = [...new Set([total, Math.ceil(total / 50) * 50, Math.ceil(total / 100) * 100, Math.ceil(total / 500) * 500])].filter((v) => v >= total).slice(0, 4);
+    box.innerHTML = `<label>Recibido<input id="cashIn" inputmode="decimal" value="${total}"></label>
+      <div class="row gap wrap">${quick.map((v) => `<button class="btn sm" data-cash="${v}">${fmt(v)}</button>`).join('')}</div>
+      <p class="change">Cambio: <b id="chg">${fmt(0)}</b></p>
+      <button class="btn primary big full" id="payOk">Confirmar venta</button>`;
+    const inp = $('#cashIn');
+    const upd = () => { $('#chg').textContent = fmt(Math.max(0, num(inp.value) - total)); };
+    inp.addEventListener('input', upd);
+    inp.select();
+    $$('[data-cash]', box).forEach((b) => b.addEventListener('click', () => { inp.value = b.dataset.cash; upd(); }));
+    $('#payOk').addEventListener('click', () => {
+      const rec = num(inp.value);
+      if (rec < total) return toast('El monto recibido es menor al total', 'err');
+      completeSale('cash', { cash_received: rec, change_given: r2(rec - total) });
+    });
+  } else if (method === 'mp_point') {
+    if (!S.settings.terminal_id) { box.innerHTML = '<p class="warn">Primero elige tu terminal Mercado Pago Point en <b>Ajustes</b>.</p>'; return; }
+    if (!navigator.onLine) { box.innerHTML = '<p class="warn">Sin internet no se puede enviar el cobro a la terminal. Usa "Tarjeta (otra terminal)" si cobras directo en el dispositivo, o efectivo.</p>'; return; }
+    box.innerHTML = `<p>Se enviará <b>${fmt(total)}</b> a la terminal <b>${esc(S.settings.terminal_name || S.settings.terminal_id)}</b>.</p><button class="btn primary big full" id="payOk">Enviar a la terminal</button>`;
+    $('#payOk').addEventListener('click', () => payWithPoint(total));
+  } else {
+    box.innerHTML = `<p>Confirma que el cobro de <b>${fmt(total)}</b> fue exitoso.</p><button class="btn primary big full" id="payOk">Confirmar venta</button>`;
+    $('#payOk').addEventListener('click', () => completeSale(method));
+  }
+}
+
+async function payWithPoint(total) {
+  const box = $('#payDetail');
+  const ext = `POS-${S.device.prefix}-${Date.now()}`;
+  let order;
+  box.innerHTML = '<p class="center"><span class="spinner"></span> Enviando cobro a la terminal…</p>';
+  try {
+    order = await sync.callFunction('mp-point', { action: 'create_order', terminal_id: S.settings.terminal_id, amount: total.toFixed(2), external_reference: ext, description: S.settings.business_name || 'Venta' });
+  } catch (e) { box.innerHTML = `<p class="warn">No se pudo enviar: ${esc(e.message)}</p>`; return; }
+  let stopped = false;
+  modalClose = () => { stopped = true; };
+  box.innerHTML = `<div class="center"><div class="big-icon"><i class="ic ic-card"></i></div><p><b>Pide al cliente que pase su tarjeta en la terminal.</b></p><p class="muted" id="mpState">Esperando pago…</p>
+    <button class="btn danger" id="mpCancel">Cancelar cobro</button></div>`;
+  $('#mpCancel').addEventListener('click', async () => {
+    try { await sync.callFunction('mp-point', { action: 'cancel_order', order_id: order.id }); $('#mpState').textContent = 'Cancelación solicitada…'; }
+    catch (e) { toast(`No se pudo cancelar: ${e.message}`, 'err'); }
+  });
+  const started = Date.now();
+  while (!stopped && Date.now() - started < 6 * 60 * 1000) {
+    await new Promise((r) => setTimeout(r, 3000));
+    if (stopped) return;
+    try {
+      const o = await sync.callFunction('mp-point', { action: 'get_order', order_id: order.id });
+      const st = $('#mpState');
+      if (st) st.textContent = { created: 'Esperando que la terminal reciba el cobro…', at_terminal: 'En la terminal: esperando tarjeta…' }[o.status] || `Estado: ${o.status}`;
+      if (o.status === 'processed') {
+        modalClose = null;
+        return completeSale('mp_point', { mp_order_id: order.id });
+      }
+      if (['canceled', 'refunded', 'expired', 'failed'].includes(o.status)) {
+        modalClose = null;
+        box.innerHTML = `<p class="warn">El cobro no se completó (${esc(o.status_detail || o.status)}). Puedes intentar de nuevo o usar otro método.</p>`;
+        return;
+      }
+    } catch (e) { const st = $('#mpState'); if (st) st.textContent = `Reintentando… (${e.message})`; }
+  }
+  if (!stopped) box.innerHTML = '<p class="warn">Tiempo de espera agotado. Revisa la terminal antes de cobrar de nuevo.</p>';
+}
+
+async function completeSale(method, extra = {}) {
+  const total = cartTotal();
+  const sale = {
+    id: uuid(), folio: await nextFolio('V'), device_id: S.device.id, session_id: S.session?.id || null,
+    items: S.cart.map((i) => ({ product_id: i.product_id, name: i.name, qty: i.qty, price: i.price })),
+    subtotal: total, total, payment_method: method,
+    cash_received: extra.cash_received ?? null, change_given: extra.change_given ?? null,
+    mp_order_id: extra.mp_order_id ?? null, status: 'completed', seller: me()?.name || sync.userEmail(),
+  };
+  const pairs = [['sales', sale]];
+  for (const i of S.cart) if (i.product_id) pairs.push(movement(i.product_id, -i.qty, 'sale', sale.id, `Venta ${sale.folio}`));
+  S.cart = [];
+  S.search = '';
+  modalClose = null;
+  await saveMany(pairs);
+  ticketModal(sale);
+}
+
+function ticketHtml(sale) {
+  return `<div class="ticket">
+    <h3>${esc(S.settings.business_name)}</h3>
+    <p>${esc(sale.folio)} · ${dateTime(sale.created_at)}</p>
+    <table>${sale.items.map((i) => `<tr><td>${i.qty} × ${esc(i.name)}</td><td class="r">${fmt(i.qty * i.price)}</td></tr>`).join('')}</table>
+    <p class="r"><b>Total ${fmt(sale.total)}</b></p>
+    <p>${PAY[sale.payment_method]}${sale.cash_received != null ? ` · Recibido ${fmt(sale.cash_received)} · Cambio ${fmt(sale.change_given)}` : ''}</p>
+    ${sale.status === 'cancelled' ? '<p><b>VENTA CANCELADA</b></p>' : ''}
+    ${returnsOf(sale).map((r) => `<p>Devolución ${esc(r.folio)} · ${dateTime(r.created_at)}: <b>−${fmt(r.amount)}</b><br><small>${r.items.map((i) => `${i.qty} × ${esc(i.name)}`).join(', ')}</small></p>`).join('')}
+    <p class="center">${esc(S.settings.ticket_footer || '')}</p>
+  </div>`;
+}
+function ticketModal(sale) {
+  openModal(`<div class="center"><div class="big-icon ok"><i class="ic ic-check"></i></div><h2>Venta registrada</h2>
+    ${sale.change_given ? `<p class="change">Cambio: <b>${fmt(sale.change_given)}</b></p>` : ''}</div>
+    ${ticketHtml(sale)}
+    <div class="row gap end"><button class="btn" data-action="print-ticket" data-id="${sale.id}"><i class="ic ic-printer"></i> Imprimir</button><button class="btn primary" data-action="close">Nueva venta</button></div>`);
+}
+function printTicket(sale) {
+  $('#printArea').innerHTML = ticketHtml(sale);
+  window.print();
+}
+
+function quickItemModal() {
+  openModal(`<h2>Monto libre</h2>
+    <label>Concepto<input id="qiName" value="Varios"></label>
+    <label>Precio<input id="qiPrice" inputmode="decimal"></label>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="qiOk">Agregar</button></div>`);
+  $('#qiPrice').focus();
+  $('#qiOk').addEventListener('click', () => {
+    const price = num($('#qiPrice').value);
+    if (price <= 0) return toast('Escribe un precio', 'err');
+    S.cart.push({ product_id: null, name: $('#qiName').value || 'Varios', price, qty: 1 });
+    closeModal(); render();
+  });
+}
+
+async function scanCamera(onCode) {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
+  catch { return toast('No se pudo abrir la cámara', 'err'); }
+  let active = true;
+  openModal(`<h2>Escanear código</h2><video id="scanVideo" playsinline autoplay muted class="scan-video"></video>
+    <div class="row end"><button class="btn ghost" data-action="close">Cerrar</button></div>`, { onClose: () => { active = false; stream.getTracks().forEach((t) => t.stop()); } });
+  const video = $('#scanVideo');
+  video.srcObject = stream;
+  const detector = new window.BarcodeDetector();
+  while (active) {
+    await new Promise((r) => setTimeout(r, 250));
+    if (!active || video.readyState < 2) continue;
+    try {
+      const codes = await detector.detect(video);
+      if (codes.length) { const c = codes[0].rawValue; closeModal(); onCode(c); return; }
+    } catch { /* cuadro no listo */ }
+  }
+}
+
+// ---------- PRODUCTOS ----------
+function viewProducts() {
+  const t = norm(S.prodSearch);
+  const list = S.products.filter((p) => !t || norm(p.name).includes(t) || norm(p.sku).includes(t) || (p.barcode || '').includes(t) || norm(p.category).includes(t));
+  const low = S.products.filter(isLow).length;
+  return `<div class="page">
+    <div class="page-head"><h2>Productos <small class="muted">(${S.products.length})</small></h2>
+      <div class="row gap wrap">
+        ${can('import_products') ? '<button class="btn" data-action="import-products"><i class="ic ic-import"></i> Importar desde Excel</button>' : ''}
+        ${can('products_edit') && S.products.some((p) => !p.image_path && p.active !== false) ? '<button class="btn" data-action="bulk-images"><i class="ic ic-camera"></i> Fotos desde internet</button>' : ''}
+        ${can('products_edit') ? '<button class="btn primary" data-action="product-new">+ Nuevo producto</button>' : ''}</div></div>
+    ${low ? `<p class="warn"><i class="ic ic-alert"></i> ${low} producto(s) con existencia baja.${can('purchases') ? ' Puedes crear una orden de compra sugerida en <b>Compras</b>.' : ''}</p>` : ''}
+    ${!S.products.length && can('import_products') ? '<p class="warn">¿Ya tienes tu inventario en Excel (por ejemplo, exportado de Mercado Pago)? Usa <b><i class="ic ic-import"></i> Importar desde Excel</b>.</p>' : ''}
+    <input id="prodSearch" type="search" placeholder="Buscar…" value="${esc(S.prodSearch)}">
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th></th><th>Producto</th><th>Código</th><th class="r">Precio</th>${can('see_costs') ? '<th class="r">Costo</th>' : ''}<th class="r">Existencia</th><th></th></tr></thead>
+      <tbody>${list.map((p) => { const st = stockOf(p.id); return `<tr class="${p.active === false ? 'inactive' : ''}">
+        <td><button class="star ${p.is_favorite ? 'on' : ''}" ${can('products_edit') ? `data-action="toggle-fav" data-id="${p.id}"` : 'disabled'} title="Favorito"><i class="ic ic-star-fill"></i></button></td>
+        <td><div class="pcell">${p.image_path ? imgTag(p, 'thumb') : '<span class="thumb empty"></span>'}<div><a href="#" class="plink" data-action="product-card" data-id="${p.id}"><b>${esc(p.name)}</b></a><br><small class="muted">${esc(p.category || '')}</small></div></div></td>
+        <td><small>${esc(p.sku || '')}<br>${esc(p.barcode || '')}</small></td>
+        <td class="r">${fmt(p.price)}</td>${can('see_costs') ? `<td class="r">${fmt(p.cost)}</td>` : ''}
+        <td class="r ${isLow(p) ? 'low' : ''}">${S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : '<small class="muted" title="Sin movimientos de existencia">sin control</small>'}</td>
+        <td class="r nowrap">${can('stock_adjust') ? `<button class="btn sm" data-action="stock-adjust" data-id="${p.id}">Ajustar</button>` : ''} ${can('products_edit') ? `<button class="btn sm" data-action="product-edit" data-id="${p.id}">Editar</button>` : ''}</td>
+      </tr>`; }).join('') || '<tr><td colspan="7" class="muted">Aún no hay productos.</td></tr>'}</tbody>
+    </table></div></div>`;
+}
+afterRender.products = (main) => {
+  const inp = $('#prodSearch', main);
+  inp.addEventListener('input', () => { S.prodSearch = inp.value; const pos = inp.selectionStart; render(); const n = $('#prodSearch'); n.focus(); n.setSelectionRange(pos, pos); });
+};
+
+function productModal(p, { onSaved, preset } = {}) {
+  const isNew = !p;
+  p = p || { id: uuid(), name: '', sku: '', barcode: '', category: '', price: 0, cost: 0, unit: 'pz', min_stock: 0, is_favorite: false, active: true, ...(preset || {}) };
+  const cats = [...new Set(S.products.map((x) => x.category).filter(Boolean))];
+  openModal(`<h2>${isNew ? 'Nuevo producto' : 'Editar producto'}</h2>
+    <div class="img-edit">
+      <div class="img-box" id="imgBox">${imgTag(p, '') || '<i class="ic ic-camera"></i>'}</div>
+      <div><div class="row gap wrap"><label class="btn"><i class="ic ic-camera"></i> ${p.image_path ? 'Cambiar foto' : 'Agregar foto'}<input type="file" id="pImg" accept="image/*" hidden></label>
+        <button type="button" class="btn" id="pImgWeb">Buscar en internet</button>
+        <button type="button" class="btn ghost ${p.image_path ? '' : 'hidden'}" id="pImgDel">Quitar</button></div>
+        <p class="muted" id="imgInfo"><small>Se optimiza sola: máx. 480 px y ~50 KB.</small></p></div>
+    </div>
+    <div id="pImgWebBox"></div>
+    <form id="pForm" class="form-grid">
+      <label class="span2">Nombre<input name="name" required value="${esc(p.name)}"></label>
+      <label>Precio de venta<input name="price" inputmode="decimal" value="${p.price}"></label>
+      <label>Costo<input name="cost" inputmode="decimal" value="${p.cost}"></label>
+      <label>SKU / clave<input name="sku" value="${esc(p.sku)}"></label>
+      <label>Código de barras<input name="barcode" value="${esc(p.barcode)}"></label>
+      <label>Categoría<input name="category" list="catList" value="${esc(p.category)}"><datalist id="catList">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+      <label>Unidad<input name="unit" value="${esc(p.unit || 'pz')}" placeholder="pz, kg, lt…"></label>
+      <label>Existencia mínima<input name="min_stock" inputmode="decimal" value="${p.min_stock || 0}"></label>
+      ${isNew ? '<label>Existencia inicial<input name="initial" inputmode="decimal" value="0"></label>' : ''}
+      <label class="check"><input type="checkbox" name="is_favorite" ${p.is_favorite ? 'checked' : ''}> <i class="ic ic-star-fill"></i> Favorito (acceso rápido)</label>
+      <label class="check"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> Activo</label>
+    </form>
+    <div class="row gap end">
+      ${!isNew ? '<button class="btn danger ghost" id="pDel">Eliminar</button><span class="grow"></span>' : ''}
+      <button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="pSave">Guardar</button></div>`);
+  let newImg = null;
+  let removeImg = false;
+  $('#pImg').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    $('#imgInfo').innerHTML = '<small><span class="spinner"></span> Optimizando…</small>';
+    try {
+      newImg = await compressImage(file);
+      removeImg = false;
+      $('#imgBox').innerHTML = `<img src="${URL.createObjectURL(newImg.blob)}" alt="">`;
+      $('#imgInfo').innerHTML = `<small><i class="ic ic-check"></i> ${newImg.w}×${newImg.h} px · <b>${kb(newImg.blob.size)}</b> (original ${kb(file.size)})</small>`;
+      $('#pImgDel').classList.remove('hidden');
+    } catch { newImg = null; $('#imgInfo').innerHTML = '<small class="low">No se pudo leer la imagen</small>'; }
+  });
+  $('#pImgWeb').addEventListener('click', () => {
+    const box = $('#pImgWebBox');
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    const f = new FormData($('#pForm'));
+    webImagePanel(box, { name: String(f.get('name') || '').trim(), barcode: String(f.get('barcode') || '').trim(), onPick: async (url) => {
+      $('#imgInfo').innerHTML = '<small><span class="spinner"></span> Descargando y optimizando…</small>';
+      try {
+        newImg = await downloadImage(url);
+        removeImg = false;
+        $('#imgBox').innerHTML = `<img src="${URL.createObjectURL(newImg.blob)}" alt="">`;
+        $('#imgInfo').innerHTML = `<small><i class="ic ic-check"></i> ${newImg.w}×${newImg.h} px · <b>${kb(newImg.blob.size)}</b> · se guarda al presionar Guardar</small>`;
+        $('#pImgDel').classList.remove('hidden');
+        box.innerHTML = '';
+      } catch (e) { $('#imgInfo').innerHTML = `<small class="low">${esc(e.message || 'No se pudo descargar la imagen')}</small>`; }
+    } });
+  });
+  $('#pImgDel').addEventListener('click', () => {
+    newImg = null;
+    removeImg = true;
+    $('#imgBox').innerHTML = '<i class="ic ic-camera"></i>';
+    $('#imgInfo').innerHTML = '<small>La foto se quitará al guardar.</small>';
+    $('#pImgDel').classList.add('hidden');
+  });
+  $('#pSave').addEventListener('click', async () => {
+    const f = new FormData($('#pForm'));
+    const name = String(f.get('name') || '').trim();
+    if (!name) return toast('El nombre es obligatorio', 'err');
+    const bc = String(f.get('barcode') || '').trim();
+    if (bc && S.products.some((x) => x.barcode === bc && x.id !== p.id)) return toast('Ese código de barras ya existe', 'err');
+    const rec = { ...p, name, price: r2(num(f.get('price'))), cost: r2(num(f.get('cost'))), sku: String(f.get('sku') || '').trim(), barcode: bc, category: String(f.get('category') || '').trim(), unit: String(f.get('unit') || 'pz').trim(), min_stock: num(f.get('min_stock')), is_favorite: f.get('is_favorite') === 'on', active: f.get('active') === 'on' };
+    if (newImg) await attachImage(rec, newImg);
+    else if (removeImg && rec.image_path) { await db.queueImage({ op: 'delete', path: rec.image_path }); rec.image_path = ''; }
+    const pairs = [['products', rec]];
+    const ini = num(f.get('initial'));
+    if (isNew && ini) pairs.push(movement(rec.id, ini, 'initial', null, 'Existencia inicial'));
+    closeModal();
+    await saveMany(pairs);
+    toast('Producto guardado', 'ok');
+    onSaved?.(rec);
+  });
+  $('#pDel')?.addEventListener('click', async () => {
+    if (!confirm(`¿Eliminar "${p.name}"?`)) return;
+    closeModal();
+    if (p.image_path) await db.queueImage({ op: 'delete', path: p.image_path });
+    await saveMany([['products', { ...p, deleted: true }]]);
+  });
+}
+
+function stockAdjustModal(p, onDone) {
+  const st = stockOf(p.id);
+  openModal(`<h2>Ajustar existencia</h2><p><b>${esc(p.name)}</b> · actual: <b>${st} ${esc(p.unit || 'pz')}</b></p>
+    <div class="form-grid">
+      <label>Tipo<select id="adjMode"><option value="set">Conteo físico (nueva existencia)</option><option value="add">Entrada (+)</option><option value="sub">Salida / merma (−)</option></select></label>
+      <label>Cantidad<input id="adjQty" inputmode="decimal" value="${st}"></label>
+      <label class="span2">Motivo<input id="adjNote" placeholder="Inventario, merma, caducado…"></label>
+    </div>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="adjOk">Guardar</button></div>`);
+  $('#adjMode').addEventListener('change', (e) => { $('#adjQty').value = e.target.value === 'set' ? st : ''; });
+  $('#adjOk').addEventListener('click', async () => {
+    const mode = $('#adjMode').value;
+    const q = num($('#adjQty').value);
+    const delta = mode === 'set' ? q - st : mode === 'add' ? q : -q;
+    const note = $('#adjNote').value.trim() || { set: 'Conteo físico', add: 'Entrada', sub: 'Salida' }[mode];
+    if (!delta) return closeModal();
+    closeModal();
+    await saveMany([movement(p.id, delta, 'adjust', null, note)]);
+    toast('Existencia actualizada', 'ok');
+    onDone?.();
+  });
+}
+
+// ---------- CAJA (fondo, ingresos/egresos y corte) ----------
+// Cada dispositivo es una caja: se abre con un fondo, se registran entradas y salidas de
+// efectivo y al cerrar se cuenta el dinero contra lo que el sistema espera.
+const DENOMS = [1000, 500, 200, 100, 50, 20, 10, 5, 2, 1, 0.5];
+const MOVE_REASONS = {
+  in: ['Fondo adicional / cambio', 'Préstamo del dueño', 'Otro ingreso'],
+  out: ['Pago a proveedor', 'Retiro de efectivo', 'Gastos del negocio', 'Otro egreso'],
+};
+
+function sessionSummary(sess) {
+  const sales = S.sales.filter((s) => s.session_id === sess.id);
+  const moves = S.cashMoves.filter((m) => m.session_id === sess.id).sort(byDate);
+  const by = {};
+  let cancelled = 0;
+  for (const s of sales) {
+    if (s.status === 'cancelled') cancelled++;
+    const k = s.payment_method;
+    by[k] = by[k] || { n: 0, total: 0 };
+    // El efectivo de una venta entró a la caja aunque después se cancele (la devolución es un egreso);
+    // para tarjeta y transferencia solo cuentan las ventas vigentes.
+    if (k === 'cash' || s.status === 'completed') { by[k].n++; by[k].total = r2(by[k].total + Number(s.total)); }
+  }
+  const sum = (arr) => r2(arr.reduce((t, m) => t + Number(m.amount), 0));
+  const ins = sum(moves.filter((m) => m.type === 'in'));
+  const outs = sum(moves.filter((m) => m.type === 'out' && m.kind !== 'refund'));
+  const refunds = sum(moves.filter((m) => m.type === 'out' && m.kind === 'refund'));
+  const cashSales = by.cash?.total || 0;
+  const expected = r2(Number(sess.opening_amount) + cashSales + ins - outs - refunds);
+  // Devoluciones registradas en esta caja: las de efectivo ya están en "refunds" (salieron de la caja);
+  // las de tarjeta/transferencia solo se informan. El total vendido queda neto de devoluciones.
+  const rets = S.returns.filter((r) => r.session_id === sess.id);
+  const returnsAmt = r2(rets.reduce((t, r) => t + Number(r.amount), 0));
+  const returnsOther = r2(rets.filter((r) => r.refund_method !== 'cash').reduce((t, r) => t + Number(r.amount), 0));
+  const totalSales = r2(sales.filter((s) => s.status === 'completed').reduce((t, s) => t + Number(s.total), 0) - returnsAmt);
+  return { by, moves, ins, outs, refunds, cashSales, expected, totalSales, returnsAmt, returnsOther, returnsN: rets.length, count: sales.filter((s) => s.status === 'completed').length, cancelled };
+}
+
+function corteHtml(sess, sum, { partial = false } = {}) {
+  const line = (l, v, cls = '') => `<tr class="${cls}"><td>${l}</td><td class="r">${v}</td></tr>`;
+  const closed = sess.status === 'closed';
+  return `<div class="ticket">
+    <h3>${esc(S.settings.business_name)}</h3>
+    <h4>${partial ? 'CORTE PARCIAL (X)' : 'CORTE DE CAJA'} · ${esc(sess.folio)}</h4>
+    <p>Abrió: ${esc(sess.opened_by || '')} · ${dateTime(sess.opened_at)}${closed ? `<br>Cerró: ${esc(sess.closed_by || '')} · ${dateTime(sess.closed_at)}` : `<br>Impreso: ${dateTime(new Date().toISOString())}`}</p>
+    <table>
+      ${line('Fondo inicial', fmt(sess.opening_amount))}
+      ${line(`+ Ventas en efectivo (${sum.by.cash?.n || 0})`, fmt(sum.cashSales))}
+      ${line('+ Ingresos', fmt(sum.ins))}
+      ${line('− Egresos', fmt(sum.outs))}
+      ${sum.refunds ? line('− Devoluciones', fmt(sum.refunds)) : ''}
+      ${line('<b>= Efectivo esperado</b>', `<b>${fmt(sum.expected)}</b>`)}
+      ${closed ? line('Efectivo contado', fmt(sess.counted_amount)) + line(`<b>${sess.difference < 0 ? 'Faltante' : sess.difference > 0 ? 'Sobrante' : 'Diferencia'}</b>`, `<b>${fmt(Math.abs(sess.difference))}</b>`) : ''}
+    </table>
+    <p><b>Otros cobros</b></p>
+    <table>${['mp_point', 'card_other', 'transfer'].map((k) => line(`${PAY[k]} (${sum.by[k]?.n || 0})`, fmt(sum.by[k]?.total || 0))).join('')}
+      ${sum.returnsOther ? line('− Devoluciones con tarjeta/transferencia', fmt(sum.returnsOther)) : ''}</table>
+    <p class="r"><b>Total vendido ${fmt(sum.totalSales)}</b> · ${sum.count} ventas${sum.returnsN ? ` · ${sum.returnsN} devoluciones (${fmt(sum.returnsAmt)})` : ''}${sum.cancelled ? ` · ${sum.cancelled} canceladas` : ''}</p>
+    ${sum.moves.length ? `<p><b>Movimientos de efectivo</b></p><table>${sum.moves.map((m) => line(`${m.type === 'in' ? '+' : '−'} ${esc(m.reason)} <small>(${esc(m.user_name || '')})</small>`, fmt(m.amount))).join('')}</table>` : ''}
+    ${sess.notes ? `<p>Notas: ${esc(sess.notes)}</p>` : ''}
+  </div>`;
+}
+function printHtml(html) { $('#printArea').innerHTML = html; window.print(); }
+
+async function openCashModal(then) {
+  // Antes de abrir otra, se revisa en la nube si ya hay una caja abierta en otro dispositivo
+  if (navigator.onLine && sync.status.loggedIn) {
+    toast('Revisando si ya hay una caja abierta…');
+    try { await sync.syncNow(); } catch { /* sin conexión: se sigue con lo local */ }
+    await loadAll();
+    if (S.session) {
+      render();
+      toast(`Ya hay una caja abierta (${S.session.folio}, por ${S.session.opened_by}). Se usará esa.`, 'ok');
+      return then?.();
+    }
+  }
+  const last = S.cashSessions.filter((x) => x.status === 'closed').sort((a, b) => String(a.closed_at).localeCompare(String(b.closed_at))).pop();
+  openModal(`<h2><i class="ic ic-wallet"></i> Abrir caja</h2>
+    <p>Cuenta el efectivo con el que empiezas (fondo para dar cambio).</p>
+    <label>Fondo inicial<input id="openAmt" inputmode="decimal" value="0"></label>
+    ${last ? `<p class="muted"><small>Último corte: ${dateTime(last.closed_at)} · contado ${fmt(last.counted_amount)}</small></p>` : ''}
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="openOk">Abrir caja</button></div>`);
+  $('#openAmt').select();
+  $('#openOk').addEventListener('click', async () => {
+    const amount = r2(num($('#openAmt').value));
+    if (amount < 0) return toast('El fondo no puede ser negativo', 'err');
+    const sess = {
+      id: uuid(), folio: await nextFolio('C'), device_id: S.device.id, status: 'open',
+      opened_by: userName(), opened_at: new Date().toISOString(), opening_amount: amount,
+      closed_by: null, closed_at: null, counted_amount: null, expected_amount: null, difference: null, summary: null, notes: '',
+    };
+    closeModal();
+    await saveMany([['cash_sessions', sess]]);
+    toast(`Caja abierta con ${fmt(amount)}`, 'ok');
+    then?.();
+  });
+}
+
+function cashMoveModal(type) {
+  if (!S.session) return toast('Primero abre la caja', 'err');
+  openModal(`<h2>${type === 'in' ? '<i class="ic ic-plus-circle"></i> Ingreso de efectivo' : '<i class="ic ic-minus-circle"></i> Egreso de efectivo'}</h2>
+    <label>Monto<input id="mvAmt" inputmode="decimal" placeholder="0.00"></label>
+    <label>Motivo<input id="mvReason" list="mvReasons" placeholder="${type === 'in' ? 'Ej. fondo adicional' : 'Ej. pago a proveedor de refrescos'}">
+      <datalist id="mvReasons">${MOVE_REASONS[type].map((r) => `<option value="${esc(r)}">`).join('')}</datalist></label>
+    <div class="row gap wrap">${MOVE_REASONS[type].map((r) => `<button class="btn sm" data-reason="${esc(r)}">${esc(r)}</button>`).join('')}</div>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="mvOk">Registrar</button></div>`);
+  $('#mvAmt').focus();
+  $$('[data-reason]').forEach((b) => b.addEventListener('click', () => { $('#mvReason').value = b.dataset.reason; }));
+  $('#mvOk').addEventListener('click', async () => {
+    const amount = r2(num($('#mvAmt').value));
+    const reason = $('#mvReason').value.trim();
+    if (amount <= 0) return toast('Escribe el monto', 'err');
+    if (!reason) return toast('Escribe el motivo', 'err');
+    if (type === 'out' && amount > sessionSummary(S.session).expected && !confirm('El egreso es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
+    closeModal();
+    await saveMany([['cash_movements', { id: uuid(), session_id: S.session.id, type, kind: 'manual', amount, reason, user_name: userName(), device_id: S.device.id }]]);
+    toast(`${type === 'in' ? 'Ingreso' : 'Egreso'} de ${fmt(amount)} registrado`, 'ok');
+  });
+}
+
+function closeCashModal(sess = S.session) {
+  if (!sess) return;
+  const sum = sessionSummary(sess);
+  openModal(`<h2><i class="ic ic-lock"></i> Corte y cierre de caja ${esc(sess.folio)}</h2>
+    <div class="facts">
+      <div class="fact"><span>Fondo inicial</span><b>${fmt(sess.opening_amount)}</b></div>
+      <div class="fact"><span>+ Ventas en efectivo</span><b>${fmt(sum.cashSales)}</b></div>
+      <div class="fact"><span>+ Ingresos</span><b>${fmt(sum.ins)}</b></div>
+      <div class="fact"><span>− Egresos${sum.refunds ? ' y devoluciones' : ''}</span><b>${fmt(sum.outs + sum.refunds)}</b></div>
+      <div class="fact big"><span>= Efectivo esperado</span><b>${fmt(sum.expected)}</b></div>
+    </div>
+    <details open><summary><b>Contar billetes y monedas</b> <small class="muted">(opcional)</small></summary>
+      <div class="denoms">${DENOMS.map((d) => `<label><span class="row gap">${d >= 20 ? '<i class="ic ic-banknote"></i>' : '<i class="ic ic-coins"></i>'} ${fmt(d).replace('.00', '')}</span><input class="den num" data-d="${d}" inputmode="numeric" placeholder="0"></label>`).join('')}</div>
+    </details>
+    <label>Efectivo contado<input id="countAmt" inputmode="decimal" placeholder="0.00"></label>
+    <p class="change" id="diffBox"></p>
+    <label>Notas<input id="cutNotes" placeholder="Ej. se retiró efectivo para depósito"></label>
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn danger" id="cutOk">Cerrar caja e imprimir corte</button></div>`, { wide: true });
+  const upd = () => {
+    const counted = num($('#countAmt').value);
+    const diff = r2(counted - sum.expected);
+    $('#diffBox').innerHTML = $('#countAmt').value === '' ? '' : diff === 0 ? '<span class="pos"><i class="ic ic-check"></i></span> <b>La caja cuadra</b>'
+      : diff < 0 ? `<span class="neg"><i class="ic ic-arrow-down"></i></span> Faltante: <b class="neg">${fmt(-diff)}</b>` : `<span class="pos"><i class="ic ic-arrow-up"></i></span> Sobrante: <b class="pos">${fmt(diff)}</b>`;
+  };
+  $$('.den').forEach((el) => el.addEventListener('input', () => {
+    $('#countAmt').value = r2($$('.den').reduce((t, x) => t + num(x.value) * Number(x.dataset.d), 0));
+    upd();
+  }));
+  $('#countAmt').addEventListener('input', upd);
+  $('#cutOk').addEventListener('click', async () => {
+    if ($('#countAmt').value === '') return toast('Escribe el efectivo contado', 'err');
+    const counted = r2(num($('#countAmt').value));
+    const diff = r2(counted - sum.expected);
+    if (diff !== 0 && !confirm(`Hay un ${diff < 0 ? 'faltante' : 'sobrante'} de ${fmt(Math.abs(diff))}. ¿Cerrar la caja así?`)) return;
+    const closed = {
+      ...sess, status: 'closed', closed_by: userName(), closed_at: new Date().toISOString(),
+      counted_amount: counted, expected_amount: sum.expected, difference: diff, notes: $('#cutNotes').value.trim(),
+      summary: { cash_sales: sum.cashSales, ins: sum.ins, outs: sum.outs, refunds: sum.refunds, by_method: sum.by, total_sales: sum.totalSales, count: sum.count, cancelled: sum.cancelled },
+    };
+    closeModal();
+    await saveMany([['cash_sessions', closed]]);
+    toast('Caja cerrada', 'ok');
+    printHtml(corteHtml(closed, sessionSummary(closed)));
+  });
+}
+
+function viewCash() {
+  const sess = S.session;
+  const mineOnly = !can('reports');
+  const mine = (x) => x.device_id === S.device.id || x.opened_by === userName() || x.closed_by === userName();
+  const history = S.cashSessions.filter((x) => x.status === 'closed' && (!mineOnly || mine(x)))
+    .sort((a, b) => String(b.closed_at).localeCompare(String(a.closed_at))).slice(0, 30);
+  let body;
+  if (!sess) {
+    body = `<section class="card center"><div class="big-icon muted"><i class="ic ic-lock"></i></div><h3>La caja está cerrada</h3>
+      <p class="muted">Ábrela con el fondo inicial para empezar a vender.</p>
+      <button class="btn primary big" data-action="cash-open"><i class="ic ic-wallet"></i> Abrir caja</button></section>`;
+  } else {
+    const sum = sessionSummary(sess);
+    const others = (S.otherOpen || []).map((o) => `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-lock"></i> También quedó abierta la caja <b>${esc(o.folio)}</b> (por ${esc(o.opened_by)} · ${dateTime(o.opened_at)}), probablemente porque se abrió sin internet en otro dispositivo. Las ventas nuevas van a ${esc(sess.folio)}.</span>
+      <button class="btn sm" data-action="cash-view" data-id="${o.id}">Ver</button>${can('cash_cut') ? `<button class="btn sm danger" data-action="cash-close-other" data-id="${o.id}">Hacer su corte</button>` : ''}</div>`).join('');
+    body = `${others}<section class="card">
+      <div class="page-head"><div><h3 style="margin:0">Caja ${esc(sess.folio)} abierta</h3><small class="muted">por ${esc(sess.opened_by)} · ${dateTime(sess.opened_at)}${sess.device_id !== S.device.id ? ' · abierta en otro dispositivo' : ''}</small></div>
+        <div class="row gap wrap">
+          ${can('cash_moves') ? '<button class="btn" data-action="cash-in"><i class="ic ic-plus-circle"></i> Ingreso</button><button class="btn" data-action="cash-out"><i class="ic ic-minus-circle"></i> Egreso</button>' : ''}
+          ${can('cash_cut') ? '<button class="btn" data-action="cash-x"><i class="ic ic-receipt"></i> Corte parcial</button><button class="btn danger" data-action="cash-close"><i class="ic ic-lock"></i> Corte y cierre</button>' : ''}
+        </div></div>
+      <div class="stats">
+        <div class="stat"><span>Efectivo esperado en caja</span><b>${fmt(sum.expected)}</b></div>
+        <div class="stat"><span>Fondo inicial</span><b>${fmt(sess.opening_amount)}</b></div>
+        <div class="stat"><span>Ventas en efectivo</span><b>${fmt(sum.cashSales)}</b><small class="muted">${sum.by.cash?.n || 0} ventas</small></div>
+        <div class="stat"><span>Ingresos / egresos</span><b><span class="pos">+${fmt(sum.ins)}</span> <span class="neg">−${fmt(sum.outs + sum.refunds)}</span></b></div>
+        <div class="stat"><span>Tarjeta y transferencia</span><b>${fmt((sum.by.mp_point?.total || 0) + (sum.by.card_other?.total || 0) + (sum.by.transfer?.total || 0))}</b></div>
+      </div>
+      <h3>Movimientos de efectivo</h3>
+      <div class="table-wrap"><table class="table compact"><thead><tr><th>Hora</th><th>Tipo</th><th>Motivo</th><th>Usuario</th><th class="r">Monto</th></tr></thead>
+      <tbody>${sum.moves.slice().reverse().map((m) => `<tr><td><small>${dateTime(m.created_at)}</small></td>
+        <td>${m.type === 'in' ? '<span class="mv mv-purchase">Ingreso</span>' : m.kind === 'refund' ? '<span class="mv mv-sale_cancel">Devolución</span>' : m.kind === 'purchase' ? '<span class="mv mv-adjust">Pago de compra</span>' : '<span class="mv mv-sale">Egreso</span>'}</td>
+        <td>${esc(m.reason)}</td><td><small>${esc(m.user_name || '')}</small></td>
+        <td class="r ${m.type === 'in' ? 'pos' : 'neg'}">${m.type === 'in' ? '+' : '−'}${fmt(m.amount)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Sin ingresos ni egresos.</td></tr>'}</tbody></table></div>
+    </section>`;
+  }
+  return `<div class="page"><div class="page-head"><h2>Caja</h2></div>${body}
+    <section class="card"><h3>Cortes anteriores${mineOnly ? ' (tuyos)' : ''}</h3>
+    <div class="table-wrap"><table class="table compact"><thead><tr><th>Corte</th><th>Cierre</th><th>Cerró</th><th class="r">Esperado</th><th class="r">Contado</th><th class="r">Diferencia</th><th></th></tr></thead>
+    <tbody>${history.map((x) => `<tr><td>${esc(x.folio)}</td><td><small>${dateTime(x.closed_at)}</small></td><td><small>${esc(x.closed_by || '')}</small></td>
+      <td class="r">${fmt(x.expected_amount)}</td><td class="r">${fmt(x.counted_amount)}</td>
+      <td class="r ${x.difference < 0 ? 'neg' : x.difference > 0 ? 'pos' : ''}">${x.difference > 0 ? '+' : ''}${fmt(x.difference)}</td>
+      <td class="r"><button class="btn sm" data-action="cash-view" data-id="${x.id}">Ver</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aún no hay cortes.</td></tr>'}</tbody></table></div></section></div>`;
+}
+
+function cashViewModal(sess) {
+  if (!sess) return;
+  const html = corteHtml(sess, sessionSummary(sess));
+  openModal(`${html}<div class="row gap end"><button class="btn ghost" data-action="close">Cerrar</button><button class="btn" id="cvPrint"><i class="ic ic-printer"></i> Reimprimir</button></div>`);
+  $('#cvPrint').addEventListener('click', () => printHtml(html));
+}
+
+// ---------- FICHA DEL PRODUCTO ----------
+const MOV_TYPE = { sale: 'Venta', sale_cancel: 'Cancelación de venta', sale_return: 'Devolución', purchase: 'Compra', adjust: 'Ajuste', import: 'Importación', initial: 'Existencia inicial' };
+const CHANGE_SOURCE = { manual: 'Edición manual', purchase: 'Compra', ai_ticket: 'Ticket con IA', import: 'Importación', baseline: 'Valor al iniciar el historial' };
+const FIELD_LABEL = { price: 'Precio de venta', cost: 'Costo' };
+const byDate = (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+
+function productHistory(p) {
+  let bal = 0;
+  const moves = S.movements.filter((m) => m.product_id === p.id).sort(byDate)
+    .map((m) => { bal = r2(bal + Number(m.qty)); return { ...m, balance: bal }; }).reverse();
+  const showCost = can('see_costs');
+  const changes = S.changes.filter((c) => c.product_id === p.id && (showCost || c.field === 'price')).sort(byDate).reverse();
+  return { moves, changes, showCost };
+}
+
+function productCard(p, tab = 'stock', limit = 100) {
+  if (!p) return;
+  const { moves, changes, showCost } = productHistory(p);
+  const st = stockOf(p.id);
+  const since = new Date(Date.now() - 30 * 864e5).toISOString();
+  const sold30 = r2(-moves.filter((m) => m.created_at >= since && (m.type === 'sale' || m.type === 'sale_cancel' || m.type === 'sale_return')).reduce((s, m) => s + Number(m.qty), 0));
+  const lastSale = moves.find((m) => m.type === 'sale');
+  const lastBuy = moves.find((m) => m.type === 'purchase');
+  const margin = Number(p.price) > 0 && Number(p.cost) > 0 ? ((p.price - p.cost) / p.price) * 100 : null;
+  const pct = (a, b) => (a ? `${b >= a ? '+' : ''}${(((b - a) / a) * 100).toFixed(1)}%` : '');
+  const fact = (label, value, cls = '') => `<div class="fact"><span>${label}</span><b class="${cls}">${value}</b></div>`;
+
+  const stockTable = `<div class="table-wrap"><table class="table compact">
+    <thead><tr><th>Fecha</th><th>Movimiento</th><th class="r">Cantidad</th><th class="r">Existencia</th><th>Usuario</th><th>Detalle</th></tr></thead>
+    <tbody>${moves.slice(0, limit).map((m) => `<tr>
+      <td><small>${dateTime(m.created_at)}</small></td>
+      <td><span class="mv mv-${m.type}">${MOV_TYPE[m.type] || esc(m.type)}</span></td>
+      <td class="r ${m.qty < 0 ? 'neg' : 'pos'}">${m.qty > 0 ? '+' : ''}${m.qty}</td>
+      <td class="r"><b>${m.balance}</b></td>
+      <td><small>${esc(m.user_name || '—')}</small></td>
+      <td><small>${esc(m.note || '')}</small>${(m.type === 'sale' || m.type === 'sale_cancel' || m.type === 'sale_return') && m.ref_id && (can('reports') || canReturn()) ? ` <button class="btn sm ghost" data-action="sale-open" data-id="${m.ref_id}">Ver venta</button>` : ''}${m.type === 'purchase' && m.ref_id && can('purchases') ? ` <button class="btn sm ghost" data-po="${m.ref_id}">Ver orden</button>` : ''}</td>
+    </tr>`).join('') || '<tr><td colspan="6" class="muted">Sin movimientos de existencia.</td></tr>'}</tbody></table></div>
+    ${moves.length > limit ? `<button class="btn sm" id="pcMore">Ver más (${moves.length - limit} restantes)</button>` : ''}`;
+
+  // Órdenes de compra donde aparece este producto
+  const buys = S.pos.filter((o) => o.status !== 'cancelled' && (o.items || []).some((i) => i.product_id === p.id)).map((o) => {
+    const lines = o.items.filter((i) => i.product_id === p.id);
+    const qty = r2(lines.reduce((t, i) => t + num(i.qty), 0));
+    const amount = r2(lines.reduce((t, i) => t + num(i.qty) * netCost(o, i), 0));
+    return { o, qty, cost: qty ? r2(amount / qty) : 0, amount, date: o.received_at || o.created_at };
+  }).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const buysTable = `<div class="table-wrap"><table class="table compact">
+    <thead><tr><th>Fecha</th><th>Orden</th><th>Proveedor</th><th>Estado</th><th class="r">Cantidad</th>${showCost ? '<th class="r">Costo unit.</th><th class="r">Importe</th>' : ''}<th></th></tr></thead>
+    <tbody>${buys.slice(0, limit).map((b) => `<tr>
+      <td><small>${dateTime(b.date)}</small></td>
+      <td>${esc(b.o.folio)}${b.o.source === 'ai_ticket' ? ' <span title="Desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${num(b.o.discount_amount) && b.o.discount_prorate !== false ? ` <small class="badge sent" title="El costo ya incluye el descuento global de la orden">desc. ${esc(discLabel(b.o))}</small>` : ''}</td>
+      <td>${esc(b.o.supplier_name || '—')}</td>
+      <td><span class="badge ${b.o.status}">${PO_STATUS[b.o.status]}</span></td>
+      <td class="r">${b.qty}</td>${showCost ? `<td class="r">${fmt(b.cost)}</td><td class="r">${fmt(b.amount)}</td>` : ''}
+      <td class="r">${can('purchases') ? `<button class="btn sm" data-po="${b.o.id}">Ver orden</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="${showCost ? 8 : 6}" class="muted">Este producto no aparece en ninguna orden de compra.</td></tr>`}</tbody></table></div>`;
+
+  const priceTable = `<div class="table-wrap"><table class="table compact">
+    <thead><tr><th>Fecha</th><th>Dato</th><th class="r">Antes</th><th class="r">Después</th><th class="r">Cambio</th><th>Origen</th><th>Usuario</th></tr></thead>
+    <tbody>${changes.slice(0, limit).map((c) => `<tr>
+      <td><small>${dateTime(c.created_at)}</small></td>
+      <td>${FIELD_LABEL[c.field] || esc(c.field)}</td>
+      <td class="r">${c.old_value === null ? '—' : fmt(c.old_value)}</td>
+      <td class="r"><b>${fmt(c.new_value)}</b></td>
+      <td class="r ${c.old_value !== null && c.new_value > c.old_value ? 'pos' : c.old_value !== null && c.new_value < c.old_value ? 'neg' : ''}">${c.old_value === null ? '' : pct(Number(c.old_value), Number(c.new_value))}</td>
+      <td><small>${CHANGE_SOURCE[c.source] || esc(c.source)}${c.note && c.source !== 'baseline' ? ` · ${esc(c.note)}` : ''}</small>${(c.source === 'purchase' || c.source === 'ai_ticket') && c.ref_id && can('purchases') ? ` <button class="btn sm ghost" data-po="${c.ref_id}">Ver orden</button>` : ''}</td>
+      <td><small>${esc(c.user_name || '—')}</small></td>
+    </tr>`).join('') || '<tr><td colspan="7" class="muted">Sin cambios registrados.</td></tr>'}</tbody></table></div>
+    ${changes.length > limit ? `<button class="btn sm" id="pcMore">Ver más (${changes.length - limit} restantes)</button>` : ''}`;
+
+  openModal(`<div class="row gap wrap">${imgTag(p, 'card-img')}<h2 class="grow">${esc(p.name)} ${p.is_favorite ? '<span class="pin-inline"><i class="ic ic-star-fill"></i></span>' : ''} ${p.active === false ? '<span class="badge cancelled">Inactivo</span>' : ''}</h2></div>
+    <p class="muted">${[p.category, p.sku && `SKU ${p.sku}`, p.barcode && `Código ${p.barcode}`, p.ext_code && `MP ${p.ext_code}`].filter(Boolean).map(esc).join(' · ') || 'Sin categoría ni códigos'}</p>
+    <div class="facts">
+      ${fact('Existencia', S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : 'Sin control', isLow(p) ? 'low' : '')}
+      ${fact('Mínimo', `${p.min_stock || 0} ${esc(p.unit || 'pz')}`)}
+      ${fact('Precio de venta', fmt(p.price))}
+      ${showCost ? fact('Costo', fmt(p.cost)) : ''}
+      ${showCost ? fact('Margen', margin === null ? '—' : `${margin.toFixed(1)}%`, margin !== null && margin < 10 ? 'low' : '') : ''}
+      ${fact('Vendidos (30 días)', `${sold30} ${esc(p.unit || 'pz')}`)}
+      ${fact('Última venta', lastSale ? dateTime(lastSale.created_at) : '—')}
+      ${fact('Última compra', lastBuy ? dateTime(lastBuy.created_at) : '—')}
+    </div>
+    <div class="tabs">
+      <button class="tab ${tab === 'stock' ? 'active' : ''}" data-tab="stock"><i class="ic ic-box"></i> Existencias <small>(${moves.length})</small></button>
+      <button class="tab ${tab === 'buys' ? 'active' : ''}" data-tab="buys"><i class="ic ic-receipt"></i> Compras <small>(${buys.length})</small></button>
+      <button class="tab ${tab === 'price' ? 'active' : ''}" data-tab="price"><i class="ic ic-tag"></i> ${showCost ? 'Precio y costo' : 'Precio'} <small>(${changes.length})</small></button>
+    </div>
+    ${tab === 'stock' ? stockTable : tab === 'buys' ? buysTable : priceTable}
+    <div class="row gap end wrap">
+      <button class="btn" id="pcCsv"><i class="ic ic-download"></i> Exportar historial</button>
+      ${can('stock_adjust') ? '<button class="btn" id="pcAdjust">Ajustar existencia</button>' : ''}
+      ${can('products_edit') ? '<button class="btn primary" id="pcEdit">Editar producto</button>' : ''}
+    </div>`, { wide: true, closeX: true });
+  $$('.tab').forEach((b) => b.addEventListener('click', () => productCard(p, b.dataset.tab)));
+  $$('[data-po]').forEach((b) => b.addEventListener('click', () => {
+    const o = S.pos.find((x) => x.id === b.dataset.po);
+    if (!o) return toast('Esa orden de compra ya no existe', 'err');
+    poModal(o, { back: () => productCard(product(p.id) || p, tab), highlight: p.id });
+  }));
+  $('#pcMore')?.addEventListener('click', () => productCard(p, tab, limit + 300));
+  const back = () => productCard(product(p.id) || p, tab);
+  $('#pcEdit')?.addEventListener('click', () => productModal(p, { onSaved: back }));
+  $('#pcAdjust')?.addEventListener('click', () => stockAdjustModal(p, back));
+  $('#pcCsv').addEventListener('click', () => {
+    const rows = [['fecha', 'tipo', 'dato', 'cantidad', 'existencia_resultante', 'antes', 'despues', 'usuario', 'detalle']];
+    for (const m of [...moves].reverse()) rows.push([m.created_at, MOV_TYPE[m.type] || m.type, 'Existencia', m.qty, m.balance, '', '', m.user_name || '', m.note || '']);
+    for (const c of [...changes].reverse()) rows.push([c.created_at, CHANGE_SOURCE[c.source] || c.source, FIELD_LABEL[c.field] || c.field, '', '', c.old_value ?? '', c.new_value, c.user_name || '', c.note || '']);
+    const body = [rows[0], ...rows.slice(1).sort((a, b) => String(a[0]).localeCompare(String(b[0])))];
+    const csv = body.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    download(`historial-${p.name.replace(/[^\w-]+/g, '_').slice(0, 40)}.csv`, `﻿${csv}`, 'text/csv');
+  });
+}
+
+// ---------- COMPRAS ----------
+function viewPurchases() {
+  return `<div class="page">
+    <div class="page-head"><h2>Órdenes de compra</h2>
+      <div class="row gap wrap">
+        ${can('purchases') ? '<button class="btn primary" data-action="po-new">+ Nueva orden</button>' : ''}
+        ${can('ai_tickets') ? '<button class="btn accent" data-action="ticket-ai"><i class="ic ic-sparkles"></i> Analizar ticket con IA</button>' : ''}
+        ${can('purchases') ? '<button class="btn" data-action="po-suggest">Sugerir pedido (existencia baja)</button><button class="btn" data-action="suppliers">Proveedores</button>' : ''}
+      </div></div>
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th>Folio</th><th>Proveedor</th><th>Fecha</th><th>Estado</th><th class="r">Total</th><th></th></tr></thead>
+      <tbody>${S.pos.map((o) => `<tr>
+        <td>${esc(o.folio)}${o.source === 'ai_ticket' ? ' <span title="Creada desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}</td>
+        <td>${esc(o.supplier_name || '—')}</td><td>${dateTime(o.created_at)}</td>
+        <td><span class="badge ${o.status}">${PO_STATUS[o.status]}</span></td>
+        <td class="r">${fmt(o.total)}${num(o.discount_amount) ? `<br><small class="muted">desc. ${esc(discLabel(o))}</small>` : ''}</td>
+        <td class="r">${can('purchases') ? `<button class="btn sm" data-action="po-open" data-id="${o.id}">Abrir</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aún no hay órdenes de compra.</td></tr>'}</tbody>
+    </table></div></div>`;
+}
+
+function supplierOptions(selected) {
+  return `<option value="">— Sin proveedor —</option>${S.suppliers.map((s) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<option value="__new">+ Nuevo proveedor…</option>`;
+}
+const productLabel = (p) => `${p.name}${p.sku ? ` · ${p.sku}` : ''}${p.barcode ? ` · ${p.barcode}` : ''}`;
+function findProduct(text) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  return S.products.find((p) => productLabel(p) === t) || S.products.find((p) => p.barcode && p.barcode === t)
+    || S.products.find((p) => p.sku && norm(p.sku) === norm(t)) || S.products.find((p) => norm(p.name) === norm(t)) || null;
+}
+function productOptions(selected, { allowNew = false, allowIgnore = false } = {}) {
+  return `${allowIgnore ? '<option value="__ignore">— Ignorar esta línea —</option>' : '<option value="">— Elige producto —</option>'}
+    ${allowNew ? '<option value="__new">+ Crear producto nuevo</option>' : ''}
+    ${S.products.map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}`;
+}
+
+// Subtotal, descuento global (porcentaje o monto) y total de una orden de compra.
+// factor: proporción que se paga de cada peso del subtotal (para repartir el descuento en los costos).
+function poTotals(o) {
+  const subtotal = r2((o.items || []).reduce((t, i) => t + num(i.qty) * num(i.cost), 0));
+  const v = Math.max(0, num(o.discount_value));
+  const discount = o.discount_type === 'amount' ? r2(Math.min(subtotal, v)) : r2((subtotal * Math.min(100, v)) / 100);
+  const total = r2(subtotal - discount);
+  return { subtotal, discount, total, factor: subtotal ? total / subtotal : 1 };
+}
+const discLabel = (o) => (num(o.discount_amount ?? o.discount_value) ? (o.discount_type === 'amount' ? fmt(o.discount_value) : `${num(o.discount_value)}%`) : '');
+// Costo real por pieza de un renglón: con el descuento repartido si así se eligió
+const netCost = (o, i) => (o.discount_prorate !== false && i.net_cost != null ? Number(i.net_cost) : num(i.cost));
+
+// ¿Se pagó la compra con efectivo de la caja? (al recibir mercancía)
+function cashPayHtml(total) {
+  const sum = S.session ? sessionSummary(S.session) : null;
+  return `<fieldset class="cashpay"><legend>¿Se pagó con efectivo de la caja?</legend>
+    <label class="check"><input type="radio" name="cashpay" value="no"> No <small class="muted">(transferencia, tarjeta, a crédito…)</small></label>
+    <label class="check"><input type="radio" name="cashpay" value="all"> Sí, todo${total != null ? `: <b>${fmt(total)}</b>` : ' (el total de la compra)'}</label>
+    <label class="check"><input type="radio" name="cashpay" value="part"> Sí, una parte: <input id="cpAmt" class="num" inputmode="decimal" placeholder="0.00"></label>
+    ${sum ? `<small class="muted">Caja ${esc(S.session.folio)} · efectivo esperado ${fmt(sum.expected)}</small>` : '<small class="low"><i class="ic ic-lock"></i> La caja está cerrada: para pagar con efectivo primero hay que abrirla.</small>'}
+  </fieldset>`;
+}
+function bindCashPay() {
+  $('#cpAmt')?.addEventListener('focus', () => { const r = $('input[name=cashpay][value=part]'); if (r) r.checked = true; });
+}
+// Devuelve { amount } (0 = no se pagó de caja) o { error } si falta algo
+function readCashPay(total) {
+  const v = $('input[name=cashpay]:checked')?.value;
+  if (!v) return { error: 'Indica si la compra se pagó con efectivo de la caja' };
+  if (v === 'no') return { amount: 0 };
+  const amount = v === 'all' ? r2(total) : r2(num($('#cpAmt').value));
+  if (amount <= 0) return { error: 'Escribe cuánto se pagó con efectivo' };
+  if (amount > r2(total)) return { error: 'El pago no puede ser mayor al total de la compra' };
+  if (!S.session) return { error: 'La caja está cerrada. Ábrela para registrar el pago con efectivo.', needsSession: true };
+  return { amount };
+}
+const purchasePayment = (o, amount) => ['cash_movements', {
+  id: uuid(), session_id: S.session.id, type: 'out', kind: 'purchase', amount,
+  reason: `Pago ${o.folio}${o.supplier_name ? ` · ${o.supplier_name}` : ''}`, user_name: userName(), device_id: S.device.id,
+}];
+
+function poModal(order, opts = {}) {
+  const isNew = !order || !order.folio;
+  const o = order ? structuredClone(order) : { id: uuid(), folio: '', supplier_id: '', supplier_name: '', status: 'draft', items: [], total: 0, notes: '', expected_date: '', source: 'manual' };
+  o.discount_type = o.discount_type || 'pct';
+  o.discount_value = o.discount_value ?? 0;
+  o.discount_prorate = o.discount_prorate !== false;
+  const locked = o.status === 'received' || o.status === 'cancelled';
+  const draw = () => {
+    const tt = poTotals(o);
+    o.total = tt.total;
+    const showNet = tt.discount > 0 && o.discount_prorate;
+    const m = openModal(`<h2>${isNew ? 'Nueva orden de compra' : `Orden ${esc(o.folio)}`} <span class="badge ${o.status}">${PO_STATUS[o.status]}</span></h2>
+      <div class="form-grid">
+        <label>Proveedor<select id="poSup" ${locked ? 'disabled' : ''}>${supplierOptions(o.supplier_id)}</select></label>
+        <label>Fecha esperada<input type="date" id="poDate" value="${esc(o.expected_date || '')}" ${locked ? 'disabled' : ''}></label>
+        <label class="span2">Notas<input id="poNotes" value="${esc(o.notes || '')}" ${locked ? 'disabled' : ''}></label>
+      </div>
+      <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th><th></th></tr></thead>
+      <tbody>${o.items.map((i, idx) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}">
+        <td>${i.product_id || locked ? `${esc(i.name)}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}`
+          : `<input class="poFind" data-idx="${idx}" list="poProdList" placeholder="Buscar por nombre, SKU o código de barras…" autocomplete="off">`}</td>
+        <td class="r"><input class="poQty num" data-idx="${idx}" value="${i.qty}" inputmode="decimal" ${locked ? 'disabled' : ''}></td>
+        <td class="r"><input class="poCost num" data-idx="${idx}" value="${i.cost}" inputmode="decimal" ${locked ? 'disabled' : ''}></td>
+        ${showNet ? `<td class="r"><small class="muted poNet" data-idx="${idx}">${fmt(num(i.cost) * tt.factor)}</small></td>` : ''}
+        <td class="r poImp" data-idx="${idx}">${fmt(num(i.qty) * num(i.cost))}</td>
+        <td>${locked ? '' : `<button class="btn sm ghost poDel" data-idx="${idx}"><i class="ic ic-x"></i></button>`}</td></tr>`).join('')}</tbody></table></div>
+      ${locked ? '' : `<button class="btn sm" id="poAdd">+ Agregar producto</button>
+        ${o.items.some((i) => !i.product_id) ? `<datalist id="poProdList">${S.products.filter((p) => p.active !== false).map((p) => `<option value="${esc(productLabel(p))}">`).join('')}</datalist>` : ''}`}
+      <div class="po-totals">
+        <div class="po-line"><span>Subtotal <small class="muted">(${o.items.filter((i) => i.product_id).length} productos)</small></span><b id="poSub">${fmt(tt.subtotal)}</b></div>
+        ${locked && !tt.discount ? '' : `<div class="po-line"><span class="row gap">Descuento global
+          <select id="poDiscType" ${locked ? 'disabled' : ''}><option value="pct" ${o.discount_type === 'pct' ? 'selected' : ''}>%</option><option value="amount" ${o.discount_type === 'amount' ? 'selected' : ''}>$</option></select>
+          <input id="poDiscVal" class="num" inputmode="decimal" value="${num(o.discount_value) || ''}" placeholder="0" ${locked ? 'disabled' : ''}></span>
+          <b id="poDisc" class="neg">${tt.discount ? `−${fmt(tt.discount)}` : fmt(0)}</b></div>
+        <label class="check"><input type="checkbox" id="poProrate" ${o.discount_prorate ? 'checked' : ''} ${locked ? 'disabled' : ''}> Repartir el descuento en el costo de cada producto <small class="muted">(al recibir, el costo queda con descuento)</small></label>`}
+        <div class="cart-total"><span>Total</span><b id="poTotal">${fmt(tt.total)}</b></div>
+      </div>
+      ${o.status === 'received' ? `<p class="muted">Recibida el ${dateTime(o.received_at)}. El inventario ya se actualizó.${num(o.cash_paid) ? ` Pagada con efectivo de caja: <b>${fmt(o.cash_paid)}</b>.` : ''}</p>` : ''}
+      <div class="row gap end wrap">
+        ${opts.back ? '<button class="btn ghost" id="poBack"><i class="ic ic-arrow-left"></i> Volver a la ficha</button>' : ''}
+        <button class="btn ghost" data-action="close">Cerrar</button>
+        ${!locked ? '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>' + (isNew ? '<button class="btn danger ghost" id="poCancel">Descartar</button>' : '<button class="btn danger ghost" id="poCancel">Cancelar orden</button>') + '<button class="btn" id="poSave">Guardar borrador</button><button class="btn" id="poSend">Marcar enviada</button><button class="btn primary" id="poReceive">Recibir mercancía</button>' : '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>'}
+      </div>`, { wide: true });
+    $('#poBack', m)?.addEventListener('click', () => opts.back());
+    const sync2 = () => {
+      o.supplier_id = $('#poSup', m)?.value || '';
+      o.expected_date = $('#poDate', m)?.value || '';
+      o.notes = $('#poNotes', m)?.value || '';
+    };
+    $('#poSup', m)?.addEventListener('change', (e) => {
+      if (e.target.value === '__new') { sync2(); o.supplier_id = ''; supplierModal(null, (s) => { o.supplier_id = s.id; draw(); }, draw); }
+    });
+    $$('.poFind', m).forEach((el) => el.addEventListener('change', () => {
+      const p = findProduct(el.value);
+      if (!p) return toast('Elige un producto de la lista (o escribe su código de barras exacto)', 'err');
+      const dup = o.items.findIndex((x) => x.product_id === p.id);
+      const it = o.items[el.dataset.idx];
+      if (dup >= 0) { o.items[dup].qty = num(o.items[dup].qty) + num(it.qty || 1); o.items.splice(el.dataset.idx, 1); toast(`${p.name} ya estaba en la orden; se sumó la cantidad`); }
+      else { it.product_id = p.id; it.name = p.name; if (!num(it.cost)) it.cost = p.cost || 0; }
+      sync2(); draw();
+    }));
+    // Cantidades y costos: solo se actualiza el renglón y el total (sin volver a dibujar todo)
+    const recalc = (idx) => {
+      if (idx !== undefined) { const it = o.items[idx]; $(`.poImp[data-idx="${idx}"]`, m).textContent = fmt(num(it.qty) * num(it.cost)); }
+      const t = poTotals(o);
+      o.total = t.total;
+      $('#poSub', m).textContent = fmt(t.subtotal);
+      if ($('#poDisc', m)) $('#poDisc', m).textContent = t.discount ? `−${fmt(t.discount)}` : fmt(0);
+      $('#poTotal', m).textContent = fmt(t.total);
+      $$('.poNet', m).forEach((el) => { el.textContent = fmt(num(o.items[el.dataset.idx].cost) * t.factor); });
+    };
+    $('#poDiscVal', m)?.addEventListener('input', (e) => { o.discount_value = num(e.target.value); recalc(); });
+    $('#poDiscVal', m)?.addEventListener('change', () => { sync2(); draw(); });
+    $('#poDiscType', m)?.addEventListener('change', (e) => { o.discount_type = e.target.value; sync2(); draw(); });
+    $('#poProrate', m)?.addEventListener('change', (e) => { o.discount_prorate = e.target.checked; sync2(); draw(); });
+    $$('.poQty', m).forEach((el) => el.addEventListener('input', () => { o.items[el.dataset.idx].qty = num(el.value); recalc(el.dataset.idx); }));
+    $$('.poCost', m).forEach((el) => el.addEventListener('input', () => { o.items[el.dataset.idx].cost = num(el.value); recalc(el.dataset.idx); }));
+    $$('.poDel', m).forEach((el) => el.addEventListener('click', () => { o.items.splice(el.dataset.idx, 1); sync2(); draw(); }));
+    $('#poAdd', m)?.addEventListener('click', () => {
+      sync2();
+      if (!o.items.some((i) => !i.product_id)) o.items.push({ product_id: '', name: '', qty: 1, cost: 0 });
+      draw();
+      $('.poFind')?.focus();
+    });
+    $('#poPrint', m)?.addEventListener('click', () => { sync2(); printPO(o); });
+    // Revisa la orden antes de guardarla (no aplica al cancelar)
+    const validate = () => {
+      o.items = o.items.filter((i) => i.product_id && num(i.qty) > 0);
+      if (!o.items.length) return 'Agrega al menos un producto';
+      const t = poTotals(o);
+      if (o.discount_type === 'pct' && num(o.discount_value) > 100) return 'El descuento no puede ser mayor a 100%';
+      if (o.discount_type === 'amount' && num(o.discount_value) > t.subtotal) return 'El descuento no puede ser mayor al subtotal';
+      return '';
+    };
+    const persist = async (status, { cashPaid = 0 } = {}) => {
+      if (status === 'cancelled') {
+        // Una orden nueva que nunca se guardó solo se descarta: no gasta folio ni deja registro
+        if (isNew) { closeModal(); toast('Orden descartada'); return opts.back?.(); }
+        const saved = S.pos.find((x) => x.id === o.id);
+        closeModal();
+        await saveMany([['purchase_orders', { ...(saved || o), status: 'cancelled' }]]);
+        toast('Orden cancelada', 'ok');
+        return opts.back?.();
+      }
+      const err = validate();
+      if (err) return toast(err, 'err');
+      const t = poTotals(o);
+      if (!o.folio) o.folio = await nextFolio('OC');
+      o.supplier_name = S.suppliers.find((s) => s.id === o.supplier_id)?.name || '';
+      o.status = status;
+      o.subtotal = t.subtotal;
+      o.discount_amount = t.discount;
+      o.total = t.total;
+      for (const i of o.items) i.net_cost = Math.round(num(i.cost) * t.factor * 10000) / 10000;
+      const pairs = [['purchase_orders', o]];
+      if (status === 'received') {
+        o.received_at = new Date().toISOString();
+        o.cash_paid = cashPaid || 0;
+        o.cash_session_id = cashPaid ? S.session.id : null;
+        if (cashPaid) pairs.push(purchasePayment(o, cashPaid));
+        const updateCost = $('#poUpdCost')?.checked ?? true;
+        for (const i of o.items) {
+          pairs.push(movement(i.product_id, num(i.qty), 'purchase', o.id, `Compra ${o.folio}`));
+          const p = product(i.product_id);
+          const c = r2(netCost(o, i));
+          if (updateCost && p && c && c !== Number(p.cost)) pairs.push(['products', { ...p, cost: c }]);
+        }
+      }
+      closeModal();
+      await saveMany(pairs, { source: 'purchase', ref_id: o.id, note: `Compra ${o.folio}${t.discount && o.discount_prorate ? ` (desc. ${discLabel(o)})` : ''}` });
+      toast(status === 'received' ? `Mercancía recibida e inventario actualizado${cashPaid ? ` · egreso de caja ${fmt(cashPaid)}` : ''}` : 'Orden guardada', 'ok');
+      opts.back?.();
+    };
+    $('#poSave', m)?.addEventListener('click', () => { sync2(); persist('draft'); });
+    $('#poSend', m)?.addEventListener('click', () => { sync2(); persist('sent'); });
+    $('#poCancel', m)?.addEventListener('click', () => {
+      if (confirm(isNew ? '¿Descartar esta orden? No se guardará nada.' : '¿Cancelar esta orden? No afecta existencias ni costos.')) persist('cancelled');
+    });
+    $('#poReceive', m)?.addEventListener('click', () => {
+      sync2();
+      const err = validate();
+      if (err) return toast(err, 'err');
+      receiveModal();
+    });
+    // Confirmación de recepción + pregunta de pago con efectivo de la caja
+    const receiveModal = () => {
+    const total = poTotals(o).total;
+    openModal(`<h2>Recibir mercancía</h2>
+      <p>${o.items.length} producto(s) · total <b>${fmt(total)}</b>. Se sumarán al inventario${o.discount_prorate !== false && poTotals(o).discount ? ' y se actualizará su costo con el descuento repartido' : ' y se actualizará su costo'}.</p>
+      ${cashPayHtml(total)}
+      <div class="row gap end wrap"><button class="btn ghost" id="rcBack"><i class="ic ic-arrow-left"></i> Volver a la orden</button>
+        ${S.session ? '' : '<button class="btn" id="rcOpen"><i class="ic ic-wallet"></i> Abrir caja</button>'}
+        <button class="btn primary" id="rcOk">Recibir mercancía</button></div>`);
+    bindCashPay();
+    $('#rcBack').addEventListener('click', () => draw());
+    $('#rcOpen')?.addEventListener('click', () => openCashModal(receiveModal));
+    $('#rcOk').addEventListener('click', () => {
+      const pay = readCashPay(total);
+      if (pay.error) return toast(pay.error, 'err');
+      if (pay.amount && pay.amount > sessionSummary(S.session).expected && !confirm('El pago es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
+      persist('received', { cashPaid: pay.amount });
+    });
+    };
+  };
+  draw();
+}
+
+function suggestModal() {
+  const since = new Date(Date.now() - 30 * 864e5).toISOString();
+  const sold = new Map();
+  for (const m of S.movements) if (m.created_at >= since && (m.type === 'sale' || m.type === 'sale_cancel' || m.type === 'sale_return')) sold.set(m.product_id, (sold.get(m.product_id) || 0) - Number(m.qty));
+  const list = S.products.filter(isLow).map((p) => {
+    const st = stockOf(p.id);
+    const s30 = r2(sold.get(p.id) || 0);
+    // Meta: cubrir ~30 días de venta, o el doble del mínimo si se vende poco
+    const target = Math.max((Number(p.min_stock) || 0) * 2, Math.ceil(s30));
+    return { p, st, s30, qty: Math.max(1, Math.ceil(target - st)), on: true };
+  }).sort((a, b) => (a.st - (a.p.min_stock || 0)) - (b.st - (b.p.min_stock || 0)) || b.s30 - a.s30);
+  const untracked = S.products.filter((p) => p.active !== false && !S.tracked.has(p.id)).length;
+  if (!list.length) {
+    return openModal(`<h2>Sugerir pedido</h2><p class="row gap"><span class="pos"><i class="ic ic-check"></i></span> No hay productos con existencia baja.</p>
+      <p class="muted">Se sugieren los productos que llevan control de existencia y están en su <b>existencia mínima</b> o por debajo. Para que un producto se sugiera, ponle su mínimo en <b>Productos → Editar</b>.${untracked ? ` Hay ${untracked} productos sin control de existencia (nunca han tenido entradas ni salidas); esos no se sugieren.` : ''}</p>
+      <div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>`);
+  }
+  const draw = () => {
+    const chosen = list.filter((x) => x.on);
+    openModal(`<h2>Sugerir pedido</h2>
+      <p class="muted">${list.length} producto(s) en su mínimo o por debajo. La cantidad sugerida cubre ~30 días de venta (o el doble del mínimo). Ajusta lo que quieras y crea la orden.</p>
+      <div class="table-wrap"><table class="table compact"><thead><tr>
+        <th><input type="checkbox" id="sgAll" ${chosen.length === list.length ? 'checked' : ''}></th><th>Producto</th><th class="r">Exist.</th><th class="r">Mín.</th><th class="r">Vendidos 30 d</th><th class="r">Pedir</th>${can('see_costs') ? '<th class="r">Costo</th>' : ''}</tr></thead>
+      <tbody>${list.map((x, i) => `<tr class="${x.on ? '' : 'inactive'}">
+        <td><input type="checkbox" class="sgOn" data-i="${i}" ${x.on ? 'checked' : ''}></td>
+        <td>${esc(x.p.name)}</td><td class="r low">${x.st}</td><td class="r">${x.p.min_stock || 0}</td><td class="r">${x.s30}</td>
+        <td class="r"><input class="sgQty num" data-i="${i}" value="${x.qty}" inputmode="decimal"></td>
+        ${can('see_costs') ? `<td class="r">${fmt(x.p.cost)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+      <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button>
+        <button class="btn primary" id="sgGo" ${chosen.length ? '' : 'disabled'}>Crear orden con ${chosen.length} producto(s)</button></div>`, { wide: true });
+    $('#sgAll').addEventListener('change', (e) => { list.forEach((x) => { x.on = e.target.checked; }); draw(); });
+    $$('.sgOn').forEach((el) => el.addEventListener('change', () => { list[el.dataset.i].on = el.checked; draw(); }));
+    $$('.sgQty').forEach((el) => el.addEventListener('input', () => { list[el.dataset.i].qty = num(el.value); }));
+    $('#sgGo').addEventListener('click', () => {
+      const items = list.filter((x) => x.on && x.qty > 0).map((x) => ({ product_id: x.p.id, name: x.p.name, qty: x.qty, cost: x.p.cost || 0 }));
+      if (!items.length) return toast('Elige al menos un producto con cantidad', 'err');
+      poModal({ id: uuid(), folio: '', supplier_id: '', status: 'draft', source: 'manual', expected_date: '', notes: 'Pedido sugerido por existencia baja', total: 0, items });
+    });
+  };
+  draw();
+}
+
+function printPO(o) {
+  const sup = S.suppliers.find((s) => s.id === o.supplier_id);
+  $('#printArea').innerHTML = `<div class="ticket po"><h3>${esc(S.settings.business_name)}</h3><h4>Orden de compra ${esc(o.folio || '(borrador)')}</h4>
+    <p>Proveedor: ${esc(sup?.name || '—')}${o.expected_date ? ` · Entrega: ${esc(o.expected_date)}` : ''}</p>
+    <table><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo</th><th class="r">Importe</th></tr>${o.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="r">${i.qty}</td><td class="r">${fmt(i.cost)}</td><td class="r">${fmt(num(i.qty) * num(i.cost))}</td></tr>`).join('')}</table>
+    ${(() => { const t = poTotals(o); return t.discount ? `<p class="r">Subtotal ${fmt(t.subtotal)}<br>Descuento ${o.discount_type === 'pct' ? `${num(o.discount_value)}% ` : ''}−${fmt(t.discount)}</p>` : ''; })()}
+    <p class="r"><b>Total ${fmt(poTotals(o).total)}</b></p><p>${esc(o.notes || '')}</p></div>`;
+  window.print();
+}
+
+function suppliersModal() {
+  openModal(`<h2>Proveedores</h2>
+    <div class="list">${S.suppliers.map((s) => `<div class="list-row"><div><b>${esc(s.name)}</b><br><small class="muted">${esc([s.contact, s.phone, s.email].filter(Boolean).join(' · '))}</small></div><button class="btn sm" data-sup="${s.id}">Editar</button></div>`).join('') || '<p class="muted">Sin proveedores.</p>'}</div>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cerrar</button><button class="btn primary" id="supNew">+ Nuevo</button></div>`);
+  $('#supNew').addEventListener('click', () => supplierModal(null, suppliersModal, suppliersModal));
+  $$('[data-sup]').forEach((b) => b.addEventListener('click', () => supplierModal(S.suppliers.find((s) => s.id === b.dataset.sup), suppliersModal, suppliersModal)));
+}
+function supplierModal(s, onSaved, onCancel) {
+  s = s || { id: uuid(), name: '', contact: '', phone: '', email: '', notes: '' };
+  openModal(`<h2>${s.name ? 'Editar' : 'Nuevo'} proveedor</h2><form id="sForm" class="form-grid">
+    <label class="span2">Nombre<input name="name" value="${esc(s.name)}" required></label>
+    <label>Contacto<input name="contact" value="${esc(s.contact)}"></label>
+    <label>Teléfono<input name="phone" value="${esc(s.phone)}" inputmode="tel"></label>
+    <label class="span2">Correo<input name="email" value="${esc(s.email)}" type="email"></label>
+    <label class="span2">Notas<input name="notes" value="${esc(s.notes)}"></label></form>
+    <div class="row gap end"><button class="btn ghost" id="sCancel">Cancelar</button><button class="btn primary" id="sSave">Guardar</button></div>`);
+  $('#sCancel').addEventListener('click', () => { closeModal(); onCancel?.(); });
+  $('#sSave').addEventListener('click', async () => {
+    const f = Object.fromEntries(new FormData($('#sForm')));
+    if (!f.name.trim()) return toast('El nombre es obligatorio', 'err');
+    const rec = { ...s, ...f, name: f.name.trim() };
+    closeModal();
+    await saveMany([['suppliers', rec]]);
+    onSaved?.(rec);
+  });
+}
+
+// --- Ticket de compra con IA ---
+async function imageToBase64(file, max = 1600) {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, max / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * scale);
+  c.height = Math.round(img.height * scale);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85).split(',')[1];
+}
+function ticketAIModal() {
+  if (!navigator.onLine) return toast('El análisis con IA necesita internet. Puedes capturar la orden a mano.', 'err');
+  if (!sync.status.loggedIn) return toast('Configura Supabase e inicia sesión en Ajustes para usar la IA', 'err');
+  openModal(`<h2><i class="ic ic-sparkles"></i> Analizar ticket de compra</h2>
+    <p>Toma una foto del ticket o factura del proveedor. La IA leerá los productos, cantidades y costos, y los relacionará con tu catálogo para que solo revises y confirmes.</p>
+    <label class="file-drop"><input type="file" id="tkFile" accept="image/*" capture="environment"><span><i class="ic ic-camera"></i> Tomar foto o elegir imagen</span></label>
+    <img id="tkPreview" class="tk-preview hidden" alt="">
+    <div id="tkStatus"></div>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn accent" id="tkGo" disabled>Analizar</button></div>`);
+  let b64 = null;
+  $('#tkFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      b64 = await imageToBase64(f);
+      const pv = $('#tkPreview'); pv.src = `data:image/jpeg;base64,${b64}`; pv.classList.remove('hidden');
+      $('#tkGo').disabled = false;
+    } catch { toast('No se pudo leer la imagen', 'err'); }
+  });
+  $('#tkGo').addEventListener('click', async () => {
+    $('#tkGo').disabled = true;
+    $('#tkStatus').innerHTML = '<p class="center"><span class="spinner"></span> Leyendo el ticket… (puede tardar unos segundos)</p>';
+    try {
+      const catalog = S.products.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', barcode: p.barcode || '' }));
+      const suppliers = S.suppliers.map((s) => s.name);
+      const res = await sync.callFunction('analyze-ticket', { image_base64: b64, media_type: 'image/jpeg', products: catalog, suppliers });
+      ticketReviewModal(res);
+    } catch (e) {
+      $('#tkStatus').innerHTML = `<p class="warn">No se pudo analizar: ${esc(e.message)}</p>`;
+      $('#tkGo').disabled = false;
+    }
+  });
+}
+function ticketReviewModal(res) {
+  const lines = (res.items || []).map((i) => ({ ...i, choice: product(i.product_id) ? i.product_id : '__new' }));
+  const supMatch = S.suppliers.find((s) => norm(s.name) === norm(res.supplier_name)) || S.suppliers.find((s) => res.supplier_name && (norm(s.name).includes(norm(res.supplier_name)) || norm(res.supplier_name).includes(norm(s.name))));
+  const sumLines = r2(lines.reduce((s, l) => s + num(l.quantity) * num(l.unit_cost), 0));
+  openModal(`<h2>Revisa lo que leyó la IA</h2>
+    <div class="form-grid">
+      <label>Proveedor<select id="rvSup">${supMatch ? supplierOptions(supMatch.id) : `<option value="__newsup" selected>+ Crear "${esc(res.supplier_name || 'Proveedor')}"</option>${supplierOptions('')}`}</select></label>
+      <label>Folio del ticket<input id="rvRef" value="${esc(res.ticket_number || '')}"></label>
+    </div>
+    <div class="table-wrap"><table class="table compact"><thead><tr><th>En el ticket</th><th>Producto en tu catálogo</th><th class="r">Cant.</th><th class="r">Costo unit.</th></tr></thead>
+    <tbody>${lines.map((l, idx) => `<tr>
+      <td><small>${esc(l.description)}</small></td>
+      <td><select class="rvProd" data-idx="${idx}">${productOptions(l.choice, { allowNew: true, allowIgnore: true })}</select>
+        <div class="rvNew ${l.choice === '__new' ? '' : 'hidden'}" data-idx="${idx}"><input class="rvNewName" data-idx="${idx}" value="${esc(l.description)}" placeholder="Nombre del nuevo producto"><input class="rvNewPrice num" data-idx="${idx}" placeholder="Precio venta" inputmode="decimal"></div></td>
+      <td class="r"><input class="rvQty num" data-idx="${idx}" value="${l.quantity}" inputmode="decimal"></td>
+      <td class="r"><input class="rvCost num" data-idx="${idx}" value="${l.unit_cost}" inputmode="decimal"></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No se detectaron productos.</td></tr>'}</tbody></table></div>
+    <p class="muted">Total en el ticket: <b>${fmt(res.total)}</b> · Suma de líneas: <b>${fmt(sumLines)}</b>${Math.abs(sumLines - num(res.total)) > 1 ? ' <span class="low"><i class="ic ic-alert"></i> no coinciden, revisa cantidades/costos (puede haber impuestos o descuentos)</span>' : ''}</p>
+    <label class="check"><input type="checkbox" id="poUpdCost" checked> Actualizar el costo de los productos con el de este ticket</label>
+    ${cashPayHtml(null)}
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn" id="rvDraft">Guardar como orden (borrador)</button><button class="btn primary" id="rvReceive">Registrar compra y sumar al inventario</button></div>`, { wide: true });
+  $$('.rvProd').forEach((el) => el.addEventListener('change', () => { $(`.rvNew[data-idx="${el.dataset.idx}"]`).classList.toggle('hidden', el.value !== '__new'); }));
+  bindCashPay();
+  const finish = async (receive) => {
+    const pairs = [];
+    let supId = $('#rvSup').value;
+    if (supId === '__new') return toast('Elige un proveedor o crea uno desde Proveedores', 'err');
+    if (supId === '__newsup') {
+      const s = { id: uuid(), name: res.supplier_name || 'Proveedor', contact: '', phone: '', email: '', notes: '' };
+      pairs.push(['suppliers', s]); supId = s.id; S.suppliers.push(s);
+    }
+    const items = [];
+    for (const [idx, l] of lines.entries()) {
+      const choice = $(`.rvProd[data-idx="${idx}"]`).value;
+      const qty = num($(`.rvQty[data-idx="${idx}"]`).value);
+      const cost = r2(num($(`.rvCost[data-idx="${idx}"]`).value));
+      if (choice === '__ignore' || choice === '' || qty <= 0) continue;
+      let pid = choice;
+      let name = product(choice)?.name;
+      if (choice === '__new') {
+        name = $(`.rvNewName[data-idx="${idx}"]`).value.trim() || l.description;
+        const price = r2(num($(`.rvNewPrice[data-idx="${idx}"]`).value)) || r2(cost * 1.3);
+        const p = { id: uuid(), name, sku: '', barcode: '', category: '', price, cost, unit: 'pz', min_stock: 0, is_favorite: false, active: true };
+        pairs.push(['products', p]); pid = p.id;
+      }
+      items.push({ product_id: pid, name, qty, cost });
+    }
+    if (!items.length) return toast('No hay líneas para registrar', 'err');
+    let cashPaid = 0;
+    if (receive) {
+      const pay = readCashPay(r2(items.reduce((s, i) => s + i.qty * i.cost, 0)));
+      if (pay.error) return toast(pay.needsSession ? 'La caja está cerrada. Guarda la orden como borrador, abre la caja y recíbela desde Compras.' : pay.error, 'err');
+      cashPaid = pay.amount;
+    }
+    const o = { id: uuid(), folio: await nextFolio('OC'), supplier_id: supId, supplier_name: S.suppliers.find((s) => s.id === supId)?.name || res.supplier_name || '', status: receive ? 'received' : 'draft', items, total: r2(items.reduce((s, i) => s + i.qty * i.cost, 0)), notes: res.date ? `Ticket del ${res.date}` : '', expected_date: '', source: 'ai_ticket', ticket_ref: $('#rvRef').value };
+    pairs.push(['purchase_orders', o]);
+    if (receive) {
+      o.received_at = new Date().toISOString();
+      o.cash_paid = cashPaid;
+      o.cash_session_id = cashPaid ? S.session.id : null;
+      if (cashPaid) pairs.push(purchasePayment(o, cashPaid));
+      const upd = $('#poUpdCost').checked;
+      for (const i of items) {
+        pairs.push(movement(i.product_id, i.qty, 'purchase', o.id, `Compra ${o.folio} (ticket IA)`));
+        const p = product(i.product_id);
+        if (upd && p && i.cost && i.cost !== Number(p.cost)) pairs.push(['products', { ...p, cost: i.cost }]);
+      }
+    }
+    closeModal();
+    await saveMany(pairs, { source: 'ai_ticket', ref_id: o.id, note: `Compra ${o.folio} (ticket IA)` });
+    toast(receive ? 'Compra registrada e inventario actualizado' : 'Orden guardada como borrador', 'ok');
+  };
+  $('#rvDraft').addEventListener('click', () => finish(false));
+  $('#rvReceive').addEventListener('click', () => finish(true));
+}
+
+// ---------- VENTAS Y DEVOLUCIONES ----------
+// Una devolución guarda qué renglones de la venta (por su posición) y cuántas piezas regresan.
+const returnsOf = (sale) => (S.returnsBySale.get(sale.id) || []);
+function returnedByLine(sale) {
+  const m = new Map();
+  for (const r of returnsOf(sale)) for (const i of r.items || []) m.set(i.line, r2((m.get(i.line) || 0) + Number(i.qty)));
+  return m;
+}
+const returnedAmount = (sale) => r2(returnsOf(sale).reduce((t, r) => t + Number(r.amount), 0));
+function saleState(s) {
+  if (s.status === 'cancelled') return { key: 'cancelled', label: 'Cancelada' };
+  const ret = returnedAmount(s);
+  if (!ret) return { key: 'ok', label: 'Pagada' };
+  const by = returnedByLine(s);
+  const all = s.items.every((i, idx) => (by.get(idx) || 0) >= Number(i.qty));
+  return all ? { key: 'returned', label: 'Devuelta' } : { key: 'partial', label: 'Devolución parcial' };
+}
+const canReturn = () => can('returns') || can('cancel_sales');
+const SALE_BADGE = { ok: 'mv-purchase', partial: 'mv-adjust', returned: 'mv-sale_cancel', cancelled: 'mv-sale' };
+
+function viewSales() {
+  const t = norm(S.salesSearch);
+  const since = S.salesRange === 'all' ? '' : rangeStart(S.salesRange);
+  const list = S.sales.filter((s) => (!since || s.created_at >= since) && (!t || norm(s.folio).includes(t) || norm(s.seller).includes(t) || s.items.some((i) => norm(i.name).includes(t))));
+  const shown = list.slice(0, S.salesLimit);
+  const ok = list.filter((s) => s.status === 'completed');
+  const gross = r2(ok.reduce((a, s) => a + Number(s.total), 0));
+  const rets = S.returns.filter((r) => !since || r.created_at >= since);
+  const retTotal = r2(rets.reduce((a, r) => a + Number(r.amount), 0));
+  return `<div class="page">
+    <div class="page-head"><h2>Ventas</h2>
+      <div class="row gap wrap"><select id="slRange">${[['today', 'Hoy'], ['7d', 'Últimos 7 días'], ['30d', 'Últimos 30 días'], ['month', 'Este mes'], ['all', 'Todas']].map(([v, l]) => `<option value="${v}" ${S.salesRange === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+    ${can('reports') ? `<div class="stats">
+      <div class="stat"><span>Ventas</span><b>${ok.length}</b></div>
+      <div class="stat"><span>Vendido</span><b>${fmt(gross)}</b></div>
+      <div class="stat"><span>Devoluciones</span><b class="${retTotal ? 'neg' : ''}">${retTotal ? '−' : ''}${fmt(retTotal)}</b><small class="muted">${rets.length} devolución(es)</small></div>
+      <div class="stat"><span>Neto</span><b>${fmt(gross - retTotal)}</b></div>
+    </div>` : ''}
+    <input id="slSearch" type="search" placeholder="Buscar por folio (ej. ${esc(S.device.prefix)}-00012), producto o cajero…" value="${esc(S.salesSearch)}">
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th>Folio</th><th>Fecha</th><th>Cajero</th><th>Pago</th><th>Productos</th><th class="r">Total</th><th>Estado</th><th></th></tr></thead>
+      <tbody>${shown.map((s) => { const st = saleState(s); const ret = returnedAmount(s); return `<tr class="${s.status === 'cancelled' ? 'inactive' : ''}">
+        <td><b>${esc(s.folio)}</b></td><td><small>${dateTime(s.created_at)}</small></td><td><small>${esc(s.seller || '')}</small></td>
+        <td><small>${esc(PAY[s.payment_method] || s.payment_method)}</small></td>
+        <td><small>${esc(s.items.slice(0, 3).map((i) => `${i.qty} × ${i.name}`).join(', '))}${s.items.length > 3 ? ` y ${s.items.length - 3} más` : ''}</small></td>
+        <td class="r">${fmt(s.total)}${ret ? `<br><small class="neg">−${fmt(ret)}</small>` : ''}</td>
+        <td><span class="mv ${SALE_BADGE[st.key]}">${st.label}</span></td>
+        <td class="r nowrap"><button class="btn sm" data-action="sale-open" data-id="${s.id}">Ver</button>${canReturn() && (st.key === 'ok' || st.key === 'partial') ? ` <button class="btn sm" data-action="sale-return" data-id="${s.id}">Devolución</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="8" class="muted">No hay ventas en este periodo.</td></tr>'}</tbody>
+    </table></div>
+    ${list.length > shown.length ? `<div class="row center"><button class="btn" data-action="sales-more">Mostrar más (${list.length - shown.length})</button></div>` : ''}
+  </div>`;
+}
+afterRender.sales = (main) => {
+  $('#slRange', main).addEventListener('change', (e) => { S.salesRange = e.target.value; S.salesLimit = 100; render(); });
+  const inp = $('#slSearch', main);
+  inp.addEventListener('input', () => { S.salesSearch = inp.value; S.salesLimit = 100; const pos = inp.selectionStart; render(); const n = $('#slSearch'); n.focus(); n.setSelectionRange(pos, pos); });
+};
+
+function returnTicketHtml(r) {
+  return `<div class="ticket">
+    <h3>${esc(S.settings.business_name)}</h3>
+    <p><b>DEVOLUCIÓN ${esc(r.folio)}</b><br>Venta ${esc(r.sale_folio)} · ${dateTime(r.created_at)}</p>
+    <table>${r.items.map((i) => `<tr><td>${i.qty} × ${esc(i.name)}</td><td class="r">−${fmt(i.qty * i.price)}</td></tr>`).join('')}</table>
+    <p class="r"><b>Total devuelto ${fmt(r.amount)}</b></p>
+    <p>${esc(PAY[r.refund_method] || r.refund_method)}${r.reason ? ` · ${esc(r.reason)}` : ''}<br>Atendió: ${esc(r.user_name || '')}</p>
+  </div>`;
+}
+
+const RETURN_REASONS = ['Producto defectuoso', 'Cliente cambió de opinión', 'Error en el cobro', 'Producto caducado'];
+function returnModal(s) {
+  if (!s || s.status !== 'completed') return;
+  if (!canReturn()) return toast('No tienes permiso para hacer devoluciones', 'err');
+  const by = returnedByLine(s);
+  const lines = s.items.map((i, idx) => ({ ...i, idx, left: r2(Number(i.qty) - (by.get(idx) || 0)) })).filter((l) => l.left > 0);
+  if (!lines.length) return toast('Esta venta ya se devolvió completa', 'err');
+  const methods = [...new Set(['cash', s.payment_method])];
+  openModal(`<h2>Devolución de la venta ${esc(s.folio)}</h2>
+    <p class="muted">${dateTime(s.created_at)} · ${esc(PAY[s.payment_method] || '')} · total ${fmt(s.total)}${returnedAmount(s) ? ` · ya devuelto ${fmt(returnedAmount(s))}` : ''}</p>
+    <div class="row gap wrap"><button class="btn sm" id="rtAll">Devolver todo</button><button class="btn sm ghost" id="rtNone">Nada</button></div>
+    <div class="table-wrap"><table class="table compact">
+      <thead><tr><th>Producto</th><th class="r">Precio</th><th class="r">Puede devolver</th><th class="r">Devolver</th><th class="r">Importe</th></tr></thead>
+      <tbody>${lines.map((l) => `<tr><td>${esc(l.name)}</td><td class="r">${fmt(l.price)}</td><td class="r">${l.left}</td>
+        <td class="r"><input class="num rtQty" data-idx="${l.idx}" data-max="${l.left}" inputmode="decimal" value="0" style="width:80px"></td>
+        <td class="r rtAmt" data-idx="${l.idx}">${fmt(0)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="form-grid">
+      <label>Se devuelve con<select id="rtMethod">${methods.map((m) => `<option value="${m}" ${m === s.payment_method ? 'selected' : ''}>${esc(PAY[m] || m)}</option>`).join('')}</select></label>
+      <label>Motivo<input id="rtReason" list="rtReasons" placeholder="Ej. producto defectuoso"><datalist id="rtReasons">${RETURN_REASONS.map((r) => `<option value="${esc(r)}">`).join('')}</datalist></label>
+      <label class="check span2"><input type="checkbox" id="rtStock" checked> Regresar los productos al inventario <small class="muted">(desmárcalo si el producto está dañado y no se puede volver a vender)</small></label>
+    </div>
+    <p class="muted" id="rtNote"></p>
+    <p class="change">A devolver: <b id="rtTotal">${fmt(0)}</b></p>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn danger" id="rtOk">Registrar devolución</button></div>`, { wide: true });
+  const read = () => lines.map((l) => {
+    const el = $(`.rtQty[data-idx="${l.idx}"]`);
+    return { l, qty: Math.min(l.left, Math.max(0, r2(num(el.value)))) };
+  }).filter((x) => x.qty > 0);
+  const upd = () => {
+    let tot = 0;
+    for (const l of lines) {
+      const q = Math.min(l.left, Math.max(0, num($(`.rtQty[data-idx="${l.idx}"]`).value)));
+      $(`.rtAmt[data-idx="${l.idx}"]`).textContent = fmt(q * l.price);
+      tot += q * l.price;
+    }
+    $('#rtTotal').textContent = fmt(r2(tot));
+    const m = $('#rtMethod').value;
+    $('#rtNote').innerHTML = m === 'cash' ? (S.session ? `El efectivo sale de la caja ${esc(S.session.folio)} y aparece en su corte como devolución.` : '<span class="low">La caja está cerrada: se pedirá abrirla para sacar el efectivo.</span>')
+      : m === 'mp_point' ? 'El reembolso a la tarjeta se hace desde la app de Mercado Pago; aquí solo queda registrado.'
+        : 'El reembolso se hace por fuera (terminal o transferencia); aquí solo queda registrado.';
+  };
+  $$('.rtQty').forEach((el) => el.addEventListener('input', upd));
+  $('#rtMethod').addEventListener('change', upd);
+  $('#rtAll').addEventListener('click', () => { $$('.rtQty').forEach((el) => { el.value = el.dataset.max; }); upd(); });
+  $('#rtNone').addEventListener('click', () => { $$('.rtQty').forEach((el) => { el.value = 0; }); upd(); });
+  upd();
+  $('#rtOk').addEventListener('click', async () => {
+    const sel = read();
+    if (!sel.length) return toast('Escribe cuántas piezas se devuelven', 'err');
+    if (sel.some((x) => num($(`.rtQty[data-idx="${x.l.idx}"]`).value) > x.l.left)) return toast('No se puede devolver más de lo que se vendió', 'err');
+    const method = $('#rtMethod').value;
+    const amount = r2(sel.reduce((t, x) => t + x.qty * x.l.price, 0));
+    if (method === 'cash' && !S.session) { toast('Abre la caja para sacar el efectivo de la devolución'); return openCashModal(() => returnModal(s)); }
+    if (method === 'cash' && amount > sessionSummary(S.session).expected && !confirm('La devolución es mayor al efectivo que debería haber en caja. ¿Registrarla de todos modos?')) return;
+    if (!confirm(`¿Registrar la devolución de ${fmt(amount)}?`)) return;
+    const ret = {
+      id: uuid(), folio: await nextFolio('D'), sale_id: s.id, sale_folio: s.folio,
+      items: sel.map((x) => ({ line: x.l.idx, product_id: x.l.product_id || null, name: x.l.name, qty: x.qty, price: x.l.price })),
+      amount, refund_method: method, session_id: S.session?.id || null, reason: $('#rtReason').value.trim(), user_name: userName(), device_id: S.device.id,
+      created_at: new Date().toISOString(),
+    };
+    const pairs = [['sale_returns', ret]];
+    if ($('#rtStock').checked) for (const i of ret.items) if (i.product_id) pairs.push(movement(i.product_id, i.qty, 'sale_return', s.id, `Devolución ${ret.folio} (venta ${s.folio})`));
+    if (method === 'cash') pairs.push(['cash_movements', { id: uuid(), session_id: S.session.id, type: 'out', kind: 'refund', amount, reason: `Devolución ${ret.folio} · venta ${s.folio}`, user_name: userName(), device_id: S.device.id }]);
+    closeModal();
+    await saveMany(pairs);
+    toast(`Devolución ${ret.folio} registrada`, 'ok');
+    openModal(`<div class="center"><div class="big-icon ok"><i class="ic ic-check"></i></div><h2>Devolución registrada</h2>
+      ${method === 'cash' ? `<p class="change">Entrega al cliente: <b>${fmt(amount)}</b></p>` : ''}</div>${returnTicketHtml(ret)}
+      <div class="row gap end"><button class="btn" id="rtPrint"><i class="ic ic-printer"></i> Imprimir</button><button class="btn primary" data-action="close">Listo</button></div>`);
+    $('#rtPrint').addEventListener('click', () => printHtml(returnTicketHtml(ret)));
+  });
+}
+
+// ---------- REPORTES ----------
+function rangeStart(r) {
+  const d = new Date(); d.setHours(0, 0, 0, 0);
+  if (r === '7d') d.setDate(d.getDate() - 6);
+  if (r === '30d') d.setDate(d.getDate() - 29);
+  if (r === 'month') d.setDate(1);
+  return d.toISOString();
+}
+function viewReports() {
+  const since = rangeStart(S.range);
+  const sales = S.sales.filter((s) => s.created_at >= since);
+  const ok = sales.filter((s) => s.status === 'completed');
+  const rets = S.returns.filter((r) => r.created_at >= since);
+  const retTotal = r2(rets.reduce((s, r) => s + Number(r.amount), 0));
+  const total = r2(ok.reduce((s, x) => s + Number(x.total), 0) - retTotal);
+  const byMethod = {};
+  for (const s of ok) byMethod[s.payment_method] = r2((byMethod[s.payment_method] || 0) + Number(s.total));
+  const bySeller = {};
+  for (const s of ok) { const k = s.seller || 'Sin usuario'; bySeller[k] = bySeller[k] || { n: 0, total: 0 }; bySeller[k].n++; bySeller[k].total = r2(bySeller[k].total + Number(s.total)); }
+  const prodAgg = new Map();
+  let costTotal = 0;
+  for (const s of ok) for (const i of s.items) {
+    const k = i.product_id || i.name;
+    const a = prodAgg.get(k) || { name: i.name, qty: 0, amount: 0 };
+    a.qty += Number(i.qty); a.amount += i.qty * i.price; prodAgg.set(k, a);
+    costTotal += i.qty * (Number(product(i.product_id)?.cost) || 0);
+  }
+  for (const r of rets) for (const i of r.items) {
+    const a = prodAgg.get(i.product_id || i.name);
+    if (a) { a.qty -= Number(i.qty); a.amount -= i.qty * i.price; }
+    costTotal -= i.qty * (Number(product(i.product_id)?.cost) || 0);
+  }
+  for (const r of rets) byMethod[r.refund_method] = r2((byMethod[r.refund_method] || 0) - Number(r.amount));
+  const top = [...prodAgg.values()].sort((a, b) => b.amount - a.amount).slice(0, 15);
+  const low = S.products.filter(isLow);
+  const invValue = r2(S.products.reduce((s, p) => s + Math.max(0, stockOf(p.id)) * (Number(p.cost) || 0), 0));
+  return `<div class="page">
+    <div class="page-head"><h2>Reportes</h2>
+      <div class="row gap wrap"><select id="rgSel">${[['today', 'Hoy'], ['7d', 'Últimos 7 días'], ['30d', 'Últimos 30 días'], ['month', 'Este mes']].map(([v, l]) => `<option value="${v}" ${S.range === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <button class="btn" data-action="export-sales">Exportar CSV</button><button class="btn" data-action="cash-go"><i class="ic ic-wallet"></i> Caja y cortes</button></div></div>
+    <div class="stats">
+      <div class="stat"><span>Ventas${retTotal ? ' (netas)' : ''}</span><b>${fmt(total)}</b>${retTotal ? `<small class="muted">devoluciones −${fmt(retTotal)}</small>` : ''}</div>
+      <div class="stat"><span>Tickets</span><b>${ok.length}</b></div>
+      <div class="stat"><span>Ticket promedio</span><b>${fmt(ok.length ? total / ok.length : 0)}</b></div>
+      ${can('see_costs') ? `<div class="stat"><span>Utilidad bruta (aprox.)</span><b>${fmt(total - costTotal)}</b></div>
+      <div class="stat"><span>Valor del inventario</span><b>${fmt(invValue)}</b></div>` : ''}
+    </div>
+    <div class="grid2">
+      <section class="card"><h3>Por cajero</h3><table class="table compact">${Object.entries(bySeller).sort((a, b) => b[1].total - a[1].total).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="r">${v.n} ventas</td><td class="r">${fmt(v.total)}</td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
+      <section class="card"><h3>Por método de pago</h3><table class="table compact">${Object.entries(byMethod).map(([k, v]) => `<tr><td>${PAY[k] || k}</td><td class="r">${fmt(v)}</td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
+      <section class="card"><h3>Productos más vendidos</h3><table class="table compact">${top.map((t) => `<tr><td>${esc(t.name)}</td><td class="r">${r2(t.qty)}</td><td class="r">${fmt(t.amount)}</td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
+      <section class="card"><h3>Existencia baja</h3><table class="table compact">${low.map((p) => `<tr><td>${esc(p.name)}</td><td class="r low">${stockOf(p.id)} / mín ${p.min_stock || 0}</td></tr>`).join('') || '<tr><td class="muted">Todo en orden</td></tr>'}</table></section>
+      <section class="card"><h3>Últimas ventas <button class="btn sm ghost" data-action="sales-go">Ver todas</button></h3><table class="table compact">${sales.slice(0, 30).map((s) => `<tr class="${s.status === 'cancelled' ? 'inactive' : ''}"><td>${esc(s.folio)}<br><small class="muted">${dateTime(s.created_at)}</small></td><td><small>${PAY[s.payment_method]}</small></td><td class="r">${fmt(s.total)}</td><td class="r"><button class="btn sm" data-action="sale-open" data-id="${s.id}">Ver</button></td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
+    </div></div>`;
+}
+afterRender.reports = (main) => { $('#rgSel', main).addEventListener('change', (e) => { S.range = e.target.value; render(); }); };
+
+function saleModal(s) {
+  if (!s) return;
+  openModal(`${ticketHtml(s)}<div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button>
+    ${s.status === 'completed' && can('cancel_sales') && !returnsOf(s).length ? '<button class="btn danger ghost" id="saleCancel">Cancelar venta</button>' : ''}
+    ${canReturn() && ['ok', 'partial'].includes(saleState(s).key) ? `<button class="btn" data-action="sale-return" data-id="${s.id}">Devolución</button>` : ''}
+    <button class="btn" data-action="print-ticket" data-id="${s.id}"><i class="ic ic-printer"></i> Reimprimir</button></div>`);
+  $('#saleCancel')?.addEventListener('click', async () => {
+    if (!confirm(`¿Cancelar la venta ${s.folio}? Los productos regresarán al inventario.${s.payment_method === 'mp_point' ? '\n\nOJO: el reembolso de la tarjeta se hace desde la app de Mercado Pago.' : ''}`)) return;
+    if (s.payment_method === 'cash' && !S.session) { toast('Abre la caja para registrar la devolución del efectivo'); return openCashModal(() => saleModal(s)); }
+    const pairs = [['sales', { ...s, status: 'cancelled' }]];
+    for (const i of s.items) if (i.product_id) pairs.push(movement(i.product_id, i.qty, 'sale_cancel', s.id, `Cancelación ${s.folio}`));
+    if (s.payment_method === 'cash') pairs.push(['cash_movements', { id: uuid(), session_id: S.session.id, type: 'out', kind: 'refund', amount: r2(s.total), reason: `Devolución venta ${s.folio}`, user_name: userName(), device_id: S.device.id }]);
+    closeModal();
+    await saveMany(pairs);
+    toast('Venta cancelada', 'ok');
+  });
+}
+function download(name, content, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function exportSalesCSV() {
+  const since = rangeStart(S.range);
+  const rows = [['folio', 'fecha', 'estado', 'metodo', 'producto', 'cantidad', 'precio', 'importe']];
+  for (const s of S.sales.filter((x) => x.created_at >= since)) for (const i of s.items) rows.push([s.folio, s.created_at, s.status, PAY[s.payment_method], i.name, i.qty, i.price, r2(i.qty * i.price)]);
+  for (const r of S.returns.filter((x) => x.created_at >= since)) for (const i of r.items) rows.push([`${r.folio} (venta ${r.sale_folio})`, r.created_at, 'devolucion', PAY[r.refund_method], i.name, -i.qty, i.price, -r2(i.qty * i.price)]);
+  const csv = rows.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  download(`ventas-${S.range}.csv`, `﻿${csv}`, 'text/csv');
+}
+
+// ---------- AJUSTES ----------
+function viewSettings() {
+  const st = sync.status;
+  const cfg = sync.config() || {};
+  return `<div class="page narrow">
+    <h2>Ajustes</h2>
+    ${can('settings') ? `<section class="card"><h3>Negocio</h3><div class="form-grid">
+      <label class="span2">Nombre del negocio<input id="setName" value="${esc(S.settings.business_name || '')}"></label>
+      <label class="span2">Pie de ticket<input id="setFooter" value="${esc(S.settings.ticket_footer || '')}"></label></div>
+      <p class="muted">Este dispositivo: prefijo de folios <b>${esc(S.device.prefix)}</b></p>
+      <button class="btn primary" data-action="save-settings">Guardar</button></section>` : ''}
+
+    ${viewAppSection()}
+
+    ${viewUsersSection()}
+
+    <section class="card"><h3>Nube y sincronización (Supabase)</h3>
+      ${isAdmin() ? `<p class="muted">Sin esto la app funciona igual, pero los datos solo quedan en este dispositivo.</p>
+      <div class="form-grid">
+        <label class="span2">URL del proyecto<input id="sbUrl" placeholder="https://xxxx.supabase.co" value="${esc(cfg.url || '')}"></label>
+        <label class="span2">Clave pública (anon / publishable key)<input id="sbKey" value="${esc(cfg.anonKey || '')}"></label>
+      </div>
+      <button class="btn" data-action="save-supabase">Guardar conexión</button>
+      <hr>` : ''}
+      ${st.loggedIn ? `<p>Sesión iniciada como <b>${esc(st.email)}</b></p>
+        <p class="muted">Pendientes por subir: <b>${st.pending}</b> · Última sincronización: ${st.lastSync ? dateTime(st.lastSync) : 'nunca'}${st.error ? `<br><span class="low">Error: ${esc(st.error)}</span>` : ''}</p>
+        ${st.rejected && isAdmin() ? `<p class="warn">${st.rejected} cambio(s) fueron rechazados por el servidor porque quien los hizo no tenía permiso. <button class="btn sm" data-action="show-rejected">Ver</button></p>` : ''}
+        <div class="row gap"><button class="btn primary" data-action="sync-now">Sincronizar ahora</button><button class="btn ghost" data-action="logout">Cambiar de usuario</button></div>`
+      : `<div class="form-grid"><label>Correo<input id="lgEmail" type="email" autocomplete="username"></label><label>Contraseña<input id="lgPass" type="password" autocomplete="current-password"></label></div>
+        <div class="row gap"><button class="btn primary" data-action="login">Iniciar sesión</button><button class="btn" data-action="signup">Crear cuenta</button></div>`}
+    </section>
+
+    ${can('settings') ? `<section class="card"><h3>Terminal Mercado Pago Point</h3>
+      ${S.settings.terminal_id ? `<p>Terminal seleccionada: <b>${esc(S.settings.terminal_name || S.settings.terminal_id)}</b></p>` : '<p class="muted">Aún no hay terminal seleccionada.</p>'}
+      <div class="row gap wrap"><button class="btn" data-action="mp-terminals">Buscar mis terminales</button></div>
+      <div id="mpList"></div>
+    </section>
+
+    <section class="card"><h3>Respaldo</h3>
+      <div class="row gap wrap"><button class="btn" data-action="backup">Descargar respaldo</button>
+      ${isAdmin() ? '<label class="btn">Restaurar respaldo<input type="file" id="restoreFile" accept="application/json" hidden></label>' : ''}</div></section>` : ''}
+  </div>`;
+}
+afterRender.settings = (main) => {
+  fillPush();
+  $('#restoreFile', main)?.addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f || !isAdmin() || !confirm('¿Restaurar este respaldo? Se combinará con los datos actuales.')) return;
+    try { await db.importAll(JSON.parse(await f.text())); sync.schedule(); await refresh(); toast('Respaldo restaurado', 'ok'); }
+    catch (err) { toast(`Respaldo inválido: ${err.message}`, 'err'); }
+  });
+};
+async function saveSettings(patch) {
+  S.settings = { ...S.settings, ...patch };
+  await db.setMeta('settings', S.settings);
+}
+async function loadTerminals() {
+  const box = $('#mpList');
+  box.innerHTML = '<p><span class="spinner"></span> Consultando Mercado Pago…</p>';
+  try {
+    const res = await sync.callFunction('mp-point', { action: 'list_terminals' });
+    const list = res?.data?.terminals || [];
+    box.innerHTML = list.length ? `<div class="list">${list.map((t) => `<div class="list-row"><div><b>${esc(t.id)}</b><br><small class="muted">Modo: ${esc(t.operating_mode)}</small></div>
+      <div class="row gap">${t.operating_mode !== 'PDV' ? `<button class="btn sm" data-pdv="${esc(t.id)}">Activar modo PDV</button>` : ''}<button class="btn sm primary" data-term="${esc(t.id)}">Usar esta</button></div></div>`).join('')}</div>`
+      : '<p class="muted">No se encontraron terminales en tu cuenta de Mercado Pago.</p>';
+    $$('[data-term]', box).forEach((b) => b.addEventListener('click', async () => { await saveSettings({ terminal_id: b.dataset.term, terminal_name: b.dataset.term }); toast('Terminal seleccionada', 'ok'); render(); }));
+    $$('[data-pdv]', box).forEach((b) => b.addEventListener('click', async () => {
+      try { await sync.callFunction('mp-point', { action: 'set_pdv', terminal_id: b.dataset.pdv }); toast('Modo PDV activado. Reinicia la terminal si lo pide.', 'ok'); loadTerminals(); }
+      catch (e) { toast(e.message, 'err'); }
+    }));
+  } catch (e) { box.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
+}
+
+// ---------- SESIÓN Y USUARIOS ----------
+function viewLock(mode) {
+  const st = sync.status;
+  if (mode === 'locked') {
+    return `<div class="lock"><div class="card lock-card">
+      <div class="big-icon center brand"><i class="ic ic-lock"></i></div><h2 class="center">Inicia sesión</h2>
+      <p class="muted center">Este punto de venta está ligado a la cuenta del negocio. Entra con tu usuario de cajero o administrador.</p>
+      ${!st.online ? '<p class="warn">Sin internet no se puede iniciar sesión. Si alguien ya tenía la sesión abierta en este dispositivo, sigue funcionando sin conexión.</p>' : ''}
+      <form id="lockForm"><div class="form-grid one"><label>Correo<input id="lgEmail" type="email" autocomplete="username" required></label>
+      <label>Contraseña<input id="lgPass" type="password" autocomplete="current-password" required></label></div>
+      <button class="btn primary big full" type="submit">Entrar</button></form></div></div>`;
+  }
+  const msg = mode === 'pending'
+    ? `<div class="big-icon center"><span class="spinner"></span></div><h2 class="center">Cargando tus permisos…</h2><p class="muted center">${st.online ? 'Descargando datos del negocio.' : 'Necesitas internet la primera vez que entras en este dispositivo.'}</p>${st.error ? `<p class="warn">${esc(st.error)}</p>` : ''}`
+    : `<div class="big-icon center err"><i class="ic ic-ban"></i></div><h2 class="center">Sin acceso</h2><p class="center">El usuario <b>${esc(st.email)}</b> no está dado de alta o fue desactivado.</p><p class="muted center">Pide al administrador que te dé acceso en <b>Ajustes → Usuarios y permisos</b>.</p>`;
+  return `<div class="lock"><div class="card lock-card">${msg}
+    <div class="row gap end"><button class="btn" data-action="sync-now">Reintentar</button><button class="btn ghost" data-action="logout">Cambiar de usuario</button></div></div></div>`;
+}
+afterRender.lock = (main) => {
+  $('#lockForm', main)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('button[type=submit]', main);
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Entrando…';
+    try { await sync.login($('#lgEmail').value.trim(), $('#lgPass').value); render(); }
+    catch (err) { toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Entrar'; }
+  });
+};
+
+function userMenu() {
+  const mode = accessMode();
+  const u = me();
+  if (mode === 'local') {
+    return openModal(`<h2><i class="ic ic-user"></i> Dueño (modo local)</h2><p>Estás usando la app sin cuenta en la nube, con todos los permisos.</p>
+      <p class="muted">Para tener cajeros con permisos distintos, conecta Supabase en <b>Ajustes</b> e inicia sesión: el primer usuario queda como administrador.</p>
+      <div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>`);
+  }
+  const perms = u?.role === 'admin' ? ['Todos (administrador)'] : PERMS.filter(([k]) => u?.permissions?.[k]).map(([, l]) => l);
+  openModal(`<h2><i class="ic ic-user"></i> ${esc(u?.name || sync.status.email)}</h2>
+    <p>${esc(sync.status.email)} · <span class="badge ${u?.role === 'admin' ? 'received' : 'sent'}">${u?.role === 'admin' ? 'Administrador' : 'Cajero'}</span></p>
+    <h3>Puede:</h3><ul class="perm-list"><li>Vender</li>${perms.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cerrar</button><button class="btn" data-action="logout">Cambiar de usuario</button></div>`);
+}
+
+function viewUsersSection() {
+  const mode = accessMode();
+  if (mode === 'local') {
+    return `<section class="card"><h3>Usuarios y permisos</h3>
+      <p class="muted">Para crear cajeros y decidir qué puede hacer cada uno, conecta la nube (Supabase) aquí abajo e inicia sesión. El primer usuario que entre queda como <b>administrador</b>.</p></section>`;
+  }
+  if (!isAdmin()) return '';
+  const list = [...S.staff].sort((a, b) => (a.role === b.role ? (a.name || a.email).localeCompare(b.name || b.email, 'es') : a.role === 'admin' ? -1 : 1));
+  return `<section class="card"><h3>Usuarios y permisos</h3>
+    <div class="list">${list.map((x) => {
+      const n = x.role === 'admin' ? 'Todos los permisos' : `${PERMS.filter(([k]) => x.permissions?.[k]).length} de ${PERMS.length} permisos`;
+      return `<div class="list-row ${x.active ? '' : 'inactive'}"><div><b>${esc(x.name || x.email)}</b> ${x.id === sync.userId() ? '<small class="muted">(tú)</small>' : ''}<br>
+        <small class="muted">${esc(x.email)} · ${x.role === 'admin' ? 'Administrador' : 'Cajero'} · ${n}${x.active ? '' : ' · <b class="low">Desactivado</b>'}</small></div>
+        <button class="btn sm" data-action="staff-edit" data-id="${x.id}">Permisos</button></div>`;
+    }).join('')}</div>
+    <div class="row gap end"><button class="btn primary" data-action="staff-new">+ Nuevo cajero</button></div>
+    <p class="muted"><small>Crear usuarios y cambiar permisos necesita internet. Los permisos se guardan en cada dispositivo, así que se respetan aunque se vaya la conexión.</small></p>
+  </section>`;
+}
+
+function staffModal(x) {
+  if (!isAdmin()) return;
+  if (!navigator.onLine) return toast('Necesitas internet para administrar usuarios', 'err');
+  const isNew = !x;
+  const self = x && x.id === sync.userId();
+  x = x || { name: '', email: '', role: 'cashier', active: true, permissions: { ...DEFAULT_CASHIER_PERMS } };
+  const PRESETS = {
+    basico: DEFAULT_CASHIER_PERMS,
+    encargado: Object.fromEntries(PERMS.filter(([k]) => k !== 'settings').map(([k]) => [k, true])),
+    ninguno: {},
+  };
+  openModal(`<h2>${isNew ? 'Nuevo cajero' : `Permisos de ${esc(x.name || x.email)}`}</h2>
+    <form id="stForm" class="form-grid">
+      <label>Nombre (aparece en tickets y reportes)<input name="name" value="${esc(x.name)}" required></label>
+      <label>Correo${isNew ? '' : ' (no se puede cambiar)'}<input name="email" type="email" value="${esc(x.email)}" ${isNew ? 'required' : 'disabled'}></label>
+      <label>${isNew ? 'Contraseña (mínimo 6 caracteres)' : 'Nueva contraseña (déjala vacía para no cambiarla)'}<input name="password" type="text" autocomplete="new-password" ${isNew ? 'required minlength="6"' : ''}></label>
+      <label>Rol<select name="role" ${self ? 'disabled' : ''}><option value="cashier" ${x.role !== 'admin' ? 'selected' : ''}>Cajero</option><option value="admin" ${x.role === 'admin' ? 'selected' : ''}>Administrador (todo)</option></select></label>
+      ${isNew ? '' : `<label class="check span2"><input type="checkbox" name="active" ${x.active ? 'checked' : ''} ${self ? 'disabled' : ''}> Usuario activo (si lo desactivas ya no podrá entrar)</label>`}
+    </form>
+    <div id="permBox">
+      <div class="row gap wrap"><b class="grow">¿Qué puede hacer?</b>
+        <button class="btn sm" data-preset="basico">Cajero básico</button><button class="btn sm" data-preset="encargado">Encargado</button><button class="btn sm" data-preset="ninguno">Solo vender</button></div>
+      <div class="perm-grid">
+        <label class="check"><input type="checkbox" checked disabled> Vender (siempre)</label>
+        ${PERMS.map(([k, l]) => `<label class="check"><input type="checkbox" class="permChk" value="${k}" ${x.permissions?.[k] ? 'checked' : ''}> ${esc(l)}</label>`).join('')}
+      </div>
+    </div>
+    <p class="muted hidden" id="adminNote">Los administradores tienen todos los permisos, incluido administrar usuarios.</p>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="stSave">Guardar</button></div>`);
+  const roleSel = $('#stForm [name=role]');
+  const syncRole = () => {
+    const admin = roleSel.value === 'admin';
+    $('#permBox').classList.toggle('disabled', admin);
+    $$('.permChk, [data-preset]').forEach((el) => { el.disabled = admin; });
+    $('#adminNote').classList.toggle('hidden', !admin);
+  };
+  roleSel.addEventListener('change', syncRole);
+  syncRole();
+  $$('[data-preset]').forEach((b) => b.addEventListener('click', () => {
+    const p = PRESETS[b.dataset.preset];
+    $$('.permChk').forEach((c) => { c.checked = !!p[c.value]; });
+  }));
+  $('#stSave').addEventListener('click', async () => {
+    const f = $('#stForm');
+    if (!f.reportValidity()) return;
+    const fd = new FormData(f);
+    const permissions = Object.fromEntries($$('.permChk').map((c) => [c.value, c.checked]));
+    const body = {
+      action: isNew ? 'create' : 'update',
+      id: x.id,
+      name: String(fd.get('name') || '').trim(),
+      email: isNew ? String(fd.get('email') || '').trim() : undefined,
+      password: String(fd.get('password') || '') || undefined,
+      role: self ? x.role : fd.get('role'),
+      active: isNew || self ? true : fd.get('active') === 'on',
+      permissions,
+    };
+    const btn = $('#stSave');
+    btn.disabled = true;
+    try {
+      const res = await sync.callFunction('admin-users', body);
+      await db.mergeRemote('staff', [res.staff], new Set());
+      closeModal();
+      await refresh();
+      toast(isNew ? `Usuario creado. Ya puede entrar con ${body.email}` : 'Permisos guardados', 'ok');
+    } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
+  });
+}
+
+async function showRejected() {
+  const list = await sync.rejectedChanges();
+  const desc = (r) => r.row.name || r.row.folio || `${r.row.type || ''} ${r.row.qty ?? ''}`.trim() || r.row.id;
+  openModal(`<h2>Cambios rechazados</h2><p class="muted">El servidor no aceptó estos cambios porque el usuario que los hizo no tenía permiso. No se aplicaron en la nube.</p>
+    <div class="table-wrap"><table class="table compact"><thead><tr><th>Fecha</th><th>Usuario</th><th>Tabla</th><th>Detalle</th></tr></thead>
+    <tbody>${list.slice().reverse().map((r) => `<tr><td><small>${dateTime(r.at)}</small></td><td><small>${esc(r.user || '')}</small></td><td>${esc(r.table)}</td><td>${esc(desc(r))}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nada</td></tr>'}</tbody></table></div>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cerrar</button><button class="btn" id="rjClear">Limpiar lista</button></div>`, { wide: true });
+  $('#rjClear').addEventListener('click', async () => { await sync.clearRejected(); closeModal(); render(); });
+}
+
+// ---------- IMPORTAR PRODUCTOS ----------
+const colLetter = (i) => { let s = ''; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+
+function downloadTemplate() {
+  const rows = [
+    ['Nombre', 'Precio de venta', 'Costo', 'SKU', 'Código de barras', 'Existencia', 'Existencia mínima', 'Categoría', 'Unidad'],
+    ['Coca Cola 600ml', '20', '14', 'COCA600', '7501055300075', '24', '6', 'Bebidas', 'pz'],
+    ['Jitomate', '32', '22', '', '', '15.5', '5', 'Verdulería', 'kg'],
+  ];
+  download('plantilla-productos.csv', `﻿${rows.map((r) => r.map((v) => `"${v}"`).join(',')).join('\r\n')}`, 'text/csv');
+}
+
+function importModal() {
+  openModal(`<h2><i class="ic ic-import"></i> Importar productos desde Excel</h2>
+    <p>Sube tu archivo <b>.xlsx</b> o <b>.csv</b>. Funciona directo con el Excel que exporta <b>Mercado Pago</b> ("Tus productos") o con cualquier lista que tenga al menos <b>nombre</b> y <b>precio</b>; las columnas se detectan solas y puedes corregirlas.</p>
+    <label class="file-drop"><input type="file" id="impFile" accept=".xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"><span><i class="ic ic-file"></i> Elegir archivo</span></label>
+    <p class="muted"><small>¿No tienes un archivo? <a href="#" data-action="import-template">Descarga la plantilla</a>.</small></p>
+    <div id="impBody"></div>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button></div>`, { wide: true });
+  $('#impFile').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    $('#impBody').innerHTML = '<p class="center"><span class="spinner"></span> Leyendo archivo…</p>';
+    try {
+      const sheets = (await imp.readFile(file)).filter((sh) => sh.rows.length);
+      if (!sheets.length) throw new Error('El archivo está vacío');
+      const det = imp.detect(sheets) || { sheet: 0, header: 0, map: imp.mapHeaders(sheets[0].rows[0]) };
+      importMapping(file.name, sheets, det);
+    } catch (err) { $('#impBody').innerHTML = `<p class="warn">${esc(err.message)}</p>`; }
+  });
+}
+
+function importMapping(fileName, sheets, st) {
+  const opts = { updateExisting: true, stock: 'new' };
+  const draw = () => {
+    const rows = sheets[st.sheet].rows;
+    const head = rows[st.header] || [];
+    const width = Math.max(head.length, ...rows.slice(st.header, st.header + 30).map((r) => r.length));
+    const colOpts = (sel) => `<option value="">— No importar —</option>${Array.from({ length: width }, (_, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${colLetter(i)}: ${esc(String(head[i] ?? '').split('\n')[0].slice(0, 40) || '(sin título)')}</option>`).join('')}`;
+    const ready = st.map.name !== undefined && st.map.price !== undefined;
+    const plan = ready ? imp.buildPlan(rows, st.header, st.map, S.products) : null;
+    const withStock = plan ? plan.creates.filter((c) => c.stock !== null).length : 0;
+    const changedUpdates = plan ? plan.updates.filter((u) => updatedRecord(u, st.map)).length : 0;
+    $('#impBody').innerHTML = `
+      <div class="form-grid">
+        <label>Hoja<select id="impSheet">${sheets.map((sh, i) => `<option value="${i}" ${i === st.sheet ? 'selected' : ''}>${esc(sh.name)} (${sh.rows.length} filas)</option>`).join('')}</select></label>
+        <label>Fila de encabezados<input id="impHeader" type="number" min="1" value="${st.header + 1}"></label>
+      </div>
+      <details ${ready ? '' : 'open'}><summary><b>Columnas</b> ${ready ? '<small class="muted">(detectadas automáticamente; toca para revisar)</small>' : '<span class="low">Elige al menos Nombre y Precio</span>'}</summary>
+        <div class="form-grid">${imp.FIELDS.map(([k, label]) => `<label>${esc(label)}<select class="impCol" data-field="${k}">${colOpts(st.map[k])}</select></label>`).join('')}</div>
+      </details>
+      ${plan ? `
+      <div class="stats">
+        <div class="stat"><span>Productos nuevos</span><b>${plan.creates.length}</b></div>
+        <div class="stat"><span>Ya existen</span><b>${plan.updates.length}</b><small class="muted">${changedUpdates} con cambios</small></div>
+        <div class="stat"><span>Omitidos</span><b>${plan.skipped.length}</b></div>
+        <div class="stat"><span>Avisos</span><b>${plan.warnings.length}</b></div>
+      </div>
+      <div class="form-grid">
+        <label class="check span2"><input type="checkbox" id="impUpd" ${opts.updateExisting ? 'checked' : ''}> Actualizar precio, costo y datos de los productos que ya existen (las celdas vacías no borran nada)</label>
+        <label class="span2">Existencias<select id="impStock">
+          <option value="new" ${opts.stock === 'new' ? 'selected' : ''}>Cargar existencia solo a productos nuevos (${withStock} con existencia)</option>
+          <option value="all" ${opts.stock === 'all' ? 'selected' : ''}>Nuevos y existentes: dejar la existencia igual a la del Excel</option>
+          <option value="none" ${opts.stock === 'none' ? 'selected' : ''}>No importar existencias</option></select></label>
+      </div>
+      ${st.map.stock !== undefined ? '<p class="muted"><small>Si la existencia está vacía, el producto queda sin existencia registrada (en Mercado Pago, vacío significa "stock indefinido").</small></p>' : ''}
+      <h3>Vista previa</h3>
+      <div class="table-wrap"><table class="table compact"><thead><tr><th>Fila</th><th>Nombre</th><th class="r">Precio</th><th class="r">Costo</th><th>Código de barras</th><th class="r">Exist.</th><th>Categoría</th><th></th></tr></thead>
+      <tbody>${[...plan.creates.slice(0, 6).map((c) => [c, 'Nuevo']), ...plan.updates.slice(0, 4).map((u) => [u, 'Actualiza'])].map(([c, tag]) => `<tr>
+        <td>${c.row}</td><td>${esc(c.name)}</td><td class="r">${c.price === null ? '—' : fmt(c.price)}</td><td class="r">${c.cost === null ? '—' : fmt(c.cost)}</td>
+        <td><small>${esc(c.barcode)}</small></td><td class="r">${c.stock ?? '—'} ${c.unit && c.unit !== 'pz' ? esc(c.unit) : ''}</td><td>${esc(c.category)}</td><td><span class="badge ${tag === 'Nuevo' ? 'received' : 'sent'}">${tag}</span></td></tr>`).join('')}</tbody></table></div>
+      ${plan.skipped.length ? `<details><summary>${plan.skipped.length} fila(s) omitidas</summary><ul>${plan.skipped.slice(0, 100).map((x) => `<li>Fila ${x.row} "${esc(x.name)}": ${esc(x.reason)}</li>`).join('')}</ul></details>` : ''}
+      ${plan.warnings.length ? `<details><summary><i class="ic ic-alert"></i> ${plan.warnings.length} aviso(s)</summary><ul>${plan.warnings.slice(0, 100).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}
+      <div class="row gap end"><button class="btn primary big" id="impGo" ${plan.creates.length || changedUpdates || opts.stock === 'all' ? '' : 'disabled'}>Importar ${plan.creates.length} nuevos${opts.updateExisting && changedUpdates ? ` y actualizar ${changedUpdates}` : ''}</button></div>` : ''}`;
+    $('#impSheet').addEventListener('change', (e) => {
+      st.sheet = Number(e.target.value);
+      const det = imp.detect([sheets[st.sheet]]);
+      st.header = det ? det.header : 0;
+      st.map = det ? det.map : imp.mapHeaders(sheets[st.sheet].rows[0]);
+      draw();
+    });
+    $('#impHeader').addEventListener('change', (e) => { st.header = Math.max(0, Number(e.target.value) - 1); st.map = imp.mapHeaders(sheets[st.sheet].rows[st.header]); draw(); });
+    $$('.impCol').forEach((el) => el.addEventListener('change', () => {
+      const v = el.value === '' ? undefined : Number(el.value);
+      for (const k of Object.keys(st.map)) if (st.map[k] === v) delete st.map[k]; // una columna, un campo
+      if (v === undefined) delete st.map[el.dataset.field]; else st.map[el.dataset.field] = v;
+      draw();
+    }));
+    $('#impUpd')?.addEventListener('change', (e) => { opts.updateExisting = e.target.checked; draw(); });
+    $('#impStock')?.addEventListener('change', (e) => { opts.stock = e.target.value; draw(); });
+    $('#impGo')?.addEventListener('click', () => runImport(plan, st.map, opts, fileName));
+  };
+  draw();
+}
+
+// Devuelve el producto actualizado si el Excel trae algún cambio; si no, null
+function updatedRecord(u, map) {
+  const e = u.existing;
+  const rec = { ...e };
+  rec.name = u.name;
+  if (u.price !== null) rec.price = r2(u.price);
+  if (u.cost !== null) rec.cost = r2(u.cost);
+  if (u.sku) rec.sku = u.sku;
+  if (u.barcode) rec.barcode = u.barcode;
+  if (u.category) rec.category = u.category;
+  if (u.unit && map.unit !== undefined) rec.unit = u.unit;
+  if (u.min_stock !== null) rec.min_stock = u.min_stock;
+  if (u.ext_code) rec.ext_code = u.ext_code;
+  const keys = ['name', 'price', 'cost', 'sku', 'barcode', 'category', 'unit', 'min_stock', 'ext_code'];
+  return keys.some((k) => String(rec[k] ?? '') !== String(e[k] ?? '')) ? rec : null;
+}
+
+async function runImport(plan, map, opts, fileName) {
+  const btn = $('#impGo');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Importando…';
+  const note = `Importación ${fileName}`.slice(0, 120);
+  const pairs = [];
+  let movements = 0;
+  for (const c of plan.creates) {
+    const p = {
+      id: uuid(), name: c.name, price: r2(c.price ?? 0), cost: r2(c.cost ?? 0), sku: c.sku, barcode: c.barcode, ext_code: c.ext_code,
+      category: c.category, unit: c.unit || 'pz', min_stock: c.min_stock ?? 0, is_favorite: false, active: true,
+    };
+    pairs.push(['products', p]);
+    if (opts.stock !== 'none' && c.stock) { pairs.push(movement(p.id, c.stock, 'import', null, note)); movements++; }
+  }
+  let updated = 0;
+  for (const u of plan.updates) {
+    if (opts.updateExisting) {
+      const rec = updatedRecord(u, map);
+      if (rec) { pairs.push(['products', rec]); updated++; }
+    }
+    if (opts.stock === 'all' && u.stock !== null) {
+      const delta = r2(u.stock - stockOf(u.existing.id));
+      if (delta) { pairs.push(movement(u.existing.id, delta, 'import', null, note)); movements++; }
+    }
+  }
+  try {
+    // En bloques para no congelar dispositivos lentos
+    const all = withHistory(pairs, { source: 'import', note });
+    for (let i = 0; i < all.length; i += 1000) await db.saveMany(all.slice(i, i + 1000));
+    sync.schedule();
+    closeModal();
+    await refresh();
+    toast(`Listo: ${plan.creates.length} productos nuevos, ${updated} actualizados, ${movements} existencias cargadas`, 'ok');
+  } catch (e) {
+    toast(`Error al importar: ${e.message}`, 'err');
+    btn.disabled = false;
+    btn.textContent = 'Reintentar';
+  }
+}
+
+// ---------- acciones ----------
+const actions = {
+  'close': closeModal,
+  'add-to-cart': (el) => { const p = product(el.dataset.id); if (p) { addToCart(p); render(); } },
+  'cart-inc': (el) => { S.cart[el.dataset.idx].qty += 1; render(); },
+  'cart-dec': (el) => { const i = S.cart[el.dataset.idx]; i.qty -= 1; if (i.qty <= 0) S.cart.splice(el.dataset.idx, 1); render(); },
+  'cart-clear': () => {
+    // Sin confirmación; por si fue un error, el aviso permite deshacer unos segundos
+    const prev = S.cart;
+    S.cart = [];
+    render();
+    toast('Venta vaciada', '', { label: 'Deshacer', run: () => { if (!S.cart.length) { S.cart = prev; render(); } } });
+  },
+  'go-cart': () => $('.cart').scrollIntoView({ behavior: 'smooth' }),
+  'checkout': checkoutModal,
+  'quick-item': guard('free_amount', quickItemModal),
+  'scan-camera': () => scanCamera((code) => {
+    const p = S.products.find((x) => x.barcode === code);
+    if (p) { addToCart(p); render(); toast(`${p.name} agregado`, 'ok'); }
+    else if (confirm(`El código ${code} no existe. ¿Crear producto?`)) productModal(null, { preset: { barcode: code } });
+  }),
+  'print-ticket': (el) => { const s = S.sales.find((x) => x.id === el.dataset.id); if (s) printTicket(s); },
+  'product-card': (el) => productCard(product(el.dataset.id)),
+  'product-new': guard('products_edit', () => productModal(null)),
+  'product-edit': guard('products_edit', (el) => productModal(product(el.dataset.id))),
+  'stock-adjust': guard('stock_adjust', (el) => stockAdjustModal(product(el.dataset.id))),
+  'toggle-fav': guard('products_edit', async (el) => { const p = product(el.dataset.id); await saveMany([['products', { ...p, is_favorite: !p.is_favorite }]]); }),
+  'import-products': guard('import_products', () => importModal()),
+  'import-template': downloadTemplate,
+  'po-new': guard('purchases', () => poModal(null)),
+  'po-open': guard('purchases', (el) => poModal(S.pos.find((o) => o.id === el.dataset.id))),
+  'po-suggest': guard('purchases', () => suggestModal()),
+  'suppliers': guard('purchases', suppliersModal),
+  'ticket-ai': guard('ai_tickets', ticketAIModal),
+  'sale-open': (el) => saleModal(S.sales.find((x) => x.id === el.dataset.id)),
+  'sale-return': (el) => returnModal(S.sales.find((x) => x.id === el.dataset.id)),
+  'sales-more': () => { S.salesLimit += 100; render(); },
+  'sales-go': () => { S.view = 'sales'; render(); },
+  'cash-go': () => { S.view = 'cash'; render(); },
+  'cash-open': () => openCashModal(),
+  'bulk-images': guard('products_edit', () => bulkImagesModal()),
+  'cash-in': guard('cash_moves', () => cashMoveModal('in')),
+  'cash-out': guard('cash_moves', () => cashMoveModal('out')),
+  'cash-x': guard('cash_cut', () => S.session && printHtml(corteHtml(S.session, sessionSummary(S.session), { partial: true }))),
+  'cash-close': guard('cash_cut', () => closeCashModal()),
+  'cash-close-other': guard('cash_cut', (el) => closeCashModal(S.cashSessions.find((x) => x.id === el.dataset.id))),
+  'cash-view': (el) => cashViewModal(S.cashSessions.find((x) => x.id === el.dataset.id)),
+  'export-sales': exportSalesCSV,
+  'save-settings': guard('settings', async () => { await saveSettings({ business_name: $('#setName').value.trim() || 'Mi Negocio', ticket_footer: $('#setFooter').value }); toast('Guardado', 'ok'); render(); }),
+  'save-supabase': async () => { if (!isAdmin()) return; await sync.setConfig($('#sbUrl').value, $('#sbKey').value); toast('Conexión guardada', 'ok'); render(); },
+  'login': async () => { try { await sync.login($('#lgEmail').value.trim(), $('#lgPass').value); toast('Sesión iniciada', 'ok'); render(); } catch (e) { toast(e.message, 'err'); } },
+  'signup': async () => {
+    try { const r = await sync.signUp($('#lgEmail').value.trim(), $('#lgPass').value); toast(r.confirmed ? 'Cuenta creada' : 'Revisa tu correo para confirmar la cuenta y luego inicia sesión', 'ok'); render(); }
+    catch (e) { toast(e.message, 'err'); }
+  },
+  'logout': async () => {
+    if (!confirm('¿Cerrar la sesión de este usuario? Los datos se conservan y otro usuario podrá entrar.')) return;
+    await pushDetach(); // este dispositivo deja de recibir avisos a nombre de este usuario
+    try { await sync.logout(); S.cart = []; closeModal(); render(); } catch (e) { toast(e.message, 'err'); pushRefresh(); }
+  },
+  'user-menu': userMenu,
+  'go-settings': () => { S.view = 'settings'; closeModal(); render(); window.scrollTo(0, 0); },
+  'app-install': async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; render(); },
+  'push-on': () => pushEnable(),
+  'push-off': () => pushDisable(),
+  'push-test': async () => { try { const r = await sync.callFunction('push-notify', { test: true }); toast(r.sent ? 'Prueba enviada: debe llegar en unos segundos' : 'No hay dispositivos activos para tu usuario', r.sent ? 'ok' : 'err'); } catch (e) { toast(e.message, 'err'); } },
+  'staff-new': () => staffModal(null),
+  'staff-edit': (el) => staffModal(S.staff.find((x) => x.id === el.dataset.id)),
+  'show-rejected': showRejected,
+  'sync-now': () => { if (!sync.status.loggedIn) { S.view = 'settings'; render(); return; } sync.syncNow(); },
+  'mp-terminals': guard('settings', loadTerminals),
+  'backup': guard('settings', async () => download(`respaldo-pos-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(await db.exportAll()), 'application/json')),
+};
+
+document.addEventListener('click', (e) => {
+  const nav = e.target.closest('#nav button');
+  if (nav) { S.view = nav.dataset.view; render(); window.scrollTo(0, 0); return; }
+  const el = e.target.closest('[data-action]');
+  if (el && !el.disabled && actions[el.dataset.action]) { e.preventDefault(); actions[el.dataset.action](el, e); return; }
+  if (e.target.id === 'modal') closeModal();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').classList.contains('hidden')) closeModal(); });
+
+// ---------- instalar la app y notificaciones push ----------
+let installPrompt = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; if (S.view === 'settings') render(); });
+addEventListener('appinstalled', () => { installPrompt = null; toast('App instalada. Ya puedes abrirla desde tu pantalla de inicio.', 'ok'); });
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!VAPID_PUBLIC_KEY;
+const canNotify = () => sync.status.loggedIn && can('reports');
+const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía']];
+const pushEvents = async () => (await db.getMeta('pushEvents')) || { cash_cut: true, purchase_received: true };
+async function pushSub() {
+  if (!pushSupported()) return null;
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+function b64ToU8(b64) {
+  const s = atob((b64 + '='.repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+async function pushRegister(sub) {
+  const j = sub.toJSON();
+  await sync.rpc('pos_push_subscribe', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_device_id: S.device.id, p_events: await pushEvents(), p_user_agent: navigator.userAgent.slice(0, 200) });
+}
+async function pushEnable() {
+  if (!pushSupported()) return toast('Este navegador no permite notificaciones', 'err');
+  if (isIOS() && !isStandalone()) return toast('En iPhone primero instala la app (Safari → Compartir → Agregar a inicio) y ábrela desde el ícono', 'err');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') { render(); return toast('No se dio permiso. Actívalo en los ajustes de notificaciones del celular o del navegador.', 'err'); }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(VAPID_PUBLIC_KEY) });
+    await pushRegister(sub);
+    toast('Notificaciones activadas', 'ok');
+    sync.callFunction('push-notify', { test: true }).catch(() => {});
+  } catch (e) { toast(`No se pudieron activar: ${e.message}`, 'err'); }
+  render();
+}
+async function pushDisable() {
+  const sub = await pushSub();
+  if (sub) {
+    try { await sync.rpc('pos_push_unsubscribe', { p_endpoint: sub.endpoint }); } catch { /* sin conexión: el servidor la borra cuando falle el envío */ }
+    await sub.unsubscribe();
+  }
+  toast('Notificaciones desactivadas en este dispositivo');
+  render();
+}
+// La suscripción de este dispositivo queda a nombre de quien tiene la sesión (al cambiar de usuario se reasigna;
+// el servidor solo avisa a administradores y a quien puede ver reportes)
+let pushUser = '';
+async function pushRefresh() {
+  try {
+    if (!sync.status.loggedIn || accessMode() !== 'ok' || pushUser === sync.userId()) return;
+    const sub = await pushSub();
+    if (!sub || !navigator.onLine) return;
+    await pushRegister(sub);
+    pushUser = sync.userId();
+  } catch { /* se reintenta en la siguiente sincronización */ }
+}
+async function pushDetach() {
+  try { const sub = await pushSub(); if (sub) await sync.rpc('pos_push_unsubscribe', { p_endpoint: sub.endpoint }); } catch { /* sin conexión */ }
+  pushUser = '';
+}
+
+function viewAppSection() {
+  const ios = isIOS();
+  const install = isStandalone() ? '<p><i class="ic ic-check"></i> Estás usando la app instalada.</p>'
+    : installPrompt ? '<p class="muted">Instálala para abrirla desde un ícono, a pantalla completa y sin la barra del navegador.</p><button class="btn primary" data-action="app-install">Instalar app en este dispositivo</button>'
+      : ios ? '<p>En iPhone/iPad: abre esta página en <b>Safari</b> → botón <b>Compartir</b> (cuadro con flecha) → <b>Agregar a inicio</b>. Luego ábrela desde el ícono.</p>'
+        : '<p>En el menú del navegador (⋮) elige <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>. Luego ábrela desde el ícono.</p>';
+  return `<section class="card"><h3>App en este dispositivo</h3>${install}
+    ${canNotify() ? '<h3>Notificaciones</h3><div id="pushBody"><span class="spinner"></span></div>' : ''}</section>`;
+}
+async function fillPush() {
+  const box = $('#pushBody');
+  if (!box) return;
+  if (!pushSupported()) { box.innerHTML = '<p class="muted">Este navegador no permite notificaciones. Usa Chrome en Android o la app instalada en iPhone (iOS 16.4 o más nuevo).</p>'; return; }
+  if (isIOS() && !isStandalone()) { box.innerHTML = '<p class="muted">En iPhone las notificaciones solo funcionan con la app instalada: primero agrégala a inicio (ver arriba) y ábrela desde el ícono.</p>'; return; }
+  if (Notification.permission === 'denied') { box.innerHTML = '<p class="low">Las notificaciones están bloqueadas para esta app. Actívalas en los ajustes del celular (Aplicaciones → Punto de Venta / Chrome → Notificaciones) y vuelve aquí.</p>'; return; }
+  const sub = await pushSub();
+  const ev = await pushEvents();
+  box.innerHTML = sub && Notification.permission === 'granted'
+    ? `<p><i class="ic ic-check"></i> <b>Activadas</b> en este dispositivo. Avisar de:</p>
+      ${PUSH_EVENTS.map(([k, l]) => `<label class="check"><input type="checkbox" class="pushEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}
+      <div class="row gap wrap"><button class="btn" data-action="push-test">Enviar prueba</button><button class="btn ghost" data-action="push-off">Desactivar</button></div>`
+    : `<p class="muted">Recibe un aviso en este dispositivo con cada <b>corte de caja</b> (ventas, esperado, contado, faltante o sobrante) y cada vez que se <b>recibe mercancía</b>, aunque la app esté cerrada.</p>
+      <button class="btn primary" data-action="push-on">Activar notificaciones</button>`;
+  $$('.pushEv', box).forEach((el) => el.addEventListener('change', async () => {
+    const cur = await pushEvents();
+    cur[el.dataset.k] = el.checked;
+    await db.setMeta('pushEvents', cur);
+    try { await pushRegister(await pushSub()); toast('Guardado', 'ok'); } catch (e) { toast(`No se pudo guardar: ${e.message}`, 'err'); }
+  }));
+}
+
+// ---------- actualizaciones de la app ----------
+// La app abre siempre desde la versión guardada en el dispositivo (funciona sin internet).
+// Con conexión revisa si hay versión nueva: al abrir, al volver la conexión, al regresar a la app
+// y cada 30 minutos. La nueva se descarga completa en segundo plano y se aplica (recargando)
+// cuando no hay venta ni ventana abierta, para no interrumpir a nadie.
+let updatePending = false;
+const safeToReload = () => !S.cart.length && $('#modal').classList.contains('hidden') && !document.activeElement?.matches?.('input, textarea, select');
+function applyUpdateWhenSafe() {
+  if (!updatePending) return;
+  if (safeToReload() || document.hidden) { sessionStorage.setItem('pos-updated', '1'); location.reload(); return; }
+  setTimeout(applyUpdateWhenSafe, 10000);
+}
+function setupUpdates() {
+  if (!('serviceWorker' in navigator)) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    const check = () => { if (navigator.onLine) reg.update().catch(() => {}); };
+    addEventListener('online', check);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+    setInterval(check, 30 * 60 * 1000);
+  }).catch(() => {});
+  // Una versión nueva tomó el control: se recarga en cuanto sea seguro
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || updatePending) return; // primera instalación: ya corre la versión actual
+    updatePending = true;
+    toast('Hay una versión nueva de la app: se aplicará en cuanto termines lo que estás haciendo');
+    applyUpdateWhenSafe();
+  });
+  if (sessionStorage.getItem('pos-updated')) { sessionStorage.removeItem('pos-updated'); setTimeout(() => toast('App actualizada a la versión más reciente', 'ok'), 800); }
+}
+
+// Fotos que no cargan (sin internet, borradas): se quitan. Se maneja aquí y no con onerror="…"
+// dentro del HTML porque la política de seguridad (CSP) del sitio no permite código incrustado.
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.dataset.onerr) return;
+  if (img.dataset.onerr === 'parent') { img.parentNode?.remove(); return; }
+  if (img.dataset.onerr === 'tile') img.parentNode?.classList.remove('has-photo');
+  img.remove();
+}, true);
+
+// ---------- arranque ----------
+(async () => {
+  if (navigator.storage?.persist) navigator.storage.persist();
+  await initDevice();
+  await loadAll();
+  const openView = (url) => { const v = new URL(url, location.href).searchParams.get('v'); if (v && VIEW_ALLOWED[v]) { S.view = v; closeModal(); render(); } };
+  openView(location.href);
+  if (location.search) history.replaceState(null, '', location.pathname);
+  navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'open') openView(e.data.url); });
+  render();
+  let lastMode = accessMode();
+  sync.onStatus((st) => {
+    renderSyncBadge(st);
+    // Re-dibuja si cambió la sesión o llegaron los permisos
+    const m = accessMode();
+    if (m !== lastMode) { lastMode = m; if ($('#modal').classList.contains('hidden')) render(); }
+    if (m === 'ok') pushRefresh();
+  });
+  sync.onData(async () => { if ($('#modal').classList.contains('hidden')) await refresh(); else await loadAll(); lastMode = accessMode(); });
+  await sync.init();
+  setupUpdates();
+})();

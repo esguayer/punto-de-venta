@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Punto de Venta</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#0f766e">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-title" content="Punto de Venta">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand" id="brand">Punto de Venta</div>
+      <div class="top-right">
+        <button class="user-chip top-settings" data-action="go-settings" title="Ajustes" aria-label="Ajustes"><i class="ic ic-sliders"></i></button>
+        <button class="user-chip" id="userChip" data-action="user-menu"><i class="ic ic-user"></i></button>
+        <button class="sync-badge" id="syncBadge" data-action="sync-now">…</button>
+      </div>
+    </header>
+    <nav class="nav" id="nav">
+      <button data-view="sell"><i class="ic ic-cart"></i><span>Vender</span></button>
+      <button data-view="sales"><i class="ic ic-tag"></i><span>Ventas</span></button>
+      <button data-view="cash"><i class="ic ic-wallet"></i><span>Caja</span></button>
+      <button data-view="products"><i class="ic ic-box"></i><span>Productos</span></button>
+      <button data-view="purchases"><i class="ic ic-receipt"></i><span>Compras</span></button>
+      <button data-view="reports"><i class="ic ic-chart"></i><span>Reportes</span></button>
+      <button data-view="settings"><i class="ic ic-sliders"></i><span>Ajustes</span></button>
+    </nav>
+    <main id="main"></main>
+  </div>
+  <div id="modal" class="modal hidden"></div>
+  <div id="toasts"></div>
+  <div id="printArea"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
