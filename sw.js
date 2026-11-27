@@ -2,7 +2,7 @@
 // Cambia VERSION cada vez que publiques cambios: los dispositivos descargan la versión nueva
 // COMPLETA en segundo plano y la app la aplica sola en un momento seguro (sin venta en curso).
 // Nunca se mezclan archivos de dos versiones.
-const VERSION = 'pos-v18';
+const VERSION = 'pos-v19';
 const IMG_CACHE = 'pos-fotos'; // las fotos no cambian de ruta, así que se guardan aparte y no se borran al actualizar
 const ASSETS = ['./', './index.html', './css/app.css', './js/app.js', './js/db.js', './js/sync.js', './js/importer.js', './js/config.js', './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/badge-96.png'];
 
@@ -45,8 +45,8 @@ self.addEventListener('fetch', (e) => {
 // ---------- notificaciones push (cortes de caja, mercancía recibida) ----------
 self.addEventListener('push', (e) => {
   let d = {};
-  try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'Punto de Venta', body: e.data ? e.data.text() : '' }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'Punto de Venta', {
+  try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'Abarrotes Aracely', body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Abarrotes Aracely', {
     body: d.body || '',
     tag: d.tag || undefined,
     icon: './icons/icon-192.png',

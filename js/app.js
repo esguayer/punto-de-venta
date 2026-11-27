@@ -16,6 +16,7 @@ const dateTime = (iso) => new Date(iso).toLocaleString('es-MX', { dateStyle: 'sh
 const byName = (a, b) => a.name.localeCompare(b.name, 'es');
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
+const DEFAULT_NAME = 'Abarrotes Aracely';
 const PAY = { cash: 'Efectivo', mp_point: 'Tarjeta (Mercado Pago Point)', card_other: 'Tarjeta (otra terminal)', transfer: 'Transferencia' };
 const PO_STATUS = { draft: 'Borrador', sent: 'Enviada', received: 'Recibida', cancelled: 'Cancelada' };
 
@@ -376,7 +377,9 @@ async function initDevice() {
     await db.setMeta('device', d);
   }
   S.device = d;
-  S.settings = (await db.getMeta('settings')) || { business_name: 'Mi Negocio', ticket_footer: '¡Gracias por su compra!' };
+  S.settings = (await db.getMeta('settings')) || { business_name: DEFAULT_NAME, ticket_footer: '¡Gracias por su compra!' };
+  // Los dispositivos que se quedaron con el nombre genérico anterior toman el del negocio
+  if (!S.settings.business_name || S.settings.business_name === 'Mi Negocio') { S.settings.business_name = DEFAULT_NAME; await db.setMeta('settings', S.settings); }
 }
 async function nextFolio(kind) {
   S.device.counter += 1;
@@ -432,7 +435,7 @@ function renderSyncBadge(st) {
 }
 
 function render() {
-  $('#brand').textContent = S.settings.business_name || 'Punto de Venta';
+  $('#brand').textContent = S.settings.business_name || DEFAULT_NAME;
   const mode = accessMode();
   const locked = !['local', 'ok'].includes(mode);
   if (!locked && !VIEW_ALLOWED[S.view]()) S.view = 'sell';
@@ -2286,7 +2289,7 @@ const actions = {
   'cash-close-other': guard('cash_cut', (el) => closeCashModal(S.cashSessions.find((x) => x.id === el.dataset.id))),
   'cash-view': (el) => cashViewModal(S.cashSessions.find((x) => x.id === el.dataset.id)),
   'export-sales': exportSalesCSV,
-  'save-settings': guard('settings', async () => { await saveSettings({ business_name: $('#setName').value.trim() || 'Mi Negocio', ticket_footer: $('#setFooter').value }); toast('Guardado', 'ok'); render(); }),
+  'save-settings': guard('settings', async () => { await saveSettings({ business_name: $('#setName').value.trim() || DEFAULT_NAME, ticket_footer: $('#setFooter').value }); toast('Guardado', 'ok'); render(); }),
   'save-supabase': async () => { if (!isAdmin()) return; await sync.setConfig($('#sbUrl').value, $('#sbKey').value); toast('Conexión guardada', 'ok'); render(); },
   'login': async () => { try { await sync.login($('#lgEmail').value.trim(), $('#lgPass').value); toast('Sesión iniciada', 'ok'); render(); } catch (e) { toast(e.message, 'err'); } },
   'signup': async () => {
@@ -2398,7 +2401,7 @@ async function fillPush() {
   if (!box) return;
   if (!pushSupported()) { box.innerHTML = '<p class="muted">Este navegador no permite notificaciones. Usa Chrome en Android o la app instalada en iPhone (iOS 16.4 o más nuevo).</p>'; return; }
   if (isIOS() && !isStandalone()) { box.innerHTML = '<p class="muted">En iPhone las notificaciones solo funcionan con la app instalada: primero agrégala a inicio (ver arriba) y ábrela desde el ícono.</p>'; return; }
-  if (Notification.permission === 'denied') { box.innerHTML = '<p class="low">Las notificaciones están bloqueadas para esta app. Actívalas en los ajustes del celular (Aplicaciones → Punto de Venta / Chrome → Notificaciones) y vuelve aquí.</p>'; return; }
+  if (Notification.permission === 'denied') { box.innerHTML = '<p class="low">Las notificaciones están bloqueadas para esta app. Actívalas en los ajustes del celular (Aplicaciones → Abarrotes Aracely / Chrome → Notificaciones) y vuelve aquí.</p>'; return; }
   const sub = await pushSub();
   const ev = await pushEvents();
   box.innerHTML = sub && Notification.permission === 'granted'

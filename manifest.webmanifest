@@ -1,6 +1,6 @@
 {
-  "name": "Punto de Venta",
-  "short_name": "Punto de Venta",
+  "name": "Abarrotes Aracely · Punto de Venta",
+  "short_name": "Abarrotes Aracely",
   "id": "./",
   "description": "Punto de venta con inventario, caja y compras. Funciona sin internet.",
   "start_url": "./",
