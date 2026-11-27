@@ -425,7 +425,8 @@ function renderSyncBadge(st) {
   const b = $('#syncBadge');
   let txt, cls;
   if (!st.online) { txt = `Sin internet${st.pending ? ` · ${st.pending} por subir` : ''}`; cls = 'off'; }
-  else if (!st.configured || !st.loggedIn) { txt = 'Solo local'; cls = 'local'; }
+  else if (!st.configured) { txt = 'Solo local'; cls = 'local'; }
+  else if (!st.loggedIn) { txt = 'Sin sesión'; cls = 'err'; }
   else if (st.syncing) { txt = 'Sincronizando…'; cls = 'busy'; }
   else if (st.error) { txt = 'Error de sincronización'; cls = 'err'; }
   else if (st.pending) { txt = `${st.pending} por subir`; cls = 'busy'; }
@@ -2698,6 +2699,9 @@ document.addEventListener('error', (e) => {
   if (navigator.storage?.persist) navigator.storage.persist();
   await initDevice();
   await loadAll();
+  // Primero se lee la sesión y la conexión guardadas: así la app nunca se dibuja en "modo local"
+  // (sin nube y con todos los permisos) en un dispositivo que pertenece a la nube.
+  await sync.init();
   const openView = (url) => { const v = new URL(url, location.href).searchParams.get('v'); if (v && VIEW_ALLOWED[v]) { S.view = v; closeModal(); render(); } };
   openView(location.href);
   if (location.search) history.replaceState(null, '', location.pathname);
@@ -2708,10 +2712,15 @@ document.addEventListener('error', (e) => {
     renderSyncBadge(st);
     // Re-dibuja si cambió la sesión o llegaron los permisos
     const m = accessMode();
-    if (m !== lastMode) { lastMode = m; if ($('#modal').classList.contains('hidden')) render(); }
+    if (m !== lastMode) {
+      lastMode = m;
+      // Si cambió el acceso (se cerró la sesión, llegaron los permisos) se redibuja aunque haya una ventana abierta
+      if (['locked', 'noaccess'].includes(m)) closeModal();
+      if ($('#modal').classList.contains('hidden')) render();
+    }
     if (m === 'ok') pushRefresh();
   });
   sync.onData(async () => { if ($('#modal').classList.contains('hidden')) await refresh(); else await loadAll(); lastMode = accessMode(); });
-  await sync.init();
+  renderSyncBadge(sync.status);
   setupUpdates();
 })();
