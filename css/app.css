@@ -503,3 +503,17 @@ h3 kbd.sc { font-weight: 500; }
 .chip small { color: var(--muted); }
 .chip:hover { border-color: var(--primary); }
 .chip.on { border-color: var(--primary); background: #e6f4f2; font-weight: 600; }
+
+/* Productos pendientes de alta (tickets con IA) */
+.badge.pend { background: #fef3c7; color: #92400e; font-weight: 600; }
+.po-pend { margin-bottom: 4px; }
+.nav button { position: relative; }
+.nav-count { position: absolute; top: 4px; right: calc(50% - 22px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #fff; font-size: .68rem; font-weight: 700; line-height: 18px; text-align: center; }
+
+/* Buscar en el catálogo escribiendo */
+.cat-search { position: relative; margin-top: 4px; }
+.cat-search input { width: 100%; }
+.cat-results { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: #fff; max-height: 220px; overflow: auto; box-shadow: 0 6px 16px rgba(0,0,0,.08); }
+.cat-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left; font: inherit; font-size: .86rem; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); cursor: pointer; }
+.cat-opt small { color: var(--muted); font-size: .72rem; }
+.cat-opt:hover, .cat-opt:focus-visible, .cat-opt.first { background: #e6f4f2; }

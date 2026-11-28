@@ -487,6 +487,15 @@ function render() {
     b.classList.toggle('active', b.dataset.view === S.view);
     b.classList.toggle('hidden', !VIEW_ALLOWED[b.dataset.view]());
   });
+  // Contador de productos pendientes de alta en Compras
+  const pBtn = $('#nav button[data-view="purchases"]');
+  if (pBtn) {
+    const n = !locked && seesPending() ? pendingCount() : 0;
+    let dot = $('.nav-count', pBtn);
+    if (n && !dot) { dot = document.createElement('span'); dot.className = 'nav-count'; pBtn.append(dot); }
+    if (dot) { if (n) dot.textContent = n > 99 ? '99+' : String(n); else dot.remove(); }
+    pBtn.title = n ? `${n} producto(s) pendiente(s) de dar de alta` : '';
+  }
   const u = me();
   $('#userChip').innerHTML = `<i class="ic ic-user"></i> <span>${esc(mode === 'local' ? 'Administrador (local)' : u ? `${u.name || u.email}${u.role === 'admin' ? ' · Administrador' : ''}` : sync.status.email || 'Sin sesión')}</span>`;
   if (locked) { $('#main').innerHTML = viewLock(mode); afterRender.lock($('#main')); return; }
@@ -550,6 +559,7 @@ function viewSell() {
   const hasDetector = 'BarcodeDetector' in window;
   return `<div class="sell">
     <section class="sell-left">
+      ${pendingCount() && seesPending() ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> Hay <b>${pendingCount()} producto(s) pendiente(s) de dar de alta</b> en compras.</span><button class="btn sm" data-action="purchases-go">Ver</button></div>` : ''}
       ${S.session ? '' : '<div class="warn row gap wrap"><span class="grow"><i class="ic ic-lock"></i> La caja está cerrada.</span><button class="btn sm primary" data-action="cash-open"><i class="ic ic-wallet"></i> Abrir caja</button></div>'}
       <div class="searchbar">
         <input id="sellSearch" type="search" placeholder="Buscar producto o escanear código de barras…${isDesktop() ? '  (Ctrl+K)' : ''}" value="${esc(S.search)}" autocomplete="off">
@@ -1511,7 +1521,7 @@ afterRender.products = (main) => {
   $('#prodStock', main).addEventListener('change', (e) => { S.prodStock = e.target.value; render(); });
 };
 
-function productModal(p, { onSaved, preset } = {}) {
+function productModal(p, { onSaved, preset, onCancel } = {}) {
   const isNew = !p;
   p = p || { id: uuid(), name: '', sku: '', barcode: '', category: '', price: 0, cost: 0, unit: 'pz', min_stock: 0, is_favorite: false, active: true, ...(preset || {}) };
   const cats = [...new Set(S.products.map((x) => x.category).filter(Boolean))];
@@ -1539,7 +1549,7 @@ function productModal(p, { onSaved, preset } = {}) {
     </form>
     <div class="row gap end">
       ${!isNew ? '<button class="btn danger ghost" id="pDel">Eliminar</button><span class="grow"></span>' : ''}
-      <button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="pSave">Guardar</button></div>`);
+      <button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="pSave">Guardar</button></div>`, { onClose: () => onCancel?.() });
   let newImg = null;
   let removeImg = false;
   $('#pImg').addEventListener('change', async (e) => {
@@ -1589,6 +1599,7 @@ function productModal(p, { onSaved, preset } = {}) {
     const pairs = [['products', rec]];
     const ini = num(f.get('initial'));
     if (isNew && ini) pairs.push(movement(rec.id, ini, 'initial', null, 'Existencia inicial'));
+    modalClose = null; // guardar no es cancelar: no se llama onCancel
     closeModal();
     await saveMany(pairs);
     toast('Producto guardado', 'ok');
@@ -2028,10 +2039,11 @@ function viewPurchases() {
         ${can('ai_tickets') ? '<button class="btn accent" data-action="ticket-ai"><i class="ic ic-sparkles"></i> Analizar ticket con IA</button>' : ''}
         ${can('purchases') ? '<button class="btn" data-action="po-suggest">Sugerir pedido (existencia baja)</button><button class="btn" data-action="suppliers">Proveedores</button>' : ''}
       </div></div>
+    ${pendingCount() && seesPending() ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> <b>${pendingCount()} producto(s) pendiente(s) de dar de alta</b> en ${pendingOrders().length} orden(es) creada(s) desde tickets: ${pendingOrders().map((o) => esc(o.folio)).join(', ')}.</span>${pendingOrders().length === 1 ? `<button class="btn sm primary" data-action="po-open" data-id="${pendingOrders()[0].id}">Resolver</button>` : ''}</div>` : ''}
     <div class="table-wrap"><table class="table">
       <thead><tr><th>Folio</th><th>Proveedor</th><th>Fecha</th><th>Estado</th><th class="r">Total</th><th></th></tr></thead>
       <tbody>${S.pos.map((o) => `<tr>
-        <td>${esc(o.folio)}${o.source === 'ai_ticket' ? ' <span title="Creada desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}</td>
+        <td>${esc(o.folio)}${o.source === 'ai_ticket' ? ' <span title="Creada desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${pendingLines(o).length && (o.status === 'draft' || o.status === 'sent') ? ` <span class="badge pend">${pendingLines(o).length} pendiente(s)</span>` : ''}</td>
         <td>${esc(o.supplier_name || '—')}</td><td>${dateTime(o.created_at)}</td>
         <td><span class="badge ${o.status}">${PO_STATUS[o.status]}</span></td>
         <td class="r">${fmt(o.total)}${num(o.discount_amount) ? `<br><small class="muted">desc. ${esc(discLabel(o))}</small>` : ''}</td>
@@ -2116,17 +2128,21 @@ function poModal(order, opts = {}) {
       </div>
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th><th></th></tr></thead>
       <tbody>${o.items.map((i, idx) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}">
-        <td>${i.product_id || locked ? `${esc(i.name)}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}`
-          : `<input class="poFind" data-idx="${idx}" list="poProdList" placeholder="Buscar por nombre, SKU o código de barras…" autocomplete="off">`}</td>
+        <td>${i.product_id || locked ? `${esc(i.name)}${isPendingLine(i) ? ' <span class="badge pend">Pendiente</span>' : ''}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}`
+          : `${isPendingLine(i) ? `<div class="po-pend"><span class="badge pend">Pendiente de alta</span> <b>${esc(i.name)}</b> <small class="muted">(así venía en el ticket)</small></div>` : ''}
+            ${catalogSearchBox(idx, 'poFind', isPendingLine(i) ? 'Si ya existe, búscalo aquí: nombre, código de barras o SKU…' : 'Buscar por nombre, SKU o código de barras…')}
+            ${isPendingLine(i) ? `<div class="rv-sugg">${matchProducts(i.name, 3).filter((x) => x.score >= 0.35).map((x) => `<button type="button" class="chip poPick" data-idx="${idx}" data-pick="${x.p.id}">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}
+              ${can('products_edit') ? `<button type="button" class="btn sm poCreate" data-idx="${idx}"><i class="ic ic-plus-circle"></i> Crear producto</button>` : ''}</div>` : ''}`}</td>
         <td class="r"><input class="poQty num" data-idx="${idx}" value="${i.qty}" inputmode="decimal" ${locked ? 'disabled' : ''}></td>
         <td class="r"><input class="poCost num" data-idx="${idx}" value="${i.cost}" inputmode="decimal" ${locked ? 'disabled' : ''}></td>
         ${showNet ? `<td class="r"><small class="muted poNet" data-idx="${idx}">${fmt(num(i.cost) * tt.factor)}</small></td>` : ''}
         <td class="r poImp" data-idx="${idx}">${fmt(num(i.qty) * num(i.cost))}</td>
         <td>${locked ? '' : `<button class="btn sm ghost poDel" data-idx="${idx}"><i class="ic ic-x"></i></button>`}</td></tr>`).join('')}</tbody></table></div>
       ${locked ? '' : `<button class="btn sm" id="poAdd">+ Agregar producto</button>
-        ${o.items.some((i) => !i.product_id) ? `<datalist id="poProdList">${S.products.filter((p) => p.active !== false).map((p) => `<option value="${esc(productLabel(p))}">`).join('')}</datalist>` : ''}`}
+`}
       <div class="po-totals">
-        <div class="po-line"><span>Subtotal <small class="muted">(${o.items.filter((i) => i.product_id).length} productos)</small></span><b id="poSub">${fmt(tt.subtotal)}</b></div>
+        ${pendingLines(o).length && !locked ? `<p class="warn"><i class="ic ic-alert"></i> ${pendingLines(o).length} producto(s) pendiente(s) de dar de alta. ${can('products_edit') ? 'Elige una sugerencia, búscalo o usa <b>Crear producto</b>; luego guarda o recibe la orden.' : 'El administrador ya fue avisado; la orden se podrá recibir cuando estén dados de alta.'}</p>` : ''}
+        <div class="po-line"><span>Subtotal <small class="muted">(${o.items.filter((i) => i.product_id).length} productos${pendingLines(o).length ? ` + ${pendingLines(o).length} pendiente(s)` : ''})</small></span><b id="poSub">${fmt(tt.subtotal)}</b></div>
         ${locked && !tt.discount ? '' : `<div class="po-line"><span class="row gap">Descuento global
           <select id="poDiscType" ${locked ? 'disabled' : ''}><option value="pct" ${o.discount_type === 'pct' ? 'selected' : ''}>%</option><option value="amount" ${o.discount_type === 'amount' ? 'selected' : ''}>$</option></select>
           <input id="poDiscVal" class="num" inputmode="decimal" value="${num(o.discount_value) || ''}" placeholder="0" ${locked ? 'disabled' : ''}></span>
@@ -2149,14 +2165,21 @@ function poModal(order, opts = {}) {
     $('#poSup', m)?.addEventListener('change', (e) => {
       if (e.target.value === '__new') { sync2(); o.supplier_id = ''; supplierModal(null, (s) => { o.supplier_id = s.id; draw(); }, draw); }
     });
-    $$('.poFind', m).forEach((el) => el.addEventListener('change', () => {
-      const p = findProduct(el.value);
-      if (!p) return toast('Elige un producto de la lista (o escribe su código de barras exacto)', 'err');
+    const assign = (idx, p) => {
       const dup = o.items.findIndex((x) => x.product_id === p.id);
-      const it = o.items[el.dataset.idx];
-      if (dup >= 0) { o.items[dup].qty = num(o.items[dup].qty) + num(it.qty || 1); o.items.splice(el.dataset.idx, 1); toast(`${p.name} ya estaba en la orden; se sumó la cantidad`); }
-      else { it.product_id = p.id; it.name = p.name; if (!num(it.cost)) it.cost = p.cost || 0; }
+      const it = o.items[idx];
+      if (dup >= 0) { o.items[dup].qty = num(o.items[dup].qty) + num(it.qty || 1); o.items.splice(idx, 1); toast(`${p.name} ya estaba en la orden; se sumó la cantidad`); }
+      else { if (it.pending) it.ticket_name = it.name; it.product_id = p.id; it.name = p.name; it.pending = false; if (!num(it.cost)) it.cost = p.cost || 0; }
       sync2(); draw();
+    };
+    // Cada buscador se usa una sola vez (al elegir se redibuja la orden)
+    bindCatalogSearch(m, 'poFind', (idx, p) => { const el = $(`.poFind[data-idx="${idx}"]`, m); if (!el || el.dataset.done) return; el.dataset.done = '1'; assign(idx, p); });
+    $$('.poPick', m).forEach((el) => el.addEventListener('click', () => { const p = product(el.dataset.pick); if (p) assign(Number(el.dataset.idx), p); }));
+    // Dar de alta el producto pendiente con el nombre y costo del ticket; al guardarlo vuelve a la orden
+    $$('.poCreate', m).forEach((el) => el.addEventListener('click', () => {
+      sync2();
+      const it = o.items[el.dataset.idx];
+      productModal(null, { preset: { name: it.name, cost: r2(num(it.cost)), price: r2(num(it.cost) * 1.3) }, onSaved: (rec) => assign(Number(el.dataset.idx), rec), onCancel: draw });
     }));
     // Cantidades y costos: solo se actualiza el renglón y el total (sin volver a dibujar todo)
     const recalc = (idx) => {
@@ -2179,13 +2202,15 @@ function poModal(order, opts = {}) {
       sync2();
       if (!o.items.some((i) => !i.product_id)) o.items.push({ product_id: '', name: '', qty: 1, cost: 0 });
       draw();
-      $('.poFind')?.focus();
+      $('.poFind:not([data-done])')?.focus();
     });
     $('#poPrint', m)?.addEventListener('click', () => { sync2(); printPO(o); });
     // Revisa la orden antes de guardarla (no aplica al cancelar)
-    const validate = () => {
-      o.items = o.items.filter((i) => i.product_id && num(i.qty) > 0);
+    const validate = (forReceive = false) => {
+      o.items = o.items.filter((i) => (i.product_id || isPendingLine(i)) && num(i.qty) > 0);
       if (!o.items.length) return 'Agrega al menos un producto';
+      const nPend = pendingLines(o).length;
+      if (forReceive && nPend) return `Hay ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'} de dar de alta: búscalo${nPend === 1 ? '' : 's'} o créalo${nPend === 1 ? '' : 's'} antes de recibir`;
       const t = poTotals(o);
       if (o.discount_type === 'pct' && num(o.discount_value) > 100) return 'El descuento no puede ser mayor a 100%';
       if (o.discount_type === 'amount' && num(o.discount_value) > t.subtotal) return 'El descuento no puede ser mayor al subtotal';
@@ -2201,7 +2226,7 @@ function poModal(order, opts = {}) {
         toast('Orden cancelada', 'ok');
         return opts.back?.();
       }
-      const err = validate();
+      const err = validate(status === 'received');
       if (err) return toast(err, 'err');
       const t = poTotals(o);
       if (!o.folio) o.folio = await nextFolio('OC');
@@ -2237,7 +2262,7 @@ function poModal(order, opts = {}) {
     });
     $('#poReceive', m)?.addEventListener('click', () => {
       sync2();
-      const err = validate();
+      const err = validate(true);
       if (err) return toast(err, 'err');
       receiveModal();
     });
@@ -2397,6 +2422,7 @@ function matchTokens(text) {
   const s = norm(text).replace(/(\d)\s*([a-z]+)/g, '$1 $2').replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d),(\d)/g, '$1.$2').replace(/[^a-z0-9ñ.]+/g, ' ');
   const words = [];
   const sizes = [];
+  const nums = []; // números de la presentación tal cual (600, 2.5): para quien escribe "coca 600" sin unidad
   const parts = s.split(' ').filter(Boolean);
   for (let i = 0; i < parts.length; i++) {
     const w = parts[i].replace(/^\.+|\.+$/g, '');
@@ -2409,13 +2435,14 @@ function matchTokens(text) {
         // Presentación normalizada: 1 l = 1000 ml, 1 kg = 1000 g
         const [val, unit] = u === 'l' ? [v * 1000, 'ml'] : u === 'kg' ? [v * 1000, 'g'] : [v, u];
         sizes.push(`${Math.round(val * 100) / 100}${unit}`);
+        nums.push(String(v));
       } else words.push(String(v));
       continue;
     }
     if (w.length < 2 || MATCH_STOP.has(w)) continue;
     words.push(w);
   }
-  return { words: [...new Set(words)], sizes: [...new Set(sizes)] };
+  return { words: [...new Set(words)], sizes: [...new Set(sizes)], nums: [...new Set(nums)] };
 }
 let matchIndex = null;
 function buildMatchIndex() {
@@ -2441,6 +2468,10 @@ function wordSim(a, b) {
   if (a === b) return 1;
   if (a.length >= 3 && b.length >= 3 && (b.startsWith(a) || a.startsWith(b))) return 0.85;
   if (isAbbrev(a, b) || isAbbrev(b, a)) return 0.6;
+  // Comparten el inicio (al menos 4 letras y casi toda la palabra más corta): "panda" ~ "pandita"
+  let k = 0;
+  while (k < a.length && k < b.length && a[k] === b[k]) k++;
+  if (k >= 4 && k >= 0.75 * Math.min(a.length, b.length)) return 0.6;
   return 0;
 }
 function matchProducts(text, limit = 5) {
@@ -2459,6 +2490,7 @@ function matchProducts(text, limit = 5) {
       total += wt;
       let best = 0, bestW = null;
       for (const pw of it.words) { const s = wordSim(w, pw); if (s > best) { best = s; bestW = pw; } }
+      if (!best && /^\d/.test(w) && it.nums.includes(w)) best = 1;
       if (best) { got += best * wt; usedP.add(bestW); }
     }
     if (!got) continue;
@@ -2478,6 +2510,45 @@ function confidentMatch(list) {
   return a && a.score >= 0.7 && (!b || a.score - b.score >= 0.05) ? a.p : null;
 }
 
+// Buscar en el catálogo mientras se escribe: código de barras o SKU exactos primero; luego por nombre,
+// con la misma comparación tolerante de las sugerencias (abreviaturas, palabras en cualquier orden)
+function catalogSearch(text, limit = 6) {
+  const t = String(text || '').trim();
+  if (t.length < 2) return [];
+  const exact = S.products.filter((p) => p.active !== false && ((p.barcode && p.barcode === t) || (p.sku && norm(p.sku) === norm(t))));
+  const seen = new Set(exact.map((p) => p.id));
+  const byName = matchProducts(t, limit + exact.length).filter((x) => x.score >= 0.25 && !seen.has(x.p.id)).map((x) => x.p);
+  // Si escribió parte de una palabra (menos de 3 letras por palabra), también se busca el texto tal cual dentro del nombre
+  const q = norm(t);
+  const contains = byName.length < limit ? S.products.filter((p) => p.active !== false && !seen.has(p.id) && !byName.includes(p) && norm(p.name).includes(q)).slice(0, limit) : [];
+  return [...exact, ...byName, ...contains].slice(0, limit);
+}
+// Caja de búsqueda con resultados debajo (un clic o Enter elige el primero)
+function catalogSearchBox(idx, cls, placeholder = 'Buscar en el catálogo: nombre, código de barras o SKU…') {
+  return `<div class="cat-search"><input type="search" class="${cls}" data-idx="${idx}" placeholder="${placeholder}" autocomplete="off"><div class="cat-results hidden" data-idx="${idx}"></div></div>`;
+}
+function bindCatalogSearch(scope, cls, onPick) {
+  $$(`.${cls}`, scope).forEach((inp) => {
+    const box = inp.nextElementSibling;
+    let list = [];
+    const draw = () => {
+      list = catalogSearch(inp.value);
+      box.classList.toggle('hidden', !inp.value.trim());
+      box.innerHTML = list.length ? list.map((p, i) => `<button type="button" class="cat-opt ${i === 0 ? 'first' : ''}" data-pick="${p.id}">${esc(p.name)}<small>${[p.sku, p.barcode].filter(Boolean).map(esc).join(' · ')}${S.tracked.has(p.id) ? ` · exist. ${stockOf(p.id)}` : ''}</small></button>`).join('')
+        : `<small class="muted">Sin resultados para "${esc(inp.value.trim())}"</small>`;
+    };
+    let timer;
+    inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(draw, 120); });
+    inp.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault(); e.stopPropagation();
+      clearTimeout(timer); draw();
+      if (list[0]) onPick(Number(inp.dataset.idx), list[0]);
+    });
+    box.addEventListener('click', (e) => { const b = e.target.closest('[data-pick]'); const p = b && product(b.dataset.pick); if (p) onPick(Number(inp.dataset.idx), p); });
+  });
+}
+
 // Cómo se eligió el producto de cada línea del ticket
 const MATCH_BADGE = {
   ai: ['ok', 'Elegido por la IA'],
@@ -2485,10 +2556,19 @@ const MATCH_BADGE = {
   manual: ['ok', 'Elegido por ti'],
   none: ['muted', 'Sin coincidencia segura: elige una sugerencia, búscalo o créalo'],
   ignore: ['muted', 'Se ignorará esta línea'],
+  pending: ['warn', 'Pendiente: se guarda en el borrador y se avisa al administrador para que lo dé de alta'],
 };
+// Renglones de una orden que quedaron pendientes: el producto no está en el catálogo y lo da de alta el administrador
+const isPendingLine = (i) => i.pending && !i.product_id;
+const pendingLines = (o) => (o.items || []).filter(isPendingLine);
+const pendingOrders = () => S.pos.filter((o) => (o.status === 'draft' || o.status === 'sent') && pendingLines(o).length);
+const pendingCount = () => pendingOrders().reduce((t, o) => t + pendingLines(o).length, 0);
+// Quién debe enterarse y resolverlos: el administrador y quien puede crear productos y manejar compras
+const seesPending = () => isAdmin() || (can('products_edit') && can('purchases'));
 function ticketLineOptions(selected, sugg) {
   const ids = new Set(sugg.map((x) => x.p.id));
   return `<option value="__ignore" ${selected === '__ignore' ? 'selected' : ''}>— Ignorar esta línea —</option>
+    <option value="__pending" ${selected === '__pending' ? 'selected' : ''}>⏳ Dejar pendiente (lo da de alta el administrador)</option>
     <option value="__new" ${selected === '__new' ? 'selected' : ''}>+ Crear producto nuevo</option>
     ${sugg.length ? `<optgroup label="Sugerencias por coincidencia">${sugg.map((x) => `<option value="${x.p.id}" ${x.p.id === selected ? 'selected' : ''}>${esc(x.p.name)} · ${Math.round(x.score * 100)}%</option>`).join('')}</optgroup>` : ''}
     <optgroup label="Todo el catálogo">${S.products.filter((p) => !ids.has(p.id)).map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}</optgroup>`;
@@ -2500,7 +2580,7 @@ function ticketReviewModal(res) {
     const ai = product(i.product_id);
     if (ai && !sugg.some((x) => x.p.id === ai.id)) sugg.unshift({ p: ai, score: 1 });
     const text = ai ? null : confidentMatch(sugg);
-    return { ...i, sugg, choice: ai ? ai.id : text ? text.id : '__new', how: ai ? 'ai' : text ? 'text' : 'none' };
+    return { ...i, sugg, choice: ai ? ai.id : text ? text.id : can('products_edit') ? '__new' : '__pending', how: ai ? 'ai' : text ? 'text' : 'none' };
   });
   const supMatch = S.suppliers.find((s) => norm(s.name) === norm(res.supplier_name)) || S.suppliers.find((s) => res.supplier_name && (norm(s.name).includes(norm(res.supplier_name)) || norm(res.supplier_name).includes(norm(s.name))));
   const sumLines = r2(lines.reduce((s, l) => s + num(l.quantity) * num(l.unit_cost), 0));
@@ -2515,6 +2595,7 @@ function ticketReviewModal(res) {
       <td><small>${esc(l.description)}</small></td>
       <td class="rv-cell"><select class="rvProd" data-idx="${idx}">${ticketLineOptions(l.choice, l.sugg)}</select>
         <div class="rv-how" data-idx="${idx}"></div>
+        ${catalogSearchBox(idx, 'rvSearch')}
         ${l.sugg.length ? `<div class="rv-sugg" data-idx="${idx}"><small class="muted">Sugerencias:</small>${l.sugg.map((x) => `<button type="button" class="chip" data-pick="${x.p.id}" title="${Math.round(x.score * 100)}% de parecido">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}</div>` : ''}
         <div class="rvNew ${l.choice === '__new' ? '' : 'hidden'}" data-idx="${idx}"><input class="rvNewName" data-idx="${idx}" value="${esc(l.description)}" placeholder="Nombre del nuevo producto"><input class="rvNewPrice num" data-idx="${idx}" placeholder="Precio venta" inputmode="decimal"></div></td>
       <td class="r"><input class="rvQty num" data-idx="${idx}" value="${l.quantity}" inputmode="decimal"></td>
@@ -2522,18 +2603,24 @@ function ticketReviewModal(res) {
     <p class="muted">Total en el ticket: <b>${fmt(res.total)}</b> · Suma de líneas: <b>${fmt(sumLines)}</b>${Math.abs(sumLines - num(res.total)) > 1 ? ' <span class="low"><i class="ic ic-alert"></i> no coinciden, revisa cantidades/costos (puede haber impuestos o descuentos)</span>' : ''}</p>
     <label class="check"><input type="checkbox" id="poUpdCost" checked> Actualizar el costo de los productos con el de este ticket</label>
     ${cashPayHtml(null)}
-    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn" id="rvDraft">Guardar como orden (borrador)</button><button class="btn primary" id="rvReceive">Registrar compra y sumar al inventario</button></div>`, { wide: true });
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn" id="rvDraft">Guardar como orden (borrador)</button><button class="btn primary" id="rvReceive">Registrar compra y sumar al inventario</button></div>
+    <p class="warn hidden" id="rvPendNote"></p>`, { wide: true });
   // Marca de cómo se eligió cada línea y sugerencias que se eligen con un clic
   const showHow = (idx) => {
     const l = lines[idx];
     const v = $(`.rvProd[data-idx="${idx}"]`).value;
-    const how = v === '__ignore' ? 'ignore' : v === '__new' ? 'none' : l.how;
+    const how = v === '__ignore' ? 'ignore' : v === '__pending' ? 'pending' : v === '__new' ? 'none' : l.how;
     const [cls, txt] = MATCH_BADGE[how];
     const box = $(`.rv-how[data-idx="${idx}"]`);
     box.className = `rv-how ${cls}`;
     box.textContent = txt;
     $(`.rvNew[data-idx="${idx}"]`).classList.toggle('hidden', v !== '__new');
     $$(`.rv-sugg[data-idx="${idx}"] [data-pick]`).forEach((b) => b.classList.toggle('on', b.dataset.pick === v));
+    // Con productos pendientes solo se puede guardar el borrador (no se suma inventario a medias)
+    const nPend = $$('.rvProd').filter((s) => s.value === '__pending').length;
+    $('#rvReceive').disabled = nPend > 0;
+    $('#rvPendNote').classList.toggle('hidden', !nPend);
+    $('#rvPendNote').innerHTML = `<i class="ic ic-alert"></i> ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'}: guarda la orden como borrador y se avisará al administrador. La mercancía se suma al inventario cuando se recibe la orden, ya con todos los productos dados de alta.`;
   };
   $$('.rvProd').forEach((el) => el.addEventListener('change', () => { lines[el.dataset.idx].how = 'manual'; showHow(el.dataset.idx); }));
   $$('.rv-sugg').forEach((box) => box.addEventListener('click', (e) => {
@@ -2544,6 +2631,14 @@ function ticketReviewModal(res) {
     lines[box.dataset.idx].how = 'manual';
     showHow(box.dataset.idx);
   }));
+  bindCatalogSearch($('#modal'), 'rvSearch', (idx, p) => {
+    $(`.rvProd[data-idx="${idx}"]`).value = p.id;
+    lines[idx].how = 'manual';
+    showHow(idx);
+    const s = $(`.rvSearch[data-idx="${idx}"]`);
+    s.value = '';
+    s.nextElementSibling.classList.add('hidden');
+  });
   lines.forEach((l, idx) => showHow(idx));
   bindCashPay();
   const finish = async (receive) => {
@@ -2560,6 +2655,7 @@ function ticketReviewModal(res) {
       const qty = num($(`.rvQty[data-idx="${idx}"]`).value);
       const cost = r2(num($(`.rvCost[data-idx="${idx}"]`).value));
       if (choice === '__ignore' || choice === '' || qty <= 0) continue;
+      if (choice === '__pending') { items.push({ product_id: '', pending: true, name: l.description, qty, cost }); continue; }
       let pid = choice;
       let name = product(choice)?.name;
       if (choice === '__new') {
@@ -2571,6 +2667,8 @@ function ticketReviewModal(res) {
       items.push({ product_id: pid, name, qty, cost });
     }
     if (!items.length) return toast('No hay líneas para registrar', 'err');
+    const nPend = items.filter(isPendingLine).length;
+    if (receive && nPend) return toast('Hay productos pendientes: guarda la orden como borrador', 'err');
     let cashPaid = 0;
     if (receive) {
       const pay = readCashPay(r2(items.reduce((s, i) => s + i.qty * i.cost, 0)));
@@ -2593,7 +2691,8 @@ function ticketReviewModal(res) {
     }
     closeModal();
     await saveMany(pairs, { source: 'ai_ticket', ref_id: o.id, note: `Compra ${o.folio} (ticket IA)` });
-    toast(receive ? 'Compra registrada e inventario actualizado' : 'Orden guardada como borrador', 'ok');
+    toast(receive ? 'Compra registrada e inventario actualizado'
+      : nPend ? `Borrador ${o.folio} guardado. Se avisó al administrador de ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'} de dar de alta.` : 'Orden guardada como borrador', 'ok');
   };
   $('#rvDraft').addEventListener('click', () => finish(false));
   $('#rvReceive').addEventListener('click', () => finish(true));
@@ -3406,6 +3505,7 @@ const actions = {
   'import-products': guard('import_products', () => importModal()),
   'import-template': downloadTemplate,
   'po-new': guard('purchases', () => poModal(null)),
+  'purchases-go': () => { S.view = 'purchases'; render(); window.scrollTo(0, 0); },
   'po-open': guard('purchases', (el) => poModal(S.pos.find((o) => o.id === el.dataset.id))),
   'po-suggest': guard('purchases', () => suggestModal()),
   'suppliers': guard('purchases', suppliersModal),
@@ -3591,8 +3691,8 @@ const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!VAPID_PUBLIC_KEY;
 const canNotify = () => sync.status.loggedIn && can('reports');
-const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía']];
-const pushEvents = async () => (await db.getMeta('pushEvents')) || { cash_cut: true, purchase_received: true };
+const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)']];
+const pushEvents = async () => ({ cash_cut: true, purchase_received: true, purchase_pending: true, ...((await db.getMeta('pushEvents')) || {}) });
 async function pushSub() {
   if (!pushSupported()) return null;
   const reg = await navigator.serviceWorker.ready;
