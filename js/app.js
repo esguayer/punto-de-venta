@@ -2126,6 +2126,8 @@ function poModal(order, opts = {}) {
         <label>Fecha esperada<input type="date" id="poDate" value="${esc(o.expected_date || '')}" ${locked ? 'disabled' : ''}></label>
         <label class="span2">Notas<input id="poNotes" value="${esc(o.notes || '')}" ${locked ? 'disabled' : ''}></label>
       </div>
+      ${opts.fromTicket && !locked ? `<div class="info"><i class="ic ic-sparkles"></i> <span>Orden creada desde el ticket. Si el proveedor dio <b>descuento</b>, aplícalo abajo; después usa <b>Recibir mercancía</b> para sumar al inventario${pendingLines(o).length ? ' (cuando ya no haya pendientes)' : ''}, o <b>Guardar</b> para recibirla más tarde.</span>
+        ${opts.fromTicket.total > 0 && !tt.discount && tt.subtotal - opts.fromTicket.total > 0.5 ? `<button type="button" class="btn sm" id="poTicketDisc">Aplicar la diferencia con el ticket como descuento: ${fmt(r2(tt.subtotal - opts.fromTicket.total))}</button>` : ''}</div>` : ''}
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th><th></th></tr></thead>
       <tbody>${o.items.map((i, idx) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}">
         <td>${i.product_id || locked ? `${esc(i.name)}${isPendingLine(i) ? ' <span class="badge pend">Pendiente</span>' : ''}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}`
@@ -2157,6 +2159,13 @@ function poModal(order, opts = {}) {
         ${!locked ? '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>' + (isNew ? '<button class="btn danger ghost" id="poCancel">Descartar</button>' : '<button class="btn danger ghost" id="poCancel">Cancelar orden</button>') + '<button class="btn" id="poSave">Guardar borrador</button><button class="btn" id="poSend">Marcar enviada</button><button class="btn primary" id="poReceive">Recibir mercancía</button>' : '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>'}
       </div>`, { wide: true });
     $('#poBack', m)?.addEventListener('click', () => opts.back());
+    $('#poTicketDisc', m)?.addEventListener('click', () => {
+      sync2();
+      o.discount_type = 'amount';
+      o.discount_value = r2(poTotals(o).subtotal - opts.fromTicket.total);
+      draw();
+      toast(`Descuento de ${fmt(o.discount_value)} aplicado: el total queda igual al del ticket`, 'ok');
+    });
     const sync2 = () => {
       o.supplier_id = $('#poSup', m)?.value || '';
       o.expected_date = $('#poDate', m)?.value || '';
@@ -2271,6 +2280,7 @@ function poModal(order, opts = {}) {
     const total = poTotals(o).total;
     openModal(`<h2>Recibir mercancía</h2>
       <p>${o.items.length} producto(s) · total <b>${fmt(total)}</b>. Se sumarán al inventario${o.discount_prorate !== false && poTotals(o).discount ? ' y se actualizará su costo con el descuento repartido' : ' y se actualizará su costo'}.</p>
+      <label class="check"><input type="checkbox" id="poUpdCost" checked> Actualizar el costo de los productos con el de esta compra</label>
       ${cashPayHtml(total)}
       <div class="row gap end wrap"><button class="btn ghost" id="rcBack"><i class="ic ic-arrow-left"></i> Volver a la orden</button>
         ${S.session ? '' : '<button class="btn" id="rcOpen"><i class="ic ic-wallet"></i> Abrir caja</button>'}
@@ -2599,14 +2609,13 @@ function ticketReviewModal(res) {
         ${l.sugg.length ? `<div class="rv-sugg" data-idx="${idx}"><small class="muted">Sugerencias:</small>${l.sugg.map((x) => `<button type="button" class="chip" data-pick="${x.p.id}" title="${Math.round(x.score * 100)}% de parecido">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}</div>` : ''}
         <div class="rvNew ${l.choice === '__new' ? '' : 'hidden'}" data-idx="${idx}"><input class="rvNewName" data-idx="${idx}" value="${esc(l.description)}" placeholder="Nombre del nuevo producto"><input class="rvNewPrice num" data-idx="${idx}" placeholder="Precio venta" inputmode="decimal"></div></td>
       <td class="r"><input class="rvQty num" data-idx="${idx}" value="${l.quantity}" inputmode="decimal"></td>
-      <td class="r"><div class="rv-costcell"><input class="rvCost num" data-idx="${idx}" value="${l.unit_cost}" inputmode="decimal"><button type="button" class="btn sm ghost rvDiv" data-idx="${idx}" title="Dividir el costo entre varios artículos (paquete, caja o importe de la línea)" aria-label="Dividir el costo">÷</button></div>
+      <td class="r"><div class="rv-costcell"><input class="rvCost num" data-idx="${idx}" value="${l.unit_cost}" inputmode="decimal"><button type="button" class="btn sm ghost rvDiv" data-idx="${idx}" title="Precio por caja o paquete: dividir el costo entre los artículos que trae" aria-label="Precio por caja o paquete"><i class="ic ic-box"></i></button></div>
         <small class="muted rv-divnote" data-idx="${idx}"></small></td></tr>
       <tr class="rv-divrow hidden" data-idx="${idx}"><td colspan="4"><div class="rv-div" data-idx="${idx}"></div></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No se detectaron productos.</td></tr>'}</tbody></table></div>
     <p class="muted" id="rvSums">Total en el ticket: <b>${fmt(res.total)}</b> · Suma de líneas: <b>${fmt(sumLines)}</b>${Math.abs(sumLines - num(res.total)) > 1 ? ' <span class="low"><i class="ic ic-alert"></i> no coinciden, revisa cantidades/costos (puede haber impuestos o descuentos)</span>' : ''}</p>
-    <label class="check"><input type="checkbox" id="poUpdCost" checked> Actualizar el costo de los productos con el de este ticket</label>
-    ${cashPayHtml(null)}
-    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn" id="rvDraft">Guardar como orden (borrador)</button><button class="btn primary" id="rvReceive">Registrar compra y sumar al inventario</button></div>
-    <p class="warn hidden" id="rvPendNote"></p>`, { wide: true });
+    <p class="muted"><small>Al continuar se crea la orden de compra: ahí puedes aplicar el <b>descuento</b> del proveedor y después <b>recibir la mercancía</b> (o dejarla guardada).</small></p>
+    <p class="warn hidden" id="rvPendNote"></p>
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="rvContinue">Continuar a la orden de compra <i class="ic ic-arrow-left flip"></i></button></div>`, { wide: true });
   // Marca de cómo se eligió cada línea y sugerencias que se eligen con un clic
   const showHow = (idx) => {
     const l = lines[idx];
@@ -2618,11 +2627,10 @@ function ticketReviewModal(res) {
     box.textContent = txt;
     $(`.rvNew[data-idx="${idx}"]`).classList.toggle('hidden', v !== '__new');
     $$(`.rv-sugg[data-idx="${idx}"] [data-pick]`).forEach((b) => b.classList.toggle('on', b.dataset.pick === v));
-    // Con productos pendientes solo se puede guardar el borrador (no se suma inventario a medias)
+    // Con productos pendientes la orden queda en borrador (no se suma inventario a medias) y se avisa al administrador
     const nPend = $$('.rvProd').filter((s) => s.value === '__pending').length;
-    $('#rvReceive').disabled = nPend > 0;
     $('#rvPendNote').classList.toggle('hidden', !nPend);
-    $('#rvPendNote').innerHTML = `<i class="ic ic-alert"></i> ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'}: guarda la orden como borrador y se avisará al administrador. La mercancía se suma al inventario cuando se recibe la orden, ya con todos los productos dados de alta.`;
+    $('#rvPendNote').innerHTML = `<i class="ic ic-alert"></i> ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'}: la orden se guarda como borrador y se avisa al administrador. Se podrá recibir cuando estén dados de alta.`;
   };
   $$('.rvProd').forEach((el) => el.addEventListener('change', () => { lines[el.dataset.idx].how = 'manual'; showHow(el.dataset.idx); }));
   $$('.rv-sugg').forEach((box) => box.addEventListener('click', (e) => {
@@ -2654,20 +2662,17 @@ function ticketReviewModal(res) {
     const c = num(cIn.value);
     if (c <= 0) return toast('Primero escribe el costo de esta línea', 'err');
     const box = $(`.rv-div[data-idx="${idx}"]`);
-    box.innerHTML = `<b>Dividir el costo de ${fmt(c)}</b> <small class="muted">· ${esc(lines[idx].description)}</small>
+    box.innerHTML = `<b><i class="ic ic-box"></i> Precio por caja o paquete: ${fmt(c)}</b> <small class="muted">· ${esc(lines[idx].description)}</small>
       <div class="rv-div-modes">
-        <label class="check"><input type="radio" name="rvDivMode${idx}" value="pack" checked> Es el precio de un <b>paquete o caja</b>: cada uno trae
-          <input class="num rvDivN" inputmode="numeric" placeholder="N" style="width:70px"> artículos <small class="muted">(la cantidad se multiplica)</small></label>
-        <label class="check"><input type="radio" name="rvDivMode${idx}" value="total"> Es el <b>importe de toda la línea</b>: dividir entre la cantidad (${dec(q)}) <small class="muted">(la cantidad no cambia)</small></label>
+        <label class="check">Es el precio de un <b>paquete o caja</b>: cada uno trae
+          <input class="num rvDivN" inputmode="numeric" placeholder="N" style="width:70px"> artículos <small class="muted">(la cantidad se multiplica y el costo queda por artículo)</small></label>
       </div>
       <p class="rv-div-prev"></p>
       <div class="row gap"><button type="button" class="btn sm primary rvDivOk">Aplicar</button><button type="button" class="btn sm ghost rvDivNo">Cancelar</button></div>`;
     row.classList.remove('hidden');
     const nIn = $('.rvDivN', box);
-    const mode = () => $(`input[name="rvDivMode${idx}"]:checked`, box).value;
     // Resultado: { qty, cost } o un texto de error
     const calc = () => {
-      if (mode() === 'total') return q > 0 ? { qty: q, cost: c / q, how: `${fmt(c)} ÷ ${dec(q)} (importe de la línea)` } : 'La cantidad de la línea debe ser mayor a 0';
       const n = num(nIn.value);
       if (!(n > 1)) return 'Escribe cuántos artículos trae cada paquete (2 o más)';
       return { qty: (q || 1) * n, cost: c / n, how: `${fmt(c)} ÷ ${dec(n)} por paquete` };
@@ -2678,14 +2683,13 @@ function ticketReviewModal(res) {
         : `Quedará: <b>${dec(r.qty)}</b> × <b>${fmt(r2(r.cost))}</b> = <b>${fmt(r.qty * r2(r.cost))}</b>${Math.abs(r.cost - r2(r.cost)) > 1e-9 ? ` <small class="muted">(el costo se guarda con 2 decimales; antes de redondear eran ${fmt(r.qty * r.cost)})</small>` : ''}`;
     };
     $$('input', box).forEach((el) => el.addEventListener('input', prev));
-    $$('input[type=radio]', box).forEach((el) => el.addEventListener('change', () => { nIn.disabled = mode() === 'total'; prev(); if (mode() === 'pack') nIn.focus(); }));
     const apply = () => {
       const r = calc();
       if (typeof r === 'string') return toast(r, 'err');
       qIn.value = dec(r.qty);
       cIn.value = dec(r2(r.cost));
       row.classList.add('hidden');
-      $(`.rv-divnote[data-idx="${idx}"]`).textContent = `Costo dividido: ${r.how}`;
+      $(`.rv-divnote[data-idx="${idx}"]`).textContent = `Por caja: ${r.how}`;
       updSums();
     };
     $('.rvDivOk', box).addEventListener('click', apply);
@@ -2708,8 +2712,8 @@ function ticketReviewModal(res) {
     s.nextElementSibling.classList.add('hidden');
   });
   lines.forEach((l, idx) => showHow(idx));
-  bindCashPay();
-  const finish = async (receive) => {
+  // Al terminar se guarda la orden (borrador) y se abre el formulario de orden de compra para descuentos y recepción
+  const finish = async () => {
     const pairs = [];
     let supId = $('#rvSup').value;
     if (supId === '__new') return toast('Elige un proveedor o crea uno desde Proveedores', 'err');
@@ -2736,34 +2740,15 @@ function ticketReviewModal(res) {
     }
     if (!items.length) return toast('No hay líneas para registrar', 'err');
     const nPend = items.filter(isPendingLine).length;
-    if (receive && nPend) return toast('Hay productos pendientes: guarda la orden como borrador', 'err');
-    let cashPaid = 0;
-    if (receive) {
-      const pay = readCashPay(r2(items.reduce((s, i) => s + i.qty * i.cost, 0)));
-      if (pay.error) return toast(pay.needsSession ? 'La caja está cerrada. Guarda la orden como borrador, abre la caja y recíbela desde Compras.' : pay.error, 'err');
-      cashPaid = pay.amount;
-    }
-    const o = { id: uuid(), folio: await nextFolio('OC'), supplier_id: supId, supplier_name: S.suppliers.find((s) => s.id === supId)?.name || res.supplier_name || '', status: receive ? 'received' : 'draft', items, total: r2(items.reduce((s, i) => s + i.qty * i.cost, 0)), notes: res.date ? `Ticket del ${res.date}` : '', expected_date: '', source: 'ai_ticket', ticket_ref: $('#rvRef').value };
+    const subtotal = r2(items.reduce((s, i) => s + i.qty * i.cost, 0));
+    const o = { id: uuid(), folio: await nextFolio('OC'), supplier_id: supId, supplier_name: S.suppliers.find((s) => s.id === supId)?.name || res.supplier_name || '', status: 'draft', items, subtotal, total: subtotal, notes: res.date ? `Ticket del ${res.date}` : '', expected_date: '', source: 'ai_ticket', ticket_ref: $('#rvRef').value };
     pairs.push(['purchase_orders', o]);
-    if (receive) {
-      o.received_at = new Date().toISOString();
-      o.cash_paid = cashPaid;
-      o.cash_session_id = cashPaid ? S.session.id : null;
-      if (cashPaid) pairs.push(purchasePayment(o, cashPaid));
-      const upd = $('#poUpdCost').checked;
-      for (const i of items) {
-        pairs.push(movement(i.product_id, i.qty, 'purchase', o.id, `Compra ${o.folio} (ticket IA)`));
-        const p = product(i.product_id);
-        if (upd && p && i.cost && i.cost !== Number(p.cost)) pairs.push(['products', { ...p, cost: i.cost }]);
-      }
-    }
     closeModal();
     await saveMany(pairs, { source: 'ai_ticket', ref_id: o.id, note: `Compra ${o.folio} (ticket IA)` });
-    toast(receive ? 'Compra registrada e inventario actualizado'
-      : nPend ? `Borrador ${o.folio} guardado. Se avisó al administrador de ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'} de dar de alta.` : 'Orden guardada como borrador', 'ok');
+    if (nPend) toast(`Orden ${o.folio} guardada. Se avisó al administrador de ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'} de dar de alta.`, 'ok');
+    poModal(S.pos.find((x) => x.id === o.id) || o, { fromTicket: { total: num(res.total) } });
   };
-  $('#rvDraft').addEventListener('click', () => finish(false));
-  $('#rvReceive').addEventListener('click', () => finish(true));
+  $('#rvContinue').addEventListener('click', () => finish());
 }
 
 // ---------- VENTAS Y DEVOLUCIONES ----------

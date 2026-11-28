@@ -528,3 +528,10 @@ h3 kbd.sc { font-weight: 500; }
 .rv-div-modes { display: flex; flex-direction: column; gap: 4px; }
 .rv-div-modes label { flex-wrap: wrap; }
 .rv-div-prev { margin: 0; }
+
+/* Ticket → orden de compra */
+.rvDiv .ic { width: 18px; height: 18px; }
+.rv-div > b .ic { vertical-align: -3px; }
+.ic.flip { transform: scaleX(-1); }
+.info { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; background: #ecfeff; border: 1px solid #a5f3fc; color: #155e75; padding: 10px 12px; border-radius: 10px; margin: 8px 0; }
+.info > span { flex: 1; min-width: 220px; }
