@@ -2562,7 +2562,6 @@ function bindCatalogSearch(scope, cls, onPick) {
 // Cómo se eligió el producto de cada línea del ticket
 const MATCH_BADGE = {
   ai: ['ok', 'Elegido por la IA'],
-  text: ['warn', 'Sugerido por coincidencia de nombre · revisa'],
   manual: ['ok', 'Elegido por ti'],
   ignore: ['muted', 'Se ignorará esta línea'],
   pending: ['warn', 'Pendiente: no se eligió del catálogo. Elige una sugerencia o búscalo; si no existe, se avisa al administrador para que lo dé de alta'],
@@ -2577,19 +2576,19 @@ const seesPending = () => isAdmin() || (can('products_edit') && can('purchases')
 function ticketLineOptions(selected, sugg) {
   const ids = new Set(sugg.map((x) => x.p.id));
   return `<option value="__ignore" ${selected === '__ignore' ? 'selected' : ''}>— Ignorar esta línea —</option>
-    <option value="__pending" ${selected === '__pending' ? 'selected' : ''}>⏳ Pendiente (no está en el catálogo: lo da de alta el administrador)</option>
+    <option value="__pending" ${selected === '__pending' ? 'selected' : ''}>⏳ Pendiente (sin elegir del catálogo)</option>
     ${sugg.length ? `<optgroup label="Sugerencias por coincidencia">${sugg.map((x) => `<option value="${x.p.id}" ${x.p.id === selected ? 'selected' : ''}>${esc(x.p.name)} · ${Math.round(x.score * 100)}%</option>`).join('')}</optgroup>` : ''}
     <optgroup label="Todo el catálogo">${S.products.filter((p) => !ids.has(p.id)).map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}</optgroup>`;
 }
 function ticketReviewModal(res) {
-  // Cada línea: lo que eligió la IA (si es un producto válido); si no, la coincidencia de nombre más segura; si no, crear nuevo
+  // Cada línea: lo que eligió la IA (si es un producto válido) queda elegido. Todo lo demás queda PENDIENTE hasta que
+  // el usuario lo elija; la coincidencia de nombre más segura solo se ofrece resaltada ("¿Es este?") para confirmarla con un clic.
   const lines = (res.items || []).map((i) => {
     const sugg = matchProducts(i.description, 4).filter((x) => x.score >= 0.35);
     const ai = product(i.product_id);
     if (ai && !sugg.some((x) => x.p.id === ai.id)) sugg.unshift({ p: ai, score: 1 });
-    const text = ai ? null : confidentMatch(sugg);
-    // Lo que no se relacionó con el catálogo queda pendiente
-    return { ...i, sugg, choice: ai ? ai.id : text ? text.id : '__pending', how: ai ? 'ai' : text ? 'text' : 'pending' };
+    const best = ai ? null : confidentMatch(sugg);
+    return { ...i, sugg, best, choice: ai ? ai.id : '__pending', how: ai ? 'ai' : 'pending' };
   });
   const supMatch = S.suppliers.find((s) => norm(s.name) === norm(res.supplier_name)) || S.suppliers.find((s) => res.supplier_name && (norm(s.name).includes(norm(res.supplier_name)) || norm(res.supplier_name).includes(norm(s.name))));
   const sumLines = r2(lines.reduce((s, l) => s + num(l.quantity) * num(l.unit_cost), 0));
@@ -2598,14 +2597,14 @@ function ticketReviewModal(res) {
       <label>Proveedor<select id="rvSup">${supMatch ? supplierOptions(supMatch.id) : `<option value="__newsup" selected>+ Crear "${esc(res.supplier_name || 'Proveedor')}"</option>${supplierOptions('')}`}</select></label>
       <label>Folio del ticket<input id="rvRef" value="${esc(res.ticket_number || '')}"></label>
     </div>
-    ${lines.length ? `<p class="muted"><small>${lines.filter((l) => l.how !== 'pending').length} de ${lines.length} líneas quedaron relacionadas con tu catálogo (${lines.filter((l) => l.how === 'ai').length} por la IA, ${lines.filter((l) => l.how === 'text').length} por coincidencia de nombre). Revisa las marcadas en amarillo; las sugerencias se eligen con un clic. Lo que no elijas del catálogo ni ignores queda <b>pendiente</b>.</small></p>` : ''}
+    ${lines.length ? `<p class="muted"><small>${lines.filter((l) => l.how === 'ai').length} de ${lines.length} líneas las reconoció la IA en tu catálogo${lines.filter((l) => l.best).length ? `; en ${lines.filter((l) => l.best).length} hay una sugerencia por confirmar (<b>¿Es este?</b>)` : ''}. Lo que no elijas del catálogo ni ignores queda <b>pendiente</b>.</small></p>` : ''}
     <div class="table-wrap"><table class="table compact"><thead><tr><th>En el ticket</th><th>Producto en tu catálogo</th><th class="r">Cant.</th><th class="r">Costo unit.</th></tr></thead>
     <tbody>${lines.map((l, idx) => `<tr>
       <td><small>${esc(l.description)}</small></td>
       <td class="rv-cell"><select class="rvProd" data-idx="${idx}">${ticketLineOptions(l.choice, l.sugg)}</select>
         <div class="rv-how" data-idx="${idx}"></div>
         ${catalogSearchBox(idx, 'rvSearch')}
-        ${l.sugg.length ? `<div class="rv-sugg" data-idx="${idx}"><small class="muted">Sugerencias:</small>${l.sugg.map((x) => `<button type="button" class="chip" data-pick="${x.p.id}" title="${Math.round(x.score * 100)}% de parecido">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}</div>` : ''}</td>
+        ${l.sugg.length ? `<div class="rv-sugg" data-idx="${idx}"><small class="muted">Sugerencias:</small>${l.sugg.map((x) => `<button type="button" class="chip ${l.best && x.p.id === l.best.id ? 'best' : ''}" data-pick="${x.p.id}" title="${Math.round(x.score * 100)}% de parecido">${l.best && x.p.id === l.best.id ? '¿Es este? ' : ''}${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}</div>` : ''}</td>
       <td class="r"><input class="rvQty num" data-idx="${idx}" value="${l.quantity}" inputmode="decimal"></td>
       <td class="r"><div class="rv-costcell"><input class="rvCost num" data-idx="${idx}" value="${l.unit_cost}" inputmode="decimal"><button type="button" class="btn sm ghost rvDiv" data-idx="${idx}" title="Precio por caja o paquete: dividir el costo entre los artículos que trae" aria-label="Precio por caja o paquete"><i class="ic ic-box"></i></button></div>
         <small class="muted rv-divnote" data-idx="${idx}"></small></td></tr>
@@ -2619,7 +2618,8 @@ function ticketReviewModal(res) {
     const l = lines[idx];
     const v = $(`.rvProd[data-idx="${idx}"]`).value;
     const how = v === '__ignore' ? 'ignore' : v === '__pending' || !product(v) ? 'pending' : l.how;
-    const [cls, txt] = MATCH_BADGE[how];
+    let [cls, txt] = MATCH_BADGE[how];
+    if (how === 'pending' && l.best) txt = `Pendiente: ¿es «${l.best.name}»? Confírmalo tocando la sugerencia resaltada`;
     const box = $(`.rv-how[data-idx="${idx}"]`);
     box.className = `rv-how ${cls}`;
     box.textContent = txt;

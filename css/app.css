@@ -533,3 +533,6 @@ h3 kbd.sc { font-weight: 500; }
 .ic.flip { transform: scaleX(-1); }
 .info { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; background: #ecfeff; border: 1px solid #a5f3fc; color: #155e75; padding: 10px 12px; border-radius: 10px; margin: 8px 0; }
 .info > span { flex: 1; min-width: 220px; }
+
+.chip.best { border-color: #f59e0b; background: #fffbeb; font-weight: 600; }
+.chip.best.on { border-color: var(--primary); background: #e6f4f2; }
