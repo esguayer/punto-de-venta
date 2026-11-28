@@ -2564,9 +2564,8 @@ const MATCH_BADGE = {
   ai: ['ok', 'Elegido por la IA'],
   text: ['warn', 'Sugerido por coincidencia de nombre · revisa'],
   manual: ['ok', 'Elegido por ti'],
-  none: ['muted', 'Sin coincidencia segura: elige una sugerencia, búscalo o créalo'],
   ignore: ['muted', 'Se ignorará esta línea'],
-  pending: ['warn', 'Pendiente: se guarda en el borrador y se avisa al administrador para que lo dé de alta'],
+  pending: ['warn', 'Pendiente: no se eligió del catálogo. Elige una sugerencia o búscalo; si no existe, se avisa al administrador para que lo dé de alta'],
 };
 // Renglones de una orden que quedaron pendientes: el producto no está en el catálogo y lo da de alta el administrador
 const isPendingLine = (i) => i.pending && !i.product_id;
@@ -2578,8 +2577,7 @@ const seesPending = () => isAdmin() || (can('products_edit') && can('purchases')
 function ticketLineOptions(selected, sugg) {
   const ids = new Set(sugg.map((x) => x.p.id));
   return `<option value="__ignore" ${selected === '__ignore' ? 'selected' : ''}>— Ignorar esta línea —</option>
-    <option value="__pending" ${selected === '__pending' ? 'selected' : ''}>⏳ Dejar pendiente (lo da de alta el administrador)</option>
-    <option value="__new" ${selected === '__new' ? 'selected' : ''}>+ Crear producto nuevo</option>
+    <option value="__pending" ${selected === '__pending' ? 'selected' : ''}>⏳ Pendiente (no está en el catálogo: lo da de alta el administrador)</option>
     ${sugg.length ? `<optgroup label="Sugerencias por coincidencia">${sugg.map((x) => `<option value="${x.p.id}" ${x.p.id === selected ? 'selected' : ''}>${esc(x.p.name)} · ${Math.round(x.score * 100)}%</option>`).join('')}</optgroup>` : ''}
     <optgroup label="Todo el catálogo">${S.products.filter((p) => !ids.has(p.id)).map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}</optgroup>`;
 }
@@ -2590,7 +2588,8 @@ function ticketReviewModal(res) {
     const ai = product(i.product_id);
     if (ai && !sugg.some((x) => x.p.id === ai.id)) sugg.unshift({ p: ai, score: 1 });
     const text = ai ? null : confidentMatch(sugg);
-    return { ...i, sugg, choice: ai ? ai.id : text ? text.id : can('products_edit') ? '__new' : '__pending', how: ai ? 'ai' : text ? 'text' : 'none' };
+    // Lo que no se relacionó con el catálogo queda pendiente
+    return { ...i, sugg, choice: ai ? ai.id : text ? text.id : '__pending', how: ai ? 'ai' : text ? 'text' : 'pending' };
   });
   const supMatch = S.suppliers.find((s) => norm(s.name) === norm(res.supplier_name)) || S.suppliers.find((s) => res.supplier_name && (norm(s.name).includes(norm(res.supplier_name)) || norm(res.supplier_name).includes(norm(s.name))));
   const sumLines = r2(lines.reduce((s, l) => s + num(l.quantity) * num(l.unit_cost), 0));
@@ -2599,15 +2598,14 @@ function ticketReviewModal(res) {
       <label>Proveedor<select id="rvSup">${supMatch ? supplierOptions(supMatch.id) : `<option value="__newsup" selected>+ Crear "${esc(res.supplier_name || 'Proveedor')}"</option>${supplierOptions('')}`}</select></label>
       <label>Folio del ticket<input id="rvRef" value="${esc(res.ticket_number || '')}"></label>
     </div>
-    ${lines.length ? `<p class="muted"><small>${lines.filter((l) => l.how !== 'none').length} de ${lines.length} líneas quedaron relacionadas con tu catálogo (${lines.filter((l) => l.how === 'ai').length} por la IA, ${lines.filter((l) => l.how === 'text').length} por coincidencia de nombre). Revisa las marcadas en amarillo; las sugerencias se eligen con un clic.</small></p>` : ''}
+    ${lines.length ? `<p class="muted"><small>${lines.filter((l) => l.how !== 'pending').length} de ${lines.length} líneas quedaron relacionadas con tu catálogo (${lines.filter((l) => l.how === 'ai').length} por la IA, ${lines.filter((l) => l.how === 'text').length} por coincidencia de nombre). Revisa las marcadas en amarillo; las sugerencias se eligen con un clic. Lo que no elijas del catálogo ni ignores queda <b>pendiente</b>.</small></p>` : ''}
     <div class="table-wrap"><table class="table compact"><thead><tr><th>En el ticket</th><th>Producto en tu catálogo</th><th class="r">Cant.</th><th class="r">Costo unit.</th></tr></thead>
     <tbody>${lines.map((l, idx) => `<tr>
       <td><small>${esc(l.description)}</small></td>
       <td class="rv-cell"><select class="rvProd" data-idx="${idx}">${ticketLineOptions(l.choice, l.sugg)}</select>
         <div class="rv-how" data-idx="${idx}"></div>
         ${catalogSearchBox(idx, 'rvSearch')}
-        ${l.sugg.length ? `<div class="rv-sugg" data-idx="${idx}"><small class="muted">Sugerencias:</small>${l.sugg.map((x) => `<button type="button" class="chip" data-pick="${x.p.id}" title="${Math.round(x.score * 100)}% de parecido">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}</div>` : ''}
-        <div class="rvNew ${l.choice === '__new' ? '' : 'hidden'}" data-idx="${idx}"><input class="rvNewName" data-idx="${idx}" value="${esc(l.description)}" placeholder="Nombre del nuevo producto"><input class="rvNewPrice num" data-idx="${idx}" placeholder="Precio venta" inputmode="decimal"></div></td>
+        ${l.sugg.length ? `<div class="rv-sugg" data-idx="${idx}"><small class="muted">Sugerencias:</small>${l.sugg.map((x) => `<button type="button" class="chip" data-pick="${x.p.id}" title="${Math.round(x.score * 100)}% de parecido">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}</div>` : ''}</td>
       <td class="r"><input class="rvQty num" data-idx="${idx}" value="${l.quantity}" inputmode="decimal"></td>
       <td class="r"><div class="rv-costcell"><input class="rvCost num" data-idx="${idx}" value="${l.unit_cost}" inputmode="decimal"><button type="button" class="btn sm ghost rvDiv" data-idx="${idx}" title="Precio por caja o paquete: dividir el costo entre los artículos que trae" aria-label="Precio por caja o paquete"><i class="ic ic-box"></i></button></div>
         <small class="muted rv-divnote" data-idx="${idx}"></small></td></tr>
@@ -2620,12 +2618,11 @@ function ticketReviewModal(res) {
   const showHow = (idx) => {
     const l = lines[idx];
     const v = $(`.rvProd[data-idx="${idx}"]`).value;
-    const how = v === '__ignore' ? 'ignore' : v === '__pending' ? 'pending' : v === '__new' ? 'none' : l.how;
+    const how = v === '__ignore' ? 'ignore' : v === '__pending' || !product(v) ? 'pending' : l.how;
     const [cls, txt] = MATCH_BADGE[how];
     const box = $(`.rv-how[data-idx="${idx}"]`);
     box.className = `rv-how ${cls}`;
     box.textContent = txt;
-    $(`.rvNew[data-idx="${idx}"]`).classList.toggle('hidden', v !== '__new');
     $$(`.rv-sugg[data-idx="${idx}"] [data-pick]`).forEach((b) => b.classList.toggle('on', b.dataset.pick === v));
     // Con productos pendientes la orden queda en borrador (no se suma inventario a medias) y se avisa al administrador
     const nPend = $$('.rvProd').filter((s) => s.value === '__pending').length;
@@ -2726,17 +2723,11 @@ function ticketReviewModal(res) {
       const choice = $(`.rvProd[data-idx="${idx}"]`).value;
       const qty = num($(`.rvQty[data-idx="${idx}"]`).value);
       const cost = r2(num($(`.rvCost[data-idx="${idx}"]`).value));
-      if (choice === '__ignore' || choice === '' || qty <= 0) continue;
-      if (choice === '__pending') { items.push({ product_id: '', pending: true, name: l.description, qty, cost }); continue; }
-      let pid = choice;
-      let name = product(choice)?.name;
-      if (choice === '__new') {
-        name = $(`.rvNewName[data-idx="${idx}"]`).value.trim() || l.description;
-        const price = r2(num($(`.rvNewPrice[data-idx="${idx}"]`).value)) || r2(cost * 1.3);
-        const p = { id: uuid(), name, sku: '', barcode: '', category: '', price, cost, unit: 'pz', min_stock: 0, is_favorite: false, active: true };
-        pairs.push(['products', p]); pid = p.id;
-      }
-      items.push({ product_id: pid, name, qty, cost });
+      if (choice === '__ignore' || qty <= 0) continue;
+      // Todo lo que no se eligió del catálogo (o cuyo producto ya no existe) queda pendiente
+      const p = product(choice);
+      if (!p) { items.push({ product_id: '', pending: true, name: l.description, qty, cost }); continue; }
+      items.push({ product_id: p.id, name: p.name, qty, cost });
     }
     if (!items.length) return toast('No hay líneas para registrar', 'err');
     const nPend = items.filter(isPendingLine).length;
