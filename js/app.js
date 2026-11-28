@@ -2599,8 +2599,10 @@ function ticketReviewModal(res) {
         ${l.sugg.length ? `<div class="rv-sugg" data-idx="${idx}"><small class="muted">Sugerencias:</small>${l.sugg.map((x) => `<button type="button" class="chip" data-pick="${x.p.id}" title="${Math.round(x.score * 100)}% de parecido">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}</div>` : ''}
         <div class="rvNew ${l.choice === '__new' ? '' : 'hidden'}" data-idx="${idx}"><input class="rvNewName" data-idx="${idx}" value="${esc(l.description)}" placeholder="Nombre del nuevo producto"><input class="rvNewPrice num" data-idx="${idx}" placeholder="Precio venta" inputmode="decimal"></div></td>
       <td class="r"><input class="rvQty num" data-idx="${idx}" value="${l.quantity}" inputmode="decimal"></td>
-      <td class="r"><input class="rvCost num" data-idx="${idx}" value="${l.unit_cost}" inputmode="decimal"></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No se detectaron productos.</td></tr>'}</tbody></table></div>
-    <p class="muted">Total en el ticket: <b>${fmt(res.total)}</b> · Suma de líneas: <b>${fmt(sumLines)}</b>${Math.abs(sumLines - num(res.total)) > 1 ? ' <span class="low"><i class="ic ic-alert"></i> no coinciden, revisa cantidades/costos (puede haber impuestos o descuentos)</span>' : ''}</p>
+      <td class="r"><div class="rv-costcell"><input class="rvCost num" data-idx="${idx}" value="${l.unit_cost}" inputmode="decimal"><button type="button" class="btn sm ghost rvDiv" data-idx="${idx}" title="Dividir el costo entre varios artículos (paquete, caja o importe de la línea)" aria-label="Dividir el costo">÷</button></div>
+        <small class="muted rv-divnote" data-idx="${idx}"></small></td></tr>
+      <tr class="rv-divrow hidden" data-idx="${idx}"><td colspan="4"><div class="rv-div" data-idx="${idx}"></div></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No se detectaron productos.</td></tr>'}</tbody></table></div>
+    <p class="muted" id="rvSums">Total en el ticket: <b>${fmt(res.total)}</b> · Suma de líneas: <b>${fmt(sumLines)}</b>${Math.abs(sumLines - num(res.total)) > 1 ? ' <span class="low"><i class="ic ic-alert"></i> no coinciden, revisa cantidades/costos (puede haber impuestos o descuentos)</span>' : ''}</p>
     <label class="check"><input type="checkbox" id="poUpdCost" checked> Actualizar el costo de los productos con el de este ticket</label>
     ${cashPayHtml(null)}
     <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn" id="rvDraft">Guardar como orden (borrador)</button><button class="btn primary" id="rvReceive">Registrar compra y sumar al inventario</button></div>
@@ -2630,6 +2632,72 @@ function ticketReviewModal(res) {
     sel.value = b.dataset.pick;
     lines[box.dataset.idx].how = 'manual';
     showHow(box.dataset.idx);
+  }));
+  // Suma de líneas en vivo (las que no se ignoran), para ver si ya cuadra con el total del ticket
+  const updSums = () => {
+    const sum = r2(lines.reduce((t, l, idx) => ($(`.rvProd[data-idx="${idx}"]`).value === '__ignore' ? t : t + num($(`.rvQty[data-idx="${idx}"]`).value) * num($(`.rvCost[data-idx="${idx}"]`).value)), 0));
+    const off = Math.abs(sum - num(res.total)) > 1;
+    $('#rvSums').innerHTML = `Total en el ticket: <b>${fmt(res.total)}</b> · Suma de líneas: <b>${fmt(sum)}</b>${off ? ' <span class="low"><i class="ic ic-alert"></i> no coinciden, revisa cantidades/costos (puede haber impuestos o descuentos)</span>' : ' <span class="pos"><i class="ic ic-check"></i> cuadra</span>'}`;
+  };
+  $$('.rvQty, .rvCost').forEach((el) => el.addEventListener('input', () => { $(`.rv-divnote[data-idx="${el.dataset.idx}"]`).textContent = ''; updSums(); }));
+  $$('.rvProd').forEach((el) => el.addEventListener('change', updSums));
+  // Dividir el costo: precio de un paquete/caja con N artículos (la cantidad se multiplica) o importe de toda la línea (÷ cantidad)
+  const dec = (x) => String(Math.round(x * 10000) / 10000);
+  $$('.rvDiv').forEach((btn) => btn.addEventListener('click', () => {
+    const idx = btn.dataset.idx;
+    const row = $(`.rv-divrow[data-idx="${idx}"]`);
+    if (!row.classList.contains('hidden')) { row.classList.add('hidden'); return; }
+    $$('.rv-divrow').forEach((r) => r.classList.add('hidden'));
+    const qIn = $(`.rvQty[data-idx="${idx}"]`);
+    const cIn = $(`.rvCost[data-idx="${idx}"]`);
+    const q = num(qIn.value);
+    const c = num(cIn.value);
+    if (c <= 0) return toast('Primero escribe el costo de esta línea', 'err');
+    const box = $(`.rv-div[data-idx="${idx}"]`);
+    box.innerHTML = `<b>Dividir el costo de ${fmt(c)}</b> <small class="muted">· ${esc(lines[idx].description)}</small>
+      <div class="rv-div-modes">
+        <label class="check"><input type="radio" name="rvDivMode${idx}" value="pack" checked> Es el precio de un <b>paquete o caja</b>: cada uno trae
+          <input class="num rvDivN" inputmode="numeric" placeholder="N" style="width:70px"> artículos <small class="muted">(la cantidad se multiplica)</small></label>
+        <label class="check"><input type="radio" name="rvDivMode${idx}" value="total"> Es el <b>importe de toda la línea</b>: dividir entre la cantidad (${dec(q)}) <small class="muted">(la cantidad no cambia)</small></label>
+      </div>
+      <p class="rv-div-prev"></p>
+      <div class="row gap"><button type="button" class="btn sm primary rvDivOk">Aplicar</button><button type="button" class="btn sm ghost rvDivNo">Cancelar</button></div>`;
+    row.classList.remove('hidden');
+    const nIn = $('.rvDivN', box);
+    const mode = () => $(`input[name="rvDivMode${idx}"]:checked`, box).value;
+    // Resultado: { qty, cost } o un texto de error
+    const calc = () => {
+      if (mode() === 'total') return q > 0 ? { qty: q, cost: c / q, how: `${fmt(c)} ÷ ${dec(q)} (importe de la línea)` } : 'La cantidad de la línea debe ser mayor a 0';
+      const n = num(nIn.value);
+      if (!(n > 1)) return 'Escribe cuántos artículos trae cada paquete (2 o más)';
+      return { qty: (q || 1) * n, cost: c / n, how: `${fmt(c)} ÷ ${dec(n)} por paquete` };
+    };
+    const prev = () => {
+      const r = calc();
+      $('.rv-div-prev', box).innerHTML = typeof r === 'string' ? `<span class="muted">${r}</span>`
+        : `Quedará: <b>${dec(r.qty)}</b> × <b>${fmt(r2(r.cost))}</b> = <b>${fmt(r.qty * r2(r.cost))}</b>${Math.abs(r.cost - r2(r.cost)) > 1e-9 ? ` <small class="muted">(el costo se guarda con 2 decimales; antes de redondear eran ${fmt(r.qty * r.cost)})</small>` : ''}`;
+    };
+    $$('input', box).forEach((el) => el.addEventListener('input', prev));
+    $$('input[type=radio]', box).forEach((el) => el.addEventListener('change', () => { nIn.disabled = mode() === 'total'; prev(); if (mode() === 'pack') nIn.focus(); }));
+    const apply = () => {
+      const r = calc();
+      if (typeof r === 'string') return toast(r, 'err');
+      qIn.value = dec(r.qty);
+      cIn.value = dec(r2(r.cost));
+      row.classList.add('hidden');
+      $(`.rv-divnote[data-idx="${idx}"]`).textContent = `Costo dividido: ${r.how}`;
+      updSums();
+    };
+    $('.rvDivOk', box).addEventListener('click', apply);
+    $('.rvDivNo', box).addEventListener('click', () => row.classList.add('hidden'));
+    nIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); apply(); } });
+    // Si el ticket dice cuántas piezas trae la caja ("CJ24", "C/12", "24 PZ", "X6"), se propone ese número
+    const hint = /(?:\bcj|\bcaja|\bc\/|\bx)\s*(\d{1,3})\b|\b(\d{1,3})\s*(?:pz|pzs|pza|pzas|piezas|pk|pack)\b/i.exec(lines[idx].description || '');
+    const hn = hint ? Number(hint[1] || hint[2]) : 0;
+    if (hn > 1) { nIn.value = hn; $('.rv-div-modes', box).insertAdjacentHTML('afterend', `<small class="muted">El ticket dice ${hn} por paquete; corrígelo si no es así.</small>`); }
+    prev();
+    nIn.focus();
+    nIn.select();
   }));
   bindCatalogSearch($('#modal'), 'rvSearch', (idx, p) => {
     $(`.rvProd[data-idx="${idx}"]`).value = p.id;
