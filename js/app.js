@@ -2116,6 +2116,7 @@ function poModal(order, opts = {}) {
   o.discount_value = o.discount_value ?? 0;
   o.discount_prorate = o.discount_prorate !== false;
   const locked = o.status === 'received' || o.status === 'cancelled';
+  const changing = new Set(); // renglones en los que se está cambiando el producto
   const draw = () => {
     const tt = poTotals(o);
     o.total = tt.total;
@@ -2130,11 +2131,14 @@ function poModal(order, opts = {}) {
         ${opts.fromTicket.total > 0 && !tt.discount && tt.subtotal - opts.fromTicket.total > 0.5 ? `<button type="button" class="btn sm" id="poTicketDisc">Aplicar la diferencia con el ticket como descuento: ${fmt(r2(tt.subtotal - opts.fromTicket.total))}</button>` : ''}</div>` : ''}
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th><th></th></tr></thead>
       <tbody>${o.items.map((i, idx) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}">
-        <td>${i.product_id || locked ? `${esc(i.name)}${isPendingLine(i) ? ' <span class="badge pend">Pendiente</span>' : ''}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}`
+        <td>${(i.product_id && !changing.has(idx)) || locked ? `${esc(i.name)}${isPendingLine(i) ? ' <span class="badge pend">Pendiente</span>' : ''}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}${i.ticket_name && i.ticket_name !== i.name ? `<br><small class="muted">ticket: ${esc(i.ticket_name)}</small>` : ''}
+            ${!locked && i.product_id ? `<button type="button" class="btn sm ghost poChange" data-idx="${idx}" title="Elegir otro producto para este renglón">Cambiar</button>` : ''}`
           : `${isPendingLine(i) ? `<div class="po-pend"><span class="badge pend">Pendiente de alta</span> <b>${esc(i.name)}</b> <small class="muted">(así venía en el ticket)</small></div>` : ''}
-            ${catalogSearchBox(idx, 'poFind', isPendingLine(i) ? 'Si ya existe, búscalo aquí: nombre, código de barras o SKU…' : 'Buscar por nombre, SKU o código de barras…')}
-            ${isPendingLine(i) ? `<div class="rv-sugg">${matchProducts(i.name, 3).filter((x) => x.score >= 0.35).map((x) => `<button type="button" class="chip poPick" data-idx="${idx}" data-pick="${x.p.id}">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}
-              ${can('products_edit') ? `<button type="button" class="btn sm poCreate" data-idx="${idx}"><i class="ic ic-plus-circle"></i> Crear producto</button>` : ''}</div>` : ''}`}</td>
+            ${changing.has(idx) ? `<div class="po-pend"><span class="badge">Cambiando</span> <b>${esc(i.name)}</b>${i.ticket_name && i.ticket_name !== i.name ? ` <small class="muted">(ticket: ${esc(i.ticket_name)})</small>` : ''}
+              <button type="button" class="btn sm ghost poChangeNo" data-idx="${idx}">Cancelar</button>${o.source === 'ai_ticket' || i.ticket_name ? `<button type="button" class="btn sm ghost poToPending" data-idx="${idx}">⏳ Dejar pendiente</button>` : ''}</div>` : ''}
+            ${catalogSearchBox(idx, 'poFind', isPendingLine(i) || changing.has(idx) ? 'Busca el producto correcto: nombre, código de barras o SKU…' : 'Buscar por nombre, SKU o código de barras…')}
+            ${isPendingLine(i) || changing.has(idx) ? `<div class="rv-sugg">${matchProducts(i.ticket_name || i.name, 4).filter((x) => x.score >= 0.35 && x.p.id !== i.product_id).slice(0, 3).map((x) => `<button type="button" class="chip poPick" data-idx="${idx}" data-pick="${x.p.id}">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}
+              ${isPendingLine(i) && can('products_edit') ? `<button type="button" class="btn sm poCreate" data-idx="${idx}"><i class="ic ic-plus-circle"></i> Crear producto</button>` : ''}</div>` : ''}`}</td>
         <td class="r"><input class="poQty num" data-idx="${idx}" value="${i.qty}" inputmode="decimal" ${locked ? 'disabled' : ''}></td>
         <td class="r"><input class="poCost num" data-idx="${idx}" value="${i.cost}" inputmode="decimal" ${locked ? 'disabled' : ''}></td>
         ${showNet ? `<td class="r"><small class="muted poNet" data-idx="${idx}">${fmt(num(i.cost) * tt.factor)}</small></td>` : ''}
@@ -2175,14 +2179,32 @@ function poModal(order, opts = {}) {
       if (e.target.value === '__new') { sync2(); o.supplier_id = ''; supplierModal(null, (s) => { o.supplier_id = s.id; draw(); }, draw); }
     });
     const assign = (idx, p) => {
-      const dup = o.items.findIndex((x) => x.product_id === p.id);
+      // Otro renglón con el mismo producto: se junta la cantidad (nunca consigo mismo)
+      const dup = o.items.findIndex((x, k) => k !== idx && x.product_id === p.id);
       const it = o.items[idx];
+      changing.clear();
       if (dup >= 0) { o.items[dup].qty = num(o.items[dup].qty) + num(it.qty || 1); o.items.splice(idx, 1); toast(`${p.name} ya estaba en la orden; se sumó la cantidad`); }
-      else { if (it.pending) it.ticket_name = it.name; it.product_id = p.id; it.name = p.name; it.pending = false; if (!num(it.cost)) it.cost = p.cost || 0; }
+      else {
+        if (it.pending && !it.ticket_name) it.ticket_name = it.name;
+        const prev = it.product_id ? it.name : '';
+        it.product_id = p.id; it.name = p.name; it.pending = false;
+        if (!num(it.cost)) it.cost = p.cost || 0;
+        if (prev && prev !== p.name) toast(`Cambiado: ${prev} → ${p.name}`, 'ok');
+      }
       sync2(); draw();
     };
     // Cada buscador se usa una sola vez (al elegir se redibuja la orden)
     bindCatalogSearch(m, 'poFind', (idx, p) => { const el = $(`.poFind[data-idx="${idx}"]`, m); if (!el || el.dataset.done) return; el.dataset.done = '1'; assign(idx, p); });
+    // Cambiar de opinión: elegir otro producto, regresarlo a pendiente o dejarlo como estaba
+    $$('.poChange', m).forEach((el) => el.addEventListener('click', () => { sync2(); changing.clear(); changing.add(Number(el.dataset.idx)); draw(); $(`.poFind[data-idx="${el.dataset.idx}"]`)?.focus(); }));
+    $$('.poChangeNo', m).forEach((el) => el.addEventListener('click', () => { sync2(); changing.clear(); draw(); }));
+    $$('.poToPending', m).forEach((el) => el.addEventListener('click', () => {
+      const it = o.items[el.dataset.idx];
+      sync2(); changing.clear();
+      it.name = it.ticket_name || it.name; it.product_id = ''; it.pending = true;
+      toast('El renglón quedó pendiente; al guardar se avisa al administrador', 'ok');
+      draw();
+    }));
     $$('.poPick', m).forEach((el) => el.addEventListener('click', () => { const p = product(el.dataset.pick); if (p) assign(Number(el.dataset.idx), p); }));
     // Dar de alta el producto pendiente con el nombre y costo del ticket; al guardarlo vuelve a la orden
     $$('.poCreate', m).forEach((el) => el.addEventListener('click', () => {
@@ -2727,7 +2749,7 @@ function ticketReviewModal(res) {
       // Todo lo que no se eligió del catálogo (o cuyo producto ya no existe) queda pendiente
       const p = product(choice);
       if (!p) { items.push({ product_id: '', pending: true, name: l.description, qty, cost }); continue; }
-      items.push({ product_id: p.id, name: p.name, qty, cost });
+      items.push({ product_id: p.id, name: p.name, ticket_name: l.description, qty, cost }); // se guarda cómo venía en el ticket
     }
     if (!items.length) return toast('No hay líneas para registrar', 'err');
     const nPend = items.filter(isPendingLine).length;
@@ -3127,6 +3149,7 @@ function viewSettings() {
 }
 afterRender.settings = (main) => {
   fillPush();
+  fillWhatsApp();
   $('#restoreFile', main)?.addEventListener('change', async (e) => {
     const f = e.target.files[0];
     if (!f || !isAdmin() || !confirm('¿Restaurar este respaldo? Se combinará con los datos actuales.')) return;
@@ -3599,7 +3622,7 @@ const actions = {
   'app-install': async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; render(); },
   'push-on': () => pushEnable(),
   'push-off': () => pushDisable(),
-  'push-test': async () => { try { const r = await sync.callFunction('push-notify', { test: true }); toast(r.sent ? 'Prueba enviada: debe llegar en unos segundos' : 'No hay dispositivos activos para tu usuario', r.sent ? 'ok' : 'err'); } catch (e) { toast(e.message, 'err'); } },
+  'push-test': async () => { try { const r = await sync.callFunction('push-notify', { test: true, channel: 'push' }); toast(r.sent ? 'Prueba enviada: debe llegar en unos segundos' : 'No hay dispositivos activos para tu usuario', r.sent ? 'ok' : 'err'); } catch (e) { toast(e.message, 'err'); } },
   'staff-new': () => staffModal(null),
   'staff-edit': (el) => staffModal(S.staff.find((x) => x.id === el.dataset.id)),
   'show-rejected': showRejected,
@@ -3760,7 +3783,7 @@ async function pushEnable() {
     const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(VAPID_PUBLIC_KEY) });
     await pushRegister(sub);
     toast('Notificaciones activadas', 'ok');
-    sync.callFunction('push-notify', { test: true }).catch(() => {});
+    sync.callFunction('push-notify', { test: true, channel: 'push' }).catch(() => {});
   } catch (e) { toast(`No se pudieron activar: ${e.message}`, 'err'); }
   render();
 }
@@ -3797,7 +3820,7 @@ function viewAppSection() {
       : ios ? '<p>En iPhone/iPad: abre esta página en <b>Safari</b> → botón <b>Compartir</b> (cuadro con flecha) → <b>Agregar a inicio</b>. Luego ábrela desde el ícono.</p>'
         : '<p>En el menú del navegador (⋮) elige <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>. Luego ábrela desde el ícono.</p>';
   return `<section class="card"><h3>App en este dispositivo</h3>${install}
-    ${canNotify() ? '<h3>Notificaciones</h3><div id="pushBody"><span class="spinner"></span></div>' : ''}</section>`;
+    ${canNotify() ? '<h3>Notificaciones</h3><div id="pushBody"><span class="spinner"></span></div><h3>WhatsApp</h3><div id="waBody"><span class="spinner"></span></div>' : ''}</section>`;
 }
 async function fillPush() {
   const box = $('#pushBody');
@@ -3819,6 +3842,65 @@ async function fillPush() {
     await db.setMeta('pushEvents', cur);
     try { await pushRegister(await pushSub()); toast('Guardado', 'ok'); } catch (e) { toast(`No se pudo guardar: ${e.message}`, 'err'); }
   }));
+}
+
+// ---------- avisos por WhatsApp (CallMeBot) ----------
+// Cada persona activa SU número (servicio gratuito de uso personal): agrega el contacto de CallMeBot, le manda el
+// mensaje de autorización y recibe una clave. El número y la clave se guardan en el servidor (la app no puede leer la clave).
+const WA_BOT = '+34 666 38 75 36';
+const waPhone = (v) => {
+  let d = String(v || '').replace(/[^\d+]/g, '');
+  if (/^\d{10}$/.test(d)) d = `+52${d}`; // 10 dígitos: número de México
+  if (/^\d{11,15}$/.test(d)) d = `+${d}`;
+  return /^\+\d{10,15}$/.test(d) ? d : '';
+};
+async function fillWhatsApp() {
+  const box = $('#waBody');
+  if (!box) return;
+  if (!sync.status.loggedIn) { box.innerHTML = '<p class="muted">Inicia sesión para configurar WhatsApp.</p>'; return; }
+  if (!navigator.onLine) { box.innerHTML = '<p class="muted">Necesitas internet para configurar WhatsApp.</p>'; return; }
+  let cur = null;
+  try { cur = await sync.rpc('pos_whatsapp_get'); } catch (e) { box.innerHTML = `<p class="warn">No se pudo leer la configuración: ${esc(e.message)}</p>`; return; }
+  const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, ...(cur?.events || {}) };
+  box.innerHTML = `${cur ? `<p><i class="ic ic-check"></i> <b>Activado</b> para <b>${esc(cur.phone)}</b>. Avisar de:</p>`
+    : `<p class="muted">Recibe los mismos avisos en <b>tu WhatsApp</b>. Para activarlo (una sola vez):</p>
+      <ol class="wa-steps"><li>Agrega a tus contactos el número <b>${WA_BOT}</b> (CallMeBot).</li>
+        <li>Mándale por WhatsApp este mensaje: <b>I allow callmebot to send me messages</b></li>
+        <li>Te responde con tu <b>APIKEY</b>: escríbela abajo junto con tu número. Si no llega en 2 minutos, inténtalo de nuevo al día siguiente.</li></ol>
+      <p class="muted"><small>Es un servicio gratuito para uso personal: cada persona activa su propio número y recibe los avisos en su WhatsApp. A veces puede tardar o fallar; las notificaciones de la app siguen llegando igual.</small></p>`}
+    <div class="form-grid">
+      <label>Tu número de WhatsApp<input id="waPhone" inputmode="tel" autocomplete="tel" value="${esc(cur?.phone || '')}" placeholder="+52 662 123 4567"></label>
+      <label>APIKEY de CallMeBot<input id="waKey" autocomplete="off" spellcheck="false" placeholder="${cur ? 'Guardada · escribe solo para cambiarla' : 'La que te mandó CallMeBot'}"></label>
+    </div>
+    ${PUSH_EVENTS.map(([k, l]) => `<label class="check"><input type="checkbox" class="waEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}
+    <div class="row gap wrap"><button class="btn primary" id="waSave">${cur ? 'Guardar cambios' : 'Activar WhatsApp'}</button>
+      ${cur ? '<button class="btn" id="waTest">Enviar prueba</button><button class="btn ghost" id="waOff">Desactivar</button>' : ''}</div>`;
+  const events = () => Object.fromEntries($$('.waEv', box).map((el) => [el.dataset.k, el.checked]));
+  $('#waSave').addEventListener('click', async () => {
+    const phone = waPhone($('#waPhone').value);
+    const key = $('#waKey').value.trim();
+    if (!phone) return toast('Escribe tu número con lada de país, por ejemplo +52 662 123 4567', 'err');
+    if (!cur && !key) return toast('Escribe la APIKEY que te mandó CallMeBot', 'err');
+    try {
+      blockInPreview();
+      await sync.rpc('pos_whatsapp_set', { p_phone: phone, p_apikey: key || null, p_events: events() });
+      toast(cur ? 'WhatsApp actualizado' : 'WhatsApp activado: envía una prueba para confirmar', 'ok');
+      fillWhatsApp();
+    } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo guardar: ${e.message}`, 'err'); }
+  });
+  $('#waTest')?.addEventListener('click', async () => {
+    const b = $('#waTest'); b.disabled = true; b.textContent = 'Enviando…';
+    try {
+      const r = await sync.callFunction('push-notify', { test: true, channel: 'whatsapp' });
+      if (r.wa_sent) toast('Prueba enviada a tu WhatsApp: debe llegar en unos segundos', 'ok');
+      else toast(`No se pudo enviar por WhatsApp${r.errors?.length ? `: ${r.errors[0]}` : ''}. Revisa el número y la APIKEY.`, 'err');
+    } catch (e) { toast(`No se pudo enviar: ${e.message}`, 'err'); }
+    b.disabled = false; b.textContent = 'Enviar prueba';
+  });
+  $('#waOff')?.addEventListener('click', async () => {
+    if (!confirm('¿Dejar de recibir avisos por WhatsApp?')) return;
+    try { blockInPreview(); await sync.rpc('pos_whatsapp_clear'); toast('WhatsApp desactivado', 'ok'); fillWhatsApp(); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo: ${e.message}`, 'err'); }
+  });
 }
 
 // ---------- actualizaciones de la app ----------

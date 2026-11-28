@@ -536,3 +536,7 @@ h3 kbd.sc { font-weight: 500; }
 
 .chip.best { border-color: #f59e0b; background: #fffbeb; font-weight: 600; }
 .chip.best.on { border-color: var(--primary); background: #e6f4f2; }
+
+/* WhatsApp */
+.wa-steps { margin: 6px 0 8px 18px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.poChange { margin-left: 6px; padding: 2px 8px; min-height: 0; font-size: .75rem; }
