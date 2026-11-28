@@ -53,7 +53,7 @@ function blockInPreview() {
   throw new PreviewBlocked('vista previa');
 }
 addEventListener('unhandledrejection', (e) => { if (e.reason instanceof PreviewBlocked) e.preventDefault(); });
-// local: sin nube (dueño, todo permitido) · locked: dispositivo ligado a la nube sin sesión
+// local: sin nube (administrador, todo permitido) · locked: dispositivo ligado a la nube sin sesión
 // pending: esperando descargar permisos · noaccess: usuario sin alta o desactivado · ok
 function accessMode() {
   if (!sync.status.loggedIn) return sync.status.bound ? 'locked' : 'local';
@@ -374,7 +374,7 @@ function bulkImagesModal() {
 
 async function refresh() { await loadAll(); render(); }
 
-const userName = () => me()?.name || sync.userEmail() || 'Dueño';
+const userName = () => me()?.name || sync.userEmail() || 'Administrador';
 
 // Agrega al guardado un registro de historial por cada cambio de precio o costo.
 // ctx: { source: manual | purchase | ai_ticket | import, ref_id, note }
@@ -488,7 +488,7 @@ function render() {
     b.classList.toggle('hidden', !VIEW_ALLOWED[b.dataset.view]());
   });
   const u = me();
-  $('#userChip').innerHTML = `<i class="ic ic-user"></i> <span>${esc(mode === 'local' ? 'Dueño (local)' : u ? `${u.name || u.email}${u.role === 'admin' ? ' · Admin' : ''}` : sync.status.email || 'Sin sesión')}</span>`;
+  $('#userChip').innerHTML = `<i class="ic ic-user"></i> <span>${esc(mode === 'local' ? 'Administrador (local)' : u ? `${u.name || u.email}${u.role === 'admin' ? ' · Administrador' : ''}` : sync.status.email || 'Sin sesión')}</span>`;
   if (locked) { $('#main').innerHTML = viewLock(mode); afterRender.lock($('#main')); return; }
   const views = { sell: viewSell, sales: viewSales, cash: viewCash, customers: viewCustomers, products: viewProducts, purchases: viewPurchases, reports: viewReports, settings: viewSettings };
   const main = $('#main');
@@ -1817,7 +1817,7 @@ function closeCashModal(sess = S.session) {
     <label>Efectivo contado<input id="countAmt" inputmode="decimal" placeholder="0.00"></label>
     <p class="change" id="diffBox"></p>
     <label>Notas<input id="cutNotes" placeholder="Ej. se retiró efectivo para depósito"></label>
-    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn danger" id="cutOk">Cerrar caja e imprimir corte</button></div>`, { wide: true });
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn danger" id="cutOk">Cerrar caja</button></div>`, { wide: true });
   bindCutFacts(sess, sum, $('#modal'));
   const upd = () => {
     const counted = num($('#countAmt').value);
@@ -1842,8 +1842,13 @@ function closeCashModal(sess = S.session) {
     };
     closeModal();
     await saveMany([['cash_sessions', closed]]);
-    toast('Caja cerrada', 'ok');
-    printHtml(corteHtml(closed, sessionSummary(closed)));
+    // Se muestra el corte; imprimirlo es opcional
+    const html = corteHtml(closed, sessionSummary(closed));
+    openModal(`<div class="center"><div class="big-icon ok"><i class="ic ic-check"></i></div><h2>Caja cerrada</h2>
+      <p class="change">${diff === 0 ? 'La caja cuadró' : `${diff < 0 ? 'Faltante' : 'Sobrante'}: <b>${fmt(Math.abs(diff))}</b>`}</p></div>
+      ${html}
+      <div class="row gap end"><button class="btn" id="cutPrint"><i class="ic ic-printer"></i> Imprimir corte</button><button class="btn primary" data-action="close">Listo</button></div>`);
+    $('#cutPrint').addEventListener('click', () => printHtml(html));
   });
 }
 
@@ -2382,8 +2387,121 @@ function ticketAIModal() {
     }
   });
 }
+// ---------- coincidencias de texto (ticket con IA → catálogo) ----------
+// Los tickets abrevian ("SAB ORIG 45G", "COCA COLA 600ML"): se compara por palabras, aceptando que una sea
+// el inicio de otra (sab → sabritas), con más peso a las palabras raras (marca, sabor) que a las comunes,
+// y cuidando que la presentación (600 ml, 1 l, 45 g) coincida.
+const MATCH_STOP = new Set(['de', 'la', 'el', 'los', 'las', 'con', 'sin', 'en', 'y', 'a', 'al', 'del', 'para', 'por', 'pza', 'pzas', 'pz', 'pieza', 'piezas', 'paq', 'cu', 'x', 'c', 'u', 'un', 'una']);
+const UNIT_ALIAS = { ml: 'ml', mls: 'ml', l: 'l', lt: 'l', lts: 'l', litro: 'l', litros: 'l', g: 'g', gr: 'g', grs: 'g', gramos: 'g', grm: 'g', kg: 'kg', kgs: 'kg', kilo: 'kg', kilos: 'kg', oz: 'oz', pz: 'pz', pzs: 'pz' };
+function matchTokens(text) {
+  const s = norm(text).replace(/(\d)\s*([a-z]+)/g, '$1 $2').replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d),(\d)/g, '$1.$2').replace(/[^a-z0-9ñ.]+/g, ' ');
+  const words = [];
+  const sizes = [];
+  const parts = s.split(' ').filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    const w = parts[i].replace(/^\.+|\.+$/g, '');
+    if (!w) continue;
+    if (/^\d+(\.\d+)?$/.test(w)) {
+      const u = UNIT_ALIAS[parts[i + 1]];
+      let v = Number(w);
+      if (u) {
+        i++;
+        // Presentación normalizada: 1 l = 1000 ml, 1 kg = 1000 g
+        const [val, unit] = u === 'l' ? [v * 1000, 'ml'] : u === 'kg' ? [v * 1000, 'g'] : [v, u];
+        sizes.push(`${Math.round(val * 100) / 100}${unit}`);
+      } else words.push(String(v));
+      continue;
+    }
+    if (w.length < 2 || MATCH_STOP.has(w)) continue;
+    words.push(w);
+  }
+  return { words: [...new Set(words)], sizes: [...new Set(sizes)] };
+}
+let matchIndex = null;
+function buildMatchIndex() {
+  if (matchIndex && matchIndex.src === S.products) return matchIndex;
+  const items = S.products.filter((p) => p.active !== false).map((p) => ({ p, ...matchTokens(p.name) }));
+  const df = new Map();
+  for (const it of items) for (const w of it.words) df.set(w, (df.get(w) || 0) + 1);
+  const n = items.length || 1;
+  const idf = (w) => Math.log(1 + n / (1 + (df.get(w) || 0)));
+  matchIndex = { src: S.products, items, idf };
+  return matchIndex;
+}
+// Qué tanto se parecen dos palabras: igual = 1; una empieza con la otra (≥ 3 letras) = 0.85;
+// abreviatura con letras salteadas, misma inicial ("vde" → verde, "bco" → blanco, "gde" → grande) = 0.6
+function isAbbrev(a, b) {
+  // Las abreviaturas de ticket casi no llevan vocales: a lo más una después de la inicial
+  if (a.length < 3 || a.length >= b.length || a[0] !== b[0] || !/^[a-zñ]+$/.test(a) || (a.slice(1).match(/[aeiou]/g) || []).length > 1) return false;
+  let j = 0;
+  for (const ch of b) if (ch === a[j]) j++;
+  return j === a.length;
+}
+function wordSim(a, b) {
+  if (a === b) return 1;
+  if (a.length >= 3 && b.length >= 3 && (b.startsWith(a) || a.startsWith(b))) return 0.85;
+  if (isAbbrev(a, b) || isAbbrev(b, a)) return 0.6;
+  return 0;
+}
+function matchProducts(text, limit = 5) {
+  const { items, idf } = buildMatchIndex();
+  const q = matchTokens(text);
+  const raw = norm(text).replace(/\s+/g, '');
+  const out = [];
+  for (const it of items) {
+    // Código de barras o SKU dentro de la descripción: coincidencia segura
+    if ((it.p.barcode && it.p.barcode.length >= 6 && raw.includes(it.p.barcode)) || (it.p.sku && it.p.sku.length >= 4 && raw.includes(norm(it.p.sku).replace(/\s+/g, '')))) { out.push({ p: it.p, score: 1 }); continue; }
+    if (!q.words.length || !it.words.length) continue;
+    let got = 0, total = 0;
+    const usedP = new Set();
+    for (const w of q.words) {
+      const wt = idf(w);
+      total += wt;
+      let best = 0, bestW = null;
+      for (const pw of it.words) { const s = wordSim(w, pw); if (s > best) { best = s; bestW = pw; } }
+      if (best) { got += best * wt; usedP.add(bestW); }
+    }
+    if (!got) continue;
+    const ticketCov = got / total;
+    const prodTotal = it.words.reduce((t, w) => t + idf(w), 0);
+    const prodCov = it.words.filter((w) => usedP.has(w)).reduce((t, w) => t + idf(w), 0) / prodTotal;
+    let score = 0.6 * ticketCov + 0.4 * prodCov;
+    // Presentación: si ambos la dicen y no coincide, casi seguro es otro producto
+    if (q.sizes.length && it.sizes.length) score *= q.sizes.some((s) => it.sizes.includes(s)) ? 1.1 : 0.55;
+    out.push({ p: it.p, score: Math.min(1, score) });
+  }
+  return out.sort((a, b) => b.score - a.score || a.p.name.length - b.p.name.length).slice(0, limit);
+}
+// Producto a preseleccionar: solo si el parecido es alto y claramente mejor que el segundo
+function confidentMatch(list) {
+  const [a, b] = list;
+  return a && a.score >= 0.7 && (!b || a.score - b.score >= 0.05) ? a.p : null;
+}
+
+// Cómo se eligió el producto de cada línea del ticket
+const MATCH_BADGE = {
+  ai: ['ok', 'Elegido por la IA'],
+  text: ['warn', 'Sugerido por coincidencia de nombre · revisa'],
+  manual: ['ok', 'Elegido por ti'],
+  none: ['muted', 'Sin coincidencia segura: elige una sugerencia, búscalo o créalo'],
+  ignore: ['muted', 'Se ignorará esta línea'],
+};
+function ticketLineOptions(selected, sugg) {
+  const ids = new Set(sugg.map((x) => x.p.id));
+  return `<option value="__ignore" ${selected === '__ignore' ? 'selected' : ''}>— Ignorar esta línea —</option>
+    <option value="__new" ${selected === '__new' ? 'selected' : ''}>+ Crear producto nuevo</option>
+    ${sugg.length ? `<optgroup label="Sugerencias por coincidencia">${sugg.map((x) => `<option value="${x.p.id}" ${x.p.id === selected ? 'selected' : ''}>${esc(x.p.name)} · ${Math.round(x.score * 100)}%</option>`).join('')}</optgroup>` : ''}
+    <optgroup label="Todo el catálogo">${S.products.filter((p) => !ids.has(p.id)).map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}</optgroup>`;
+}
 function ticketReviewModal(res) {
-  const lines = (res.items || []).map((i) => ({ ...i, choice: product(i.product_id) ? i.product_id : '__new' }));
+  // Cada línea: lo que eligió la IA (si es un producto válido); si no, la coincidencia de nombre más segura; si no, crear nuevo
+  const lines = (res.items || []).map((i) => {
+    const sugg = matchProducts(i.description, 4).filter((x) => x.score >= 0.35);
+    const ai = product(i.product_id);
+    if (ai && !sugg.some((x) => x.p.id === ai.id)) sugg.unshift({ p: ai, score: 1 });
+    const text = ai ? null : confidentMatch(sugg);
+    return { ...i, sugg, choice: ai ? ai.id : text ? text.id : '__new', how: ai ? 'ai' : text ? 'text' : 'none' };
+  });
   const supMatch = S.suppliers.find((s) => norm(s.name) === norm(res.supplier_name)) || S.suppliers.find((s) => res.supplier_name && (norm(s.name).includes(norm(res.supplier_name)) || norm(res.supplier_name).includes(norm(s.name))));
   const sumLines = r2(lines.reduce((s, l) => s + num(l.quantity) * num(l.unit_cost), 0));
   openModal(`<h2>Revisa lo que leyó la IA</h2>
@@ -2391,10 +2509,13 @@ function ticketReviewModal(res) {
       <label>Proveedor<select id="rvSup">${supMatch ? supplierOptions(supMatch.id) : `<option value="__newsup" selected>+ Crear "${esc(res.supplier_name || 'Proveedor')}"</option>${supplierOptions('')}`}</select></label>
       <label>Folio del ticket<input id="rvRef" value="${esc(res.ticket_number || '')}"></label>
     </div>
+    ${lines.length ? `<p class="muted"><small>${lines.filter((l) => l.how !== 'none').length} de ${lines.length} líneas quedaron relacionadas con tu catálogo (${lines.filter((l) => l.how === 'ai').length} por la IA, ${lines.filter((l) => l.how === 'text').length} por coincidencia de nombre). Revisa las marcadas en amarillo; las sugerencias se eligen con un clic.</small></p>` : ''}
     <div class="table-wrap"><table class="table compact"><thead><tr><th>En el ticket</th><th>Producto en tu catálogo</th><th class="r">Cant.</th><th class="r">Costo unit.</th></tr></thead>
     <tbody>${lines.map((l, idx) => `<tr>
       <td><small>${esc(l.description)}</small></td>
-      <td><select class="rvProd" data-idx="${idx}">${productOptions(l.choice, { allowNew: true, allowIgnore: true })}</select>
+      <td class="rv-cell"><select class="rvProd" data-idx="${idx}">${ticketLineOptions(l.choice, l.sugg)}</select>
+        <div class="rv-how" data-idx="${idx}"></div>
+        ${l.sugg.length ? `<div class="rv-sugg" data-idx="${idx}"><small class="muted">Sugerencias:</small>${l.sugg.map((x) => `<button type="button" class="chip" data-pick="${x.p.id}" title="${Math.round(x.score * 100)}% de parecido">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}</div>` : ''}
         <div class="rvNew ${l.choice === '__new' ? '' : 'hidden'}" data-idx="${idx}"><input class="rvNewName" data-idx="${idx}" value="${esc(l.description)}" placeholder="Nombre del nuevo producto"><input class="rvNewPrice num" data-idx="${idx}" placeholder="Precio venta" inputmode="decimal"></div></td>
       <td class="r"><input class="rvQty num" data-idx="${idx}" value="${l.quantity}" inputmode="decimal"></td>
       <td class="r"><input class="rvCost num" data-idx="${idx}" value="${l.unit_cost}" inputmode="decimal"></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No se detectaron productos.</td></tr>'}</tbody></table></div>
@@ -2402,7 +2523,28 @@ function ticketReviewModal(res) {
     <label class="check"><input type="checkbox" id="poUpdCost" checked> Actualizar el costo de los productos con el de este ticket</label>
     ${cashPayHtml(null)}
     <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn" id="rvDraft">Guardar como orden (borrador)</button><button class="btn primary" id="rvReceive">Registrar compra y sumar al inventario</button></div>`, { wide: true });
-  $$('.rvProd').forEach((el) => el.addEventListener('change', () => { $(`.rvNew[data-idx="${el.dataset.idx}"]`).classList.toggle('hidden', el.value !== '__new'); }));
+  // Marca de cómo se eligió cada línea y sugerencias que se eligen con un clic
+  const showHow = (idx) => {
+    const l = lines[idx];
+    const v = $(`.rvProd[data-idx="${idx}"]`).value;
+    const how = v === '__ignore' ? 'ignore' : v === '__new' ? 'none' : l.how;
+    const [cls, txt] = MATCH_BADGE[how];
+    const box = $(`.rv-how[data-idx="${idx}"]`);
+    box.className = `rv-how ${cls}`;
+    box.textContent = txt;
+    $(`.rvNew[data-idx="${idx}"]`).classList.toggle('hidden', v !== '__new');
+    $$(`.rv-sugg[data-idx="${idx}"] [data-pick]`).forEach((b) => b.classList.toggle('on', b.dataset.pick === v));
+  };
+  $$('.rvProd').forEach((el) => el.addEventListener('change', () => { lines[el.dataset.idx].how = 'manual'; showHow(el.dataset.idx); }));
+  $$('.rv-sugg').forEach((box) => box.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pick]');
+    if (!b) return;
+    const sel = $(`.rvProd[data-idx="${box.dataset.idx}"]`);
+    sel.value = b.dataset.pick;
+    lines[box.dataset.idx].how = 'manual';
+    showHow(box.dataset.idx);
+  }));
+  lines.forEach((l, idx) => showHow(idx));
   bindCashPay();
   const finish = async (receive) => {
     const pairs = [];
@@ -2934,7 +3076,7 @@ function userMenu() {
   const mode = accessMode();
   const u = me();
   if (mode === 'local') {
-    return openModal(`<h2><i class="ic ic-user"></i> Dueño (modo local)</h2><p>Estás usando la app sin cuenta en la nube, con todos los permisos.</p>
+    return openModal(`<h2><i class="ic ic-user"></i> Administrador (modo local)</h2><p>Estás usando la app sin cuenta en la nube, con todos los permisos.</p>
       <p class="muted">Para tener cajeros con permisos distintos, conecta Supabase en <b>Ajustes</b> e inicia sesión: el primer usuario queda como administrador.</p>
       <div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>`);
   }

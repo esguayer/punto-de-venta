@@ -490,3 +490,16 @@ h3 kbd.sc { font-weight: 500; }
 .cut-detail-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .cut-detail-head .muted { flex: 1; }
 .cut-detail .table-wrap { max-height: 34vh; overflow: auto; }
+
+/* Ticket con IA: cómo se eligió cada producto y sugerencias */
+.rv-cell { min-width: 260px; }
+.rv-cell select { width: 100%; }
+.rv-how { font-size: .75rem; margin-top: 4px; padding: 2px 8px; border-radius: 6px; display: inline-block; }
+.rv-how.ok { background: #dcfce7; color: #166534; }
+.rv-how.warn { background: #fef3c7; color: #92400e; font-weight: 600; }
+.rv-how.muted { background: var(--bg); color: var(--muted); }
+.rv-sugg { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+.chip { font: inherit; font-size: .75rem; padding: 2px 8px; border: 1px solid var(--line); border-radius: 20px; background: #fff; color: var(--text); cursor: pointer; }
+.chip small { color: var(--muted); }
+.chip:hover { border-color: var(--primary); }
+.chip.on { border-color: var(--primary); background: #e6f4f2; font-weight: 600; }
