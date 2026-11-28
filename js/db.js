@@ -3,13 +3,13 @@
 // a Supabase cuando haya conexión.
 
 const DB_NAME = 'pos-db';
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 
 // Columnas de cada tabla (deben coincidir con supabase/schema.sql).
 export const COLUMNS = {
   products: ['id', 'name', 'sku', 'ext_code', 'barcode', 'category', 'price', 'cost', 'unit', 'min_stock', 'is_favorite', 'active', 'image_path', 'created_at', 'updated_at', 'deleted'],
   suppliers: ['id', 'name', 'contact', 'phone', 'email', 'notes', 'created_at', 'updated_at', 'deleted'],
-  sales: ['id', 'folio', 'device_id', 'session_id', 'items', 'subtotal', 'total', 'payment_method', 'cash_received', 'change_given', 'mp_order_id', 'status', 'seller', 'created_at', 'updated_at', 'deleted'],
+  sales: ['id', 'folio', 'device_id', 'session_id', 'items', 'subtotal', 'total', 'payment_method', 'cash_received', 'change_given', 'mp_order_id', 'status', 'seller', 'customer_id', 'customer_name', 'created_at', 'updated_at', 'deleted'],
   purchase_orders: ['id', 'folio', 'supplier_id', 'supplier_name', 'status', 'items', 'subtotal', 'discount_type', 'discount_value', 'discount_amount', 'discount_prorate', 'total', 'cash_paid', 'cash_session_id', 'notes', 'expected_date', 'received_at', 'source', 'ticket_ref', 'created_at', 'updated_at', 'deleted'],
   stock_movements: ['id', 'product_id', 'qty', 'type', 'ref_id', 'note', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
   // Historial de cambios de precio de venta y costo (solo se agregan registros, nunca se editan)
@@ -21,6 +21,10 @@ export const COLUMNS = {
   sale_returns: ['id', 'folio', 'sale_id', 'sale_folio', 'items', 'amount', 'refund_method', 'session_id', 'reason', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
   // Ajustes del negocio compartidos entre dispositivos (id = nombre del ajuste, p. ej. 'usd_rate')
   app_settings: ['id', 'value', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
+  // Cuentas de deudas y envases: clientes frecuentes (los da de alta el administrador) y deudas ocasionales
+  customers: ['id', 'name', 'phone', 'notes', 'frequent', 'credit_limit', 'active', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
+  // Movimientos de cada cuenta (solo se agregan): cargos y abonos de dinero o de envases
+  debt_moves: ['id', 'customer_id', 'kind', 'type', 'amount', 'item', 'method', 'sale_id', 'ref', 'session_id', 'cash_move_id', 'note', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
 };
 export const TABLES = Object.keys(COLUMNS);
 // Tablas que solo se descargan (las administra el servidor): usuarios y permisos
