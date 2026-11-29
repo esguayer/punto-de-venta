@@ -83,11 +83,11 @@ const S = {
   view: 'sell', products: [], suppliers: [], sales: [], pos: [], staff: [], movements: [], changes: [], stock: new Map(), localImgs: new Map(),
   cart: [], search: '', prodSearch: '', range: 'today', settings: {}, device: null,
   returns: [], returnsBySale: new Map(), appSettings: new Map(), salesSearch: '', salesRange: 'today', salesLimit: 100,
-  customers: [], debtMoves: [], tortilla: [], dayDate: '', balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1,
+  customers: [], debtMoves: [], tortilla: [], counts: [], dayDate: '', balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1,
 };
 
 async function loadAll() {
-  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
+  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr, sco] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
   S.products = p.filter((x) => !x.deleted).sort(byName);
   S.suppliers = su.filter((x) => !x.deleted).sort(byName);
   S.sales = sa.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -108,6 +108,7 @@ async function loadAll() {
   S.customers = cu.filter((x) => !x.deleted).sort(byName);
   S.debtMoves = dm.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
   S.tortilla = tr.filter((x) => !x.deleted).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  S.counts = sco.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
   S.balances = new Map();
   for (const m of S.debtMoves) {
     const b = balanceOf(m.customer_id);
@@ -572,6 +573,7 @@ function viewSell() {
         ${fxCard()}
         <button class="per-btn" data-action="perishables" title="Perecederos (Ctrl+G)"><span class="per-ico"><i class="ic ic-leaf"></i></span><span><b>Perecederos</b><br><small>${bulkProducts().length} producto(s) por kilo</small></span>${sc('Ctrl+G')}</button>
         <button class="per-btn tort-btn" data-action="tortilla" title="Tortilla recibida (Ctrl+I)"><span class="per-ico"><i class="ic ic-tortilla"></i></span><span><b>Tortilla</b><br><small>${tortillaLine()}</small></span>${sc('Ctrl+I')}</button>
+        <button class="per-btn qc-btn" data-action="quick-count" title="Conteo rápido (Ctrl+Y)"><span class="per-ico"><i class="ic ic-clipboard"></i></span><span><b>Conteo rápido</b><br><small>${quickCountLine()}</small></span>${sc('Ctrl+Y')}</button>
         <button class="per-btn debt-btn" data-action="debts" title="Deudas y envases (Ctrl+D)"><span class="per-ico"><i class="ic ic-notebook"></i></span><span><b>Deudas y Envases</b><br><small>${debtSummaryLine()}</small></span>${sc('Ctrl+D')}</button>
       </div>
       ${S.search ? `<h3>Resultados ${sc('↑ ↓ y Enter')}</h3><div class="tiles" id="sellResults">${results.map((p) => productTile(p, p.is_favorite)).join('') || '<p class="muted">Sin resultados</p>'}</div>` : ''}
@@ -1063,6 +1065,121 @@ function tortillaPayModal() {
     closeModal();
     await saveMany(pairs);
     toast(`Tortilla pagada: orden ${o.folio} por ${fmt(total)}${pay.amount ? ` · egreso de caja ${fmt(pay.amount)}` : ''}`, 'ok');
+  });
+}
+
+// ---------- CONTEO RÁPIDO ----------
+// Botón en Vender: cualquier cajero cuenta los productos sugeridos (y otros que busque). Al guardar, la existencia
+// se ajusta a lo contado con un movimiento 'count' y cada producto queda en stock_counts (sale en el Resumen por día).
+// Los sugeridos los elige el administrador (app_settings 'quick_count'); si nunca los ha elegido, se usan estos:
+const QC_DEFAULT = ['huevo', 'cigarro rojo', 'cigarro mentolado'];
+function quickCountIds() {
+  const st = S.appSettings.get('quick_count');
+  if (Array.isArray(st?.value?.product_ids)) return st.value.product_ids.filter((id) => product(id));
+  return QC_DEFAULT.map((n) => S.products.find((p) => norm(p.name).trim() === n && p.active !== false)?.id).filter(Boolean);
+}
+const lastCount = (id) => S.counts.find((c) => c.product_id === id); // S.counts va del más reciente al más antiguo
+function quickCountLine() {
+  const ids = quickCountIds();
+  if (!ids.length) return 'Sin productos sugeridos';
+  const done = new Set(S.counts.filter((c) => sameDay(c.created_at)).map((c) => c.product_id));
+  return `${ids.filter((id) => done.has(id)).length} de ${ids.length} contados hoy`;
+}
+async function saveQuickCountIds(ids) {
+  const prev = S.appSettings.get('quick_count');
+  await saveMany([['app_settings', { ...(prev || {}), id: 'quick_count', value: { product_ids: ids }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }]]);
+}
+const qtyFmt = (n, unit) => `${r2(n).toLocaleString('es-MX')} ${unit || 'pz'}`;
+const diffHtml = (d, unit) => (d === 0 ? '<span class="pos">Cuadra</span>' : `<b class="${d < 0 ? 'neg' : 'pos'}">${d > 0 ? '+' : '−'}${qtyFmt(Math.abs(d), unit)}</b>`);
+
+function quickCountModal(extra = [], values = {}) {
+  const sug = quickCountIds();
+  const ids = [...sug, ...extra.filter((id) => !sug.includes(id) && product(id))];
+  const admin = isAdmin();
+  openModal(`<h2><i class="ic ic-clipboard"></i> Conteo rápido</h2>
+    <p class="muted"><small>Cuenta lo que hay físicamente y escribe la cantidad. Al guardar, la existencia se ajusta a lo contado y la diferencia queda registrada. Deja vacío lo que no contaste.</small></p>
+    ${ids.length ? `<div class="qc-list">${ids.map((id) => {
+      const p = product(id);
+      const last = lastCount(id);
+      const isSug = sug.includes(id);
+      return `<div class="qc-row">
+        <div class="qc-name"><b>${esc(p.name)}</b>${isSug ? '' : ' <span class="badge">Extra</span>'}
+          <br><small class="muted">Sistema: <b>${qtyFmt(stockOf(id), p.unit)}</b>${last ? ` · último conteo ${sameDay(last.created_at) ? `hoy ${timeOf(last.created_at)}` : dateTime(last.created_at)}` : ''}</small></div>
+        <label class="qc-count">Contado<input class="num qc-in" data-id="${id}" inputmode="decimal" value="${esc(values[id] ?? '')}" placeholder="—"></label>
+        <span class="qc-diff" data-diff="${id}"></span>
+        <span class="qc-act">${admin ? (isSug ? `<button type="button" class="btn sm ghost" data-qc-unsug="${id}">Quitar de sugeridos</button>` : `<button type="button" class="btn sm" data-qc-sug="${id}">Agregar a sugeridos</button>`)
+          : (isSug ? '' : `<button type="button" class="btn sm ghost" data-qc-drop="${id}" title="Quitar de este conteo"><i class="ic ic-x"></i></button>`)}</span>
+      </div>`;
+    }).join('')}</div>` : `<p class="muted">No hay productos sugeridos.${admin ? ' Busca uno abajo y presiona <b>Agregar a sugeridos</b>.' : ' El administrador los elige.'}</p>`}
+    ${catalogSearchBox(0, 'qcSearch', 'Contar otro producto: nombre, código de barras o SKU…')}
+    ${admin ? '<p class="muted"><small>Los <b>sugeridos</b> aparecen siempre para todos los cajeros; solo el administrador los cambia.</small></p>' : ''}
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar ${sc('Esc')}</button><button class="btn primary" id="qcSave">Guardar conteo</button></div>`, { wide: true });
+  const m = $('#modal');
+  const vals = () => Object.fromEntries($$('.qc-in', m).map((i) => [i.dataset.id, i.value]));
+  const upd = (inp) => {
+    const p = product(inp.dataset.id);
+    const out = $(`[data-diff="${inp.dataset.id}"]`, m);
+    out.innerHTML = inp.value.trim() === '' ? '' : diffHtml(r2(num(inp.value) - stockOf(p.id)), p.unit);
+  };
+  const inputs = $$('.qc-in', m);
+  inputs.forEach((inp, i) => {
+    upd(inp);
+    inp.addEventListener('input', () => upd(inp));
+    // Enter pasa al siguiente producto; en el último, guarda
+    inp.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault(); e.stopPropagation();
+      if (inputs[i + 1]) { inputs[i + 1].focus(); inputs[i + 1].select(); } else $('#qcSave').click();
+    });
+  });
+  if (matchMedia('(pointer:fine)').matches) (inputs.find((x) => x.value === '') || inputs[0])?.focus();
+  bindCatalogSearch(m, 'qcSearch', (_i, p) => {
+    const v = vals();
+    quickCountModal(ids.includes(p.id) ? extra : [...extra, p.id], v);
+    const inp = $(`.qc-in[data-id="${p.id}"]`);
+    inp?.focus(); inp?.select();
+  });
+  $$('[data-qc-drop]', m).forEach((b) => b.addEventListener('click', () => quickCountModal(extra.filter((x) => x !== b.dataset.qcDrop), vals())));
+  $$('[data-qc-unsug]', m).forEach((b) => b.addEventListener('click', async () => {
+    const v = vals(); const id = b.dataset.qcUnsug;
+    await saveQuickCountIds(sug.filter((x) => x !== id));
+    toast(`${product(id)?.name} ya no es sugerido`, 'ok');
+    quickCountModal([...extra, id], v); // sigue en este conteo como extra
+  }));
+  $$('[data-qc-sug]', m).forEach((b) => b.addEventListener('click', async () => {
+    const v = vals(); const id = b.dataset.qcSug;
+    await saveQuickCountIds([...sug, id]);
+    toast(`${product(id)?.name} agregado a sugeridos`, 'ok');
+    quickCountModal(extra.filter((x) => x !== id), v);
+  }));
+  $('#qcSave').addEventListener('click', async () => {
+    const filled = $$('.qc-in', m).filter((i) => i.value.trim() !== '');
+    if (!filled.length) return toast('Escribe lo contado de al menos un producto', 'err');
+    const bad = filled.find((i) => !Number.isFinite(parseFloat(i.value.replace(',', '.'))) || num(i.value) < 0);
+    if (bad) { bad.focus(); return toast('Revisa las cantidades: deben ser números de 0 en adelante', 'err'); }
+    const batch = uuid();
+    const pairs = [];
+    const done = [];
+    for (const inp of filled) {
+      const p = product(inp.dataset.id);
+      const expected = r2(stockOf(p.id));
+      const counted = r2(num(inp.value));
+      const difference = r2(counted - expected);
+      const mv = difference !== 0 ? movement(p.id, difference, 'count', batch, `Conteo rápido: contado ${counted}, sistema ${expected}`) : null;
+      if (mv) pairs.push(mv);
+      const rec = { id: uuid(), batch_id: batch, product_id: p.id, product_name: p.name, unit: p.unit || 'pz', expected, counted, difference, movement_id: mv ? mv[1].id : null, session_id: S.session?.id || null, note: '', user_name: userName(), device_id: S.device.id };
+      pairs.push(['stock_counts', rec]);
+      done.push(rec);
+    }
+    closeModal();
+    await saveMany(pairs);
+    const off = done.filter((d) => d.difference !== 0);
+    openModal(`<div class="center"><div class="big-icon ${off.length ? 'muted' : 'ok'}"><i class="ic ic-${off.length ? 'alert' : 'check'}"></i></div>
+      <h2>Conteo guardado</h2><p>${off.length ? `${off.length} producto${off.length === 1 ? '' : 's'} con diferencia; la existencia ya se ajustó a lo contado.` : 'Todo cuadra con el sistema.'}</p></div>
+      <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Sistema</th><th class="r">Contado</th><th class="r">Diferencia</th></tr></thead>
+      <tbody>${done.map((d) => `<tr><td>${esc(d.product_name)}</td><td class="r">${qtyFmt(d.expected, d.unit)}</td><td class="r">${qtyFmt(d.counted, d.unit)}</td><td class="r">${diffHtml(d.difference, d.unit)}</td></tr>`).join('')}</tbody></table></div>
+      <div class="row end"><button class="btn primary" data-action="close">Listo ${sc('Enter')}</button></div>`);
+    $('#modal .btn.primary').focus();
   });
 }
 
@@ -2057,7 +2174,7 @@ function cashViewModal(sess) {
 }
 
 // ---------- FICHA DEL PRODUCTO ----------
-const MOV_TYPE = { tortilla: 'Tortilla recibida', sale: 'Venta', sale_cancel: 'Cancelación de venta', sale_return: 'Devolución', purchase: 'Compra', adjust: 'Ajuste', import: 'Importación', initial: 'Existencia inicial' };
+const MOV_TYPE = { count: 'Conteo rápido', tortilla: 'Tortilla recibida', sale: 'Venta', sale_cancel: 'Cancelación de venta', sale_return: 'Devolución', purchase: 'Compra', adjust: 'Ajuste', import: 'Importación', initial: 'Existencia inicial' };
 const CHANGE_SOURCE = { manual: 'Edición manual', purchase: 'Compra', ai_ticket: 'Ticket con IA', import: 'Importación', baseline: 'Valor al iniciar el historial' };
 const FIELD_LABEL = { price: 'Precio de venta', cost: 'Costo' };
 const byDate = (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
@@ -3285,6 +3402,8 @@ function viewDay() {
   const buysCash = r2(buys.reduce((s, o) => s + num(o.cash_paid), 0));
 
   const tort = S.tortilla.filter((x) => inDay(x.created_at));
+  const counts = S.counts.filter((x) => inDay(x.created_at)).sort((x, y) => x.created_at.localeCompare(y.created_at));
+  const countsOff = counts.filter((c) => Number(c.difference) !== 0);
   const tortPend = tort.filter((x) => !x.po_id);
 
   const sessFolio = (id) => S.cashSessions.find((s) => s.id === id)?.folio || '';
@@ -3341,6 +3460,13 @@ function viewDay() {
         : '<p class="muted">No se anotó tortilla este día.</p>'}
       </section>
     </div>
+
+    <section class="card"><h3>Conteos rápidos${counts.length ? ` <small class="muted">· ${counts.length} producto${counts.length === 1 ? '' : 's'} contado${counts.length === 1 ? '' : 's'}${countsOff.length ? `, <span class="neg">${countsOff.length} con diferencia</span>` : ', todo cuadró'}</small>` : ''}</h3>
+      ${counts.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Hora</th><th>Contó</th><th>Producto</th><th class="r">Sistema</th><th class="r">Contado</th><th class="r">Diferencia</th></tr></thead>
+      <tbody>${counts.map((c) => `<tr><td><small>${timeOf(c.created_at)}</small></td><td><small>${esc(c.user_name || '')}</small></td><td>${esc(c.product_name || product(c.product_id)?.name || '')}</td>
+        <td class="r">${qtyFmt(c.expected, c.unit)}</td><td class="r">${qtyFmt(c.counted, c.unit)}</td><td class="r">${diffHtml(r2(c.difference), c.unit)}</td></tr>`).join('')}</tbody></table></div>`
+      : '<p class="muted">No se hicieron conteos rápidos este día.</p>'}
+    </section>
 
     <section class="card"><h3>Ingresos de efectivo</h3>${moveTable(ins, '+', 'Sin ingresos este día.')}</section>
     <section class="card"><h3>Egresos de efectivo</h3>${moveTable(outs, '−', 'Sin egresos este día.')}</section>
@@ -3823,6 +3949,7 @@ const actions = {
   'cart-del': (el) => { S.cart.splice(el.dataset.idx, 1); render(); },
   'perishables': () => perishablesModal(),
   'tortilla': () => tortillaModal(),
+  'quick-count': () => quickCountModal(),
   'day-go': () => { closeModal(); S.view = 'day'; render(); window.scrollTo(0, 0); },
   'shortcuts': () => shortcutsModal(),
   'debts': () => debtsModal(),
@@ -3954,6 +4081,7 @@ const SHORTCUTS = [
     ['Ctrl+L', 'Cobrar monto libre'],
     ['Ctrl+G', 'Perecederos (granel)'],
     ['Ctrl+I', 'Tortilla: anotar lo recibido o pagarla'],
+    ['Ctrl+Y', 'Conteo rápido (Enter pasa al siguiente producto)'],
     ['Ctrl+D', 'Deudas y envases'],
     ['↑ ↓', 'Con la búsqueda vacía: elegir un renglón de la venta'],
     ['+ / −', 'Sumar o restar una pieza al renglón elegido'],
@@ -4019,6 +4147,7 @@ document.addEventListener('keydown', (e) => {
       l: () => (can('free_amount') ? quickItemModal() : toast('No tienes permiso para cobrar monto libre', 'err')),
       g: () => perishablesModal(),
       i: () => tortillaModal(),
+      y: () => quickCountModal(),
       d: () => debtsModal(),
       '/': () => shortcutsModal(),
       Enter: () => (S.cart.length ? checkoutModal() : toast('Agrega productos para cobrar')),
