@@ -753,13 +753,15 @@ async function payWithPoint(total) {
   const box = $('#payDetail');
   const ext = `POS-${S.device.prefix}-${Date.now()}`;
   let order;
-  box.innerHTML = '<p class="center"><span class="spinner"></span> Enviando cobro a la terminal…</p>';
+  box.innerHTML = `<div class="mp-send" role="status" aria-live="polite">
+      <div class="mp-send-anim" aria-hidden="true"><span class="mp-send-card"><i class="ic ic-card"></i></span><span class="mp-send-track"><i></i><i></i><i></i></span><span class="mp-send-term"><i class="ic ic-terminal"></i></span></div>
+      <p><b>Enviando cobro de ${fmt(total)} a la terminal</b><span class="mp-dots"><i>.</i><i>.</i><i>.</i></span></p></div>`;
   try {
     order = await sync.callFunction('mp-point', { action: 'create_order', terminal_id: S.settings.terminal_id, amount: total.toFixed(2), external_reference: ext, description: S.settings.business_name || 'Venta' });
   } catch (e) { box.innerHTML = `<p class="warn">No se pudo enviar: ${esc(e.message)}</p>`; return; }
   let stopped = false;
   modalClose = () => { stopped = true; };
-  box.innerHTML = `<div class="center"><div class="big-icon"><i class="ic ic-card"></i></div><p><b>Pide al cliente que pase su tarjeta en la terminal.</b></p><p class="muted" id="mpState">Esperando pago…</p>
+  box.innerHTML = `<div class="center"><div class="big-icon mp-wait"><i class="ic ic-terminal"></i></div><p><b>Pide al cliente que pase su tarjeta en la terminal.</b></p><p class="muted" id="mpState">Esperando pago…</p>
     <button class="btn danger" id="mpCancel">Cancelar cobro</button></div>`;
   $('#mpCancel').addEventListener('click', async () => {
     try { await sync.callFunction('mp-point', { action: 'cancel_order', order_id: order.id }); $('#mpState').textContent = 'Cancelación solicitada…'; }
@@ -3463,7 +3465,10 @@ async function loadTerminals() {
   try {
     const res = await sync.callFunction('mp-point', { action: 'list_terminals' });
     const list = res?.data?.terminals || [];
-    box.innerHTML = list.length ? `<div class="list">${list.map((t) => `<div class="list-row"><div><b>${esc(t.id)}</b><br><small class="muted">Modo: ${esc(t.operating_mode)}</small></div>
+    const place = (name, id, label) => (name ? esc(name) : id ? `${label} #${esc(id)}` : '<span class="muted">sin asignar</span>');
+    box.innerHTML = list.length ? `<div class="list">${list.map((t) => `<div class="list-row"><div><b>${esc(t.id)}</b>${t.id === S.settings.terminal_id ? ' <span class="badge received">En uso</span>' : ''}
+        <br><small class="term-where"><i class="ic ic-bank"></i> Tienda: <b>${place(t.store_name, t.store_id, 'Tienda')}</b> · Caja: <b>${place(t.pos_name, t.pos_id, 'Caja')}</b></small>
+        <br><small class="muted">Modo: ${esc(t.operating_mode)}</small></div>
       <div class="row gap">${t.operating_mode !== 'PDV' ? `<button class="btn sm" data-pdv="${esc(t.id)}">Activar modo PDV</button>` : ''}<button class="btn sm primary" data-term="${esc(t.id)}">Usar esta</button></div></div>`).join('')}</div>`
       : '<p class="muted">No se encontraron terminales en tu cuenta de Mercado Pago.</p>';
     $$('[data-term]', box).forEach((b) => b.addEventListener('click', async () => { await saveSettings({ terminal_id: b.dataset.term, terminal_name: b.dataset.term }); toast('Terminal seleccionada', 'ok'); render(); }));
