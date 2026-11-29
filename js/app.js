@@ -935,14 +935,20 @@ function perishablesModal() {
 // La tortilla llega en varias entregas durante el día: cada una se anota con sus kilos y su precio por kilo
 // (tortilla_receipts). "Pagar toda la tortilla" junta las entregas pendientes en una orden de compra recibida
 // (source 'tortilla') y, si se paga con efectivo de la caja, registra el egreso (kind 'tortilla').
-// No mueve existencias: la tortilla no se controla por inventario.
+// Cada entrega suma a la existencia del producto "Tortilla" (que se vende por pieza: 1 pieza = medio kilo),
+// con un movimiento de tipo 'tortilla'; si la entrega se quita, se resta con otro movimiento.
+const TORTILLA_PZ_PER_KG = 2;
+const tortillaProduct = () => S.products.find((p) => norm(p.name).trim() === 'tortilla' && p.active !== false) || null;
+const tortillaPz = (kg) => r2(Number(kg) * TORTILLA_PZ_PER_KG);
+const pzFmt = (n) => `${r2(n).toLocaleString('es-MX')} pz`;
 const tortillaPending = () => S.tortilla.filter((t) => !t.po_id);
 const kg3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 const tortillaKg = (list) => kg3(list.reduce((t, x) => t + Number(x.kg), 0));
 const tortillaTotal = (list) => r2(list.reduce((t, x) => t + Number(x.kg) * Number(x.price), 0));
 function tortillaLastPrice() {
   for (let i = S.tortilla.length - 1; i >= 0; i--) if (Number(S.tortilla[i].price) > 0) return Number(S.tortilla[i].price);
-  return 0;
+  // Sin entregas anteriores: el costo por pieza del producto convertido a kilo
+  return r2((Number(tortillaProduct()?.cost) || 0) * TORTILLA_PZ_PER_KG);
 }
 function tortillaLine() {
   const p = tortillaPending();
@@ -968,6 +974,7 @@ function tortillaModal() {
       <button class="btn primary" id="toAdd" data-enter>Agregar ${sc('Enter')}</button>
     </div>
     <p class="muted" id="toCalc"><small>Anota cada entrega en cuanto llegue; cuando se le pague al tortillero usa <b>Pagar toda la tortilla</b>.</small></p>
+    <p class="muted tort-stock"><small>${tortillaProduct() ? `Cada kilo suma ${TORTILLA_PZ_PER_KG} piezas a la existencia de <b>${esc(tortillaProduct().name)}</b> (hoy: ${pzFmt(stockOf(tortillaProduct().id))}).` : '<span class="low">No se encontró el producto <b>Tortilla</b>: lo recibido no se suma a ninguna existencia.</span>'}</small></p>
     <h3>Pendiente de pagar</h3>
     ${pend.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Entrega</th><th class="r">Kilos</th><th class="r">Precio/kg</th><th class="r">Importe</th><th>Anotó</th><th></th></tr></thead>
       <tbody>${tortillaRows(pend, { remove: true })}</tbody>
@@ -980,7 +987,7 @@ function tortillaModal() {
       <button class="btn danger" id="toPay" ${pend.length ? '' : 'disabled'}><i class="ic ic-wallet"></i> Pagar toda la tortilla${pend.length ? ` · ${fmt(total)}` : ''}</button></div>`, { wide: true });
   const calc = () => {
     const kg = num($('#toKg').value), price = num($('#toPrice').value);
-    if (kg > 0 && price > 0) $('#toCalc').innerHTML = `Esta entrega: <b>${kgFmt(kg)} × ${fmt(price)} = ${fmt(kg * price)}</b>`;
+    if (kg > 0 && price > 0) $('#toCalc').innerHTML = `Esta entrega: <b>${kgFmt(kg)} × ${fmt(price)} = ${fmt(kg * price)}</b>${tortillaProduct() ? ` · suma ${pzFmt(tortillaPz(kg))} a la existencia` : ''}`;
   };
   $('#toKg').addEventListener('input', calc);
   $('#toPrice').addEventListener('input', calc);
@@ -990,16 +997,24 @@ function tortillaModal() {
     const price = r2(num($('#toPrice').value));
     if (kg <= 0) { $('#toKg').focus(); return toast('Escribe los kilos recibidos', 'err'); }
     if (price <= 0) { $('#toPrice').focus(); return toast('Escribe el precio por kilo', 'err'); }
-    await saveMany([['tortilla_receipts', { id: uuid(), kg, price, amount: r2(kg * price), note: $('#toNote').value.trim(), po_id: null, paid_at: null, paid_by: null, user_name: userName(), device_id: S.device.id }]]);
-    toast(`Tortilla anotada: ${kgFmt(kg)} · ${fmt(kg * price)}`, 'ok');
+    const id = uuid();
+    const prod = tortillaProduct();
+    const pairs = [['tortilla_receipts', { id, kg, price, amount: r2(kg * price), note: $('#toNote').value.trim(), po_id: null, paid_at: null, paid_by: null, user_name: userName(), device_id: S.device.id }]];
+    if (prod) pairs.push(movement(prod.id, tortillaPz(kg), 'tortilla', id, `Tortilla recibida (${kgFmt(kg)})`));
+    await saveMany(pairs);
+    toast(`Tortilla anotada: ${kgFmt(kg)} · ${fmt(kg * price)}${prod ? ` · +${pzFmt(tortillaPz(kg))} a la existencia` : ''}`, 'ok');
     tortillaModal();
   });
   $$('[data-tort-del]').forEach((b) => b.addEventListener('click', async () => {
     const t = S.tortilla.find((x) => x.id === b.dataset.tortDel);
     if (!t || t.po_id) return;
     if (!confirm(`¿Quitar la entrega de ${kgFmt(t.kg)} (${fmt(Number(t.kg) * Number(t.price))})? Úsalo solo si se anotó por error.`)) return;
-    await saveMany([['tortilla_receipts', { ...t, deleted: true }]]);
-    toast('Entrega quitada', 'ok');
+    // Se resta solo si al anotarla se sumó a la existencia
+    const added = S.movements.find((m) => m.type === 'tortilla' && m.ref_id === t.id && Number(m.qty) > 0);
+    const pairs = [['tortilla_receipts', { ...t, deleted: true }]];
+    if (added) pairs.push(movement(added.product_id, -Number(added.qty), 'tortilla', t.id, `Entrega de tortilla quitada (${kgFmt(t.kg)})`));
+    await saveMany(pairs);
+    toast(`Entrega quitada${added ? ` · −${pzFmt(added.qty)} de la existencia` : ''}`, 'ok');
     tortillaModal();
   }));
   $('#toPay').addEventListener('click', () => tortillaPayModal());
@@ -1011,7 +1026,7 @@ function tortillaPayModal() {
   const total = tortillaTotal(pend);
   openModal(`<h2><i class="ic ic-wallet"></i> Pagar toda la tortilla</h2>
     <p>Se pagan <b>${pend.length} entrega${pend.length === 1 ? '' : 's'}</b> · <b>${kgFmt(tortillaKg(pend))}</b> · total <b>${fmt(total)}</b>.</p>
-    <p class="muted"><small>Se creará una <b>orden de compra recibida</b> de la tortillería con cada entrega como renglón. No cambia existencias.</small></p>
+    <p class="muted"><small>Se creará una <b>orden de compra recibida</b> de la tortillería con cada entrega como renglón. La existencia ya se sumó al anotar cada entrega.</small></p>
     ${cashPayHtml(total)}
     <div class="row gap end wrap"><button class="btn ghost" id="tpBack">Regresar</button><button class="btn primary" id="tpOk">Pagar ${fmt(total)}</button></div>`);
   bindCashPay();
@@ -2038,7 +2053,7 @@ function cashViewModal(sess) {
 }
 
 // ---------- FICHA DEL PRODUCTO ----------
-const MOV_TYPE = { sale: 'Venta', sale_cancel: 'Cancelación de venta', sale_return: 'Devolución', purchase: 'Compra', adjust: 'Ajuste', import: 'Importación', initial: 'Existencia inicial' };
+const MOV_TYPE = { tortilla: 'Tortilla recibida', sale: 'Venta', sale_cancel: 'Cancelación de venta', sale_return: 'Devolución', purchase: 'Compra', adjust: 'Ajuste', import: 'Importación', initial: 'Existencia inicial' };
 const CHANGE_SOURCE = { manual: 'Edición manual', purchase: 'Compra', ai_ticket: 'Ticket con IA', import: 'Importación', baseline: 'Valor al iniciar el historial' };
 const FIELD_LABEL = { price: 'Precio de venta', cost: 'Costo' };
 const byDate = (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
@@ -2275,7 +2290,7 @@ function poModal(order, opts = {}) {
         <label class="check"><input type="checkbox" id="poProrate" ${o.discount_prorate ? 'checked' : ''} ${locked ? 'disabled' : ''}> Repartir el descuento en el costo de cada producto <small class="muted">(al recibir, el costo queda con descuento)</small></label>`}
         <div class="cart-total"><span>Total</span><b id="poTotal">${fmt(tt.total)}</b></div>
       </div>
-      ${o.status === 'received' ? `<p class="muted">${o.source === 'tortilla' ? `Pago de tortilla registrado el ${dateTime(o.received_at)} (no cambia existencias).` : `Recibida el ${dateTime(o.received_at)}. El inventario ya se actualizó.`}${num(o.cash_paid) ? ` Pagada con efectivo de caja: <b>${fmt(o.cash_paid)}</b>.` : ''}</p>` : ''}
+      ${o.status === 'received' ? `<p class="muted">${o.source === 'tortilla' ? `Pago de tortilla registrado el ${dateTime(o.received_at)} (la existencia se sumó al anotar cada entrega).` : `Recibida el ${dateTime(o.received_at)}. El inventario ya se actualizó.`}${num(o.cash_paid) ? ` Pagada con efectivo de caja: <b>${fmt(o.cash_paid)}</b>.` : ''}</p>` : ''}
       <div class="row gap end wrap">
         ${opts.back ? '<button class="btn ghost" id="poBack"><i class="ic ic-arrow-left"></i> Volver a la ficha</button>' : ''}
         <button class="btn ghost" data-action="close">Cerrar</button>

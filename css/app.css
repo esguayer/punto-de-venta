@@ -561,3 +561,4 @@ h3 kbd.sc { font-weight: 500; }
 .day-title { display: inline-block; }
 .day-title::first-letter { text-transform: uppercase; }
 .ic.flip { transform: scaleX(-1); }
+.mv-tortilla { background: #ffedd5; color: #9a3412; }
