@@ -464,7 +464,7 @@ function renderSyncBadge(st) {
   else if (st.error) { txt = 'Error de sincronización'; cls = 'err'; }
   else if (st.pending) { txt = `${st.pending} por subir`; cls = 'busy'; }
   else { txt = 'Sincronizado'; cls = 'ok'; }
-  b.textContent = txt;
+  b.innerHTML = `<span>${esc(txt)}</span>`; // en un <span> para que se recorte con … si no cabe
   b.className = `sync-badge ${cls}`;
   b.title = st.error || (st.lastSync ? `Última sincronización: ${dateTime(st.lastSync)}` : '');
 }
@@ -518,11 +518,11 @@ function topSellers(days = 30, n = 12) {
   }
   return [...count.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => product(id)).filter((p) => p && p.active !== false).slice(0, n);
 }
+// Favoritos (marcados con la estrella) y, en su propia sección debajo, los más vendidos que no son favoritos
 function favoriteList() {
   const pinned = S.products.filter((p) => p.is_favorite && p.active !== false);
   const ids = new Set(pinned.map((p) => p.id));
-  const top = topSellers().filter((p) => !ids.has(p.id));
-  return [...pinned.map((p) => ({ p, pin: true })), ...top.map((p) => ({ p, pin: false }))].slice(0, 24);
+  return { pinned, top: topSellers().filter((p) => !ids.has(p.id)) };
 }
 function searchProducts(q) {
   const t = norm(q);
@@ -575,8 +575,10 @@ function viewSell() {
         <button class="per-btn debt-btn" data-action="debts" title="Deudas y envases (Ctrl+D)"><span class="per-ico"><i class="ic ic-notebook"></i></span><span><b>Deudas y Envases</b><br><small>${debtSummaryLine()}</small></span>${sc('Ctrl+D')}</button>
       </div>
       ${S.search ? `<h3>Resultados ${sc('↑ ↓ y Enter')}</h3><div class="tiles" id="sellResults">${results.map((p) => productTile(p, p.is_favorite)).join('') || '<p class="muted">Sin resultados</p>'}</div>` : ''}
-      <h3>Favoritos y más vendidos</h3>
-      <div class="tiles">${favs.map(({ p, pin }) => productTile(p, pin)).join('') || '<p class="muted">Marca productos con <i class="ic ic-star-fill"></i> en <b>Productos</b>; aquí también aparecerán solos los más vendidos.</p>'}</div>
+      <h3>Favoritos</h3>
+      <div class="tiles">${favs.pinned.map((p) => productTile(p, true)).join('') || '<p class="muted">Marca productos con <i class="ic ic-star-fill"></i> en <b>Productos</b> para tenerlos siempre aquí.</p>'}</div>
+      ${favs.top.length ? `<h3>Más vendidos <small class="muted">· sugeridos, últimos 30 días</small></h3>
+      <div class="tiles">${favs.top.map((p) => productTile(p, false)).join('')}</div>` : ''}
     </section>
     <aside class="cart">
       <h3>Venta actual ${S.cart.length ? sc('↑ ↓ + − Supr') : ''}</h3>
@@ -2179,11 +2181,15 @@ function viewPurchases() {
       <tbody>${S.pos.map((o) => `<tr>
         <td>${esc(o.folio)}${o.source === 'ai_ticket' ? ' <span title="Creada desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${pendingLines(o).length && (o.status === 'draft' || o.status === 'sent') ? ` <span class="badge pend">${pendingLines(o).length} pendiente(s)</span>` : ''}</td>
         <td>${esc(o.supplier_name || '—')}</td><td>${dateTime(o.created_at)}</td>
-        <td><span class="badge ${o.status}">${PO_STATUS[o.status]}</span></td>
+        <td><span class="badge ${o.status}">${PO_STATUS[o.status]}</span>${isAdmin() && o.status === 'received' && lowMarginLines(o).length ? ` <button class="badge pend lm-badge" data-lm="${o.id}" title="Productos con margen menor a ${pctFmt(MIN_MARGIN)}">Margen bajo: ${lowMarginLines(o).length}</button>` : ''}</td>
         <td class="r">${fmt(o.total)}${num(o.discount_amount) ? `<br><small class="muted">desc. ${esc(discLabel(o))}</small>` : ''}</td>
         <td class="r">${can('purchases') ? `<button class="btn sm" data-action="po-open" data-id="${o.id}">Abrir</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aún no hay órdenes de compra.</td></tr>'}</tbody>
     </table></div></div>`;
 }
+
+afterRender.purchases = (main) => {
+  $$('[data-lm]', main).forEach((b) => b.addEventListener('click', () => { const o = S.pos.find((x) => x.id === b.dataset.lm); if (o) lowMarginModal(o, lowMarginLines(o)); }));
+};
 
 function supplierOptions(selected) {
   return `<option value="">— Sin proveedor —</option>${S.suppliers.map((s) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<option value="__new">+ Nuevo proveedor…</option>`;
@@ -2213,6 +2219,34 @@ function poTotals(o) {
 const discLabel = (o) => (num(o.discount_amount ?? o.discount_value) ? (o.discount_type === 'amount' ? fmt(o.discount_value) : `${num(o.discount_value)}%`) : '');
 // Costo real por pieza de un renglón: con el descuento repartido si así se eligió
 const netCost = (o, i) => (o.discount_prorate !== false && i.net_cost != null ? Number(i.net_cost) : num(i.cost));
+// Margen mínimo esperado sobre el precio de venta: (precio − costo) / precio. Si una compra lo deja más bajo, se avisa al administrador.
+const MIN_MARGIN = 0.35;
+const marginOf = (price, cost) => (Number(price) > 0 ? (Number(price) - Number(cost)) / Number(price) : null);
+const pctFmt = (m) => `${(Math.round(m * 1000) / 10).toLocaleString('es-MX')}%`;
+function lowMarginLines(o) {
+  const out = [];
+  for (const i of o.items || []) {
+    const p = product(i.product_id);
+    if (!p) continue;
+    const cost = r2(netCost(o, i));
+    const m = marginOf(p.price, cost);
+    if (m != null && cost > 0 && m < MIN_MARGIN) out.push({ p, cost, margin: m });
+  }
+  return out;
+}
+function lowMarginModal(o, lines) {
+  openModal(`<h2><i class="ic ic-alert"></i> Margen menor a ${pctFmt(MIN_MARGIN)}</h2>
+    <p>En la compra <b>${esc(o.folio)}</b>${o.supplier_name ? ` (${esc(o.supplier_name)})` : ''}, ${lines.length === 1 ? 'este producto deja' : `estos ${lines.length} productos dejan`} un margen menor al ${pctFmt(MIN_MARGIN)} con su precio de venta actual:</p>
+    <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Costo</th><th class="r">Precio</th><th class="r">Margen</th><th class="r">Precio para ${pctFmt(MIN_MARGIN)}</th><th></th></tr></thead>
+    <tbody>${lines.map((l) => `<tr><td>${esc(l.p.name)}</td><td class="r">${fmt(l.cost)}</td><td class="r">${fmt(l.p.price)}</td><td class="r neg"><b>${pctFmt(l.margin)}</b></td>
+      <td class="r">${fmt(Math.ceil((l.cost / (1 - MIN_MARGIN)) * 2) / 2)}</td>
+      <td class="r">${can('products_edit') ? `<button class="btn sm" data-lm-edit="${l.p.id}">Cambiar precio</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+    <p class="muted"><small>Margen = (precio − costo) ÷ precio. El precio sugerido redondea a 50 centavos hacia arriba.</small></p>
+    <div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>`, { wide: true });
+  $$('[data-lm-edit]').forEach((b) => b.addEventListener('click', () => {
+    productModal(product(b.dataset.lmEdit), { onSaved: () => { const again = lowMarginLines(o); if (again.length) lowMarginModal(o, again); }, onCancel: () => lowMarginModal(o, lowMarginLines(o)) });
+  }));
+}
 
 // ¿Se pagó la compra con efectivo de la caja? (al recibir mercancía)
 function cashPayHtml(total) {
@@ -2419,6 +2453,8 @@ function poModal(order, opts = {}) {
       await saveMany(pairs, { source: 'purchase', ref_id: o.id, note: `Compra ${o.folio}${t.discount && o.discount_prorate ? ` (desc. ${discLabel(o)})` : ''}` });
       toast(status === 'received' ? `Mercancía recibida e inventario actualizado${cashPaid ? ` · egreso de caja ${fmt(cashPaid)}` : ''}` : 'Orden guardada', 'ok');
       opts.back?.();
+      // Al administrador se le avisa aquí mismo; a los demás administradores les llega la notificación
+      if (status === 'received' && isAdmin()) { const low = lowMarginLines(o); if (low.length) lowMarginModal(o, low); }
     };
     $('#poSave', m)?.addEventListener('click', () => { sync2(); persist('draft'); });
     $('#poSend', m)?.addEventListener('click', () => { sync2(); persist('sent'); });
@@ -3291,15 +3327,15 @@ function viewDay() {
 
     <div class="grid2">
       <section class="card"><h3>Ventas por método de pago</h3>
-        <table class="table compact">${Object.entries(byMethod).map(([k, v]) => `<tr><td>${esc(PAY[k] || k)}</td><td class="r">${v.n} venta${v.n === 1 ? '' : 's'}</td><td class="r">${fmt(v.total)}</td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}
-        ${ok.length ? `<tr><td><b>Total</b></td><td class="r">${ok.length}</td><td class="r"><b>${fmt(net)}</b></td></tr>` : ''}</table>
+        <div class="table-wrap"><table class="table compact">${Object.entries(byMethod).map(([k, v]) => `<tr><td>${esc(PAY[k] || k)}</td><td class="r">${v.n} venta${v.n === 1 ? '' : 's'}</td><td class="r">${fmt(v.total)}</td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}
+        ${ok.length ? `<tr><td><b>Total</b></td><td class="r">${ok.length}</td><td class="r"><b>${fmt(net)}</b></td></tr>` : ''}</table></div>
         ${sales.length - ok.length ? `<p class="muted"><small>${sales.length - ok.length} venta(s) cancelada(s)</small></p>` : ''}
       </section>
       <section class="card"><h3>Tortilla</h3>
-        ${tort.length ? `<table class="table compact"><thead><tr><th>Entrega</th><th class="r">Kilos</th><th class="r">Importe</th><th>Estado</th></tr></thead>
+        ${tort.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Entrega</th><th class="r">Kilos</th><th class="r">Importe</th><th>Estado</th></tr></thead>
           <tbody>${tort.map((x) => `<tr><td><small>${timeOf(x.created_at)} · ${esc(x.user_name || '')}</small></td><td class="r">${kgFmt(x.kg)}</td><td class="r">${fmt(Number(x.kg) * Number(x.price))}</td>
             <td>${x.po_id ? `<span class="badge received">Pagada</span> <small class="muted">${esc(S.pos.find((o) => o.id === x.po_id)?.folio || '')}</small>` : '<span class="badge pend">Pendiente</span>'}</td></tr>`).join('')}</tbody>
-          <tfoot><tr><td><b>Total</b></td><td class="r"><b>${kgFmt(tortillaKg(tort))}</b></td><td class="r"><b>${fmt(tortillaTotal(tort))}</b></td><td>${tortPend.length ? `<small class="low">${fmt(tortillaTotal(tortPend))} sin pagar</small>` : ''}</td></tr></tfoot></table>`
+          <tfoot><tr><td><b>Total</b></td><td class="r"><b>${kgFmt(tortillaKg(tort))}</b></td><td class="r"><b>${fmt(tortillaTotal(tort))}</b></td><td>${tortPend.length ? `<small class="low">${fmt(tortillaTotal(tortPend))} sin pagar</small>` : ''}</td></tr></tfoot></table></div>`
         : '<p class="muted">No se anotó tortilla este día.</p>'}
       </section>
     </div>
@@ -4022,8 +4058,8 @@ const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!VAPID_PUBLIC_KEY;
 const canNotify = () => sync.status.loggedIn && can('reports');
-const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)']];
-const pushEvents = async () => ({ cash_cut: true, purchase_received: true, purchase_pending: true, ...((await db.getMeta('pushEvents')) || {}) });
+const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)'], ['low_margin', 'Productos comprados con margen menor a 35% (solo administradores)']];
+const pushEvents = async () => ({ cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, ...((await db.getMeta('pushEvents')) || {}) });
 async function pushSub() {
   if (!pushSupported()) return null;
   const reg = await navigator.serviceWorker.ready;
@@ -4125,7 +4161,7 @@ async function fillWhatsApp() {
   if (!navigator.onLine) { box.innerHTML = '<p class="muted">Necesitas internet para configurar WhatsApp.</p>'; return; }
   let cur = null;
   try { cur = await sync.rpc('pos_whatsapp_get'); } catch (e) { box.innerHTML = `<p class="warn">No se pudo leer la configuración: ${esc(e.message)}</p>`; return; }
-  const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, ...(cur?.events || {}) };
+  const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, ...(cur?.events || {}) };
   box.innerHTML = `${cur ? `<p><i class="ic ic-check"></i> <b>Activado</b> para <b>${esc(cur.phone)}</b>. Avisar de:</p>`
     : `<p class="muted">Recibe los mismos avisos en <b>tu WhatsApp</b>. Para activarlo (una sola vez):</p>
       <ol class="wa-steps"><li>Agrega a tus contactos el número <b>${WA_BOT}</b> (CallMeBot).</li>

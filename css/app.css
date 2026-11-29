@@ -562,3 +562,18 @@ h3 kbd.sc { font-weight: 500; }
 .day-title::first-letter { text-transform: uppercase; }
 .ic.flip { transform: scaleX(-1); }
 .mv-tortilla { background: #ffedd5; color: #9a3412; }
+.lm-badge { border: 0; cursor: pointer; font: inherit; font-size: .75rem; }
+/* Barra superior: en pantallas angostas los textos se recortan con … en lugar de ensanchar la página */
+.topbar { gap: 8px; }
+.brand { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.top-right { min-width: 0; flex: 0 1 auto; justify-content: flex-end; }
+.top-right > * { flex-shrink: 0; }
+.top-right .user-chip, .top-right .sync-badge { flex-shrink: 1; min-width: 0; }
+.user-chip span, .sync-badge span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-badge { max-width: 40vw; }
+@media (max-width: 420px) {
+  .user-chip { max-width: 24vw; }
+  .sync-badge { max-width: 40vw; }
+}
+/* Las tarjetas en rejilla no se ensanchan por su contenido (tablas y gráficas se desplazan dentro) */
+.grid2 > *, .chart-row > *, .stats > * { min-width: 0; }
