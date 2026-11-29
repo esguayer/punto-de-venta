@@ -75,6 +75,7 @@ const VIEW_ALLOWED = {
   sales: () => can('returns') || can('cancel_sales') || can('reports'),
   purchases: () => can('purchases') || can('ai_tickets'),
   reports: () => can('reports'),
+  day: () => isAdmin(),
 };
 
 // ---------- estado ----------
@@ -82,11 +83,11 @@ const S = {
   view: 'sell', products: [], suppliers: [], sales: [], pos: [], staff: [], movements: [], changes: [], stock: new Map(), localImgs: new Map(),
   cart: [], search: '', prodSearch: '', range: 'today', settings: {}, device: null,
   returns: [], returnsBySale: new Map(), appSettings: new Map(), salesSearch: '', salesRange: 'today', salesLimit: 100,
-  customers: [], debtMoves: [], balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1,
+  customers: [], debtMoves: [], tortilla: [], dayDate: '', balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1,
 };
 
 async function loadAll() {
-  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
+  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
   S.products = p.filter((x) => !x.deleted).sort(byName);
   S.suppliers = su.filter((x) => !x.deleted).sort(byName);
   S.sales = sa.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -106,6 +107,7 @@ async function loadAll() {
   S.appSettings = new Map(aps.filter((x) => !x.deleted).map((x) => [x.id, x]));
   S.customers = cu.filter((x) => !x.deleted).sort(byName);
   S.debtMoves = dm.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  S.tortilla = tr.filter((x) => !x.deleted).sort((a, b) => a.created_at.localeCompare(b.created_at));
   S.balances = new Map();
   for (const m of S.debtMoves) {
     const b = balanceOf(m.customer_id);
@@ -499,7 +501,7 @@ function render() {
   const u = me();
   $('#userChip').innerHTML = `<i class="ic ic-user"></i> <span>${esc(mode === 'local' ? 'Administrador (local)' : u ? `${u.name || u.email}${u.role === 'admin' ? ' · Administrador' : ''}` : sync.status.email || 'Sin sesión')}</span>`;
   if (locked) { $('#main').innerHTML = viewLock(mode); afterRender.lock($('#main')); return; }
-  const views = { sell: viewSell, sales: viewSales, cash: viewCash, customers: viewCustomers, products: viewProducts, purchases: viewPurchases, reports: viewReports, settings: viewSettings };
+  const views = { day: viewDay, sell: viewSell, sales: viewSales, cash: viewCash, customers: viewCustomers, products: viewProducts, purchases: viewPurchases, reports: viewReports, settings: viewSettings };
   const main = $('#main');
   main.innerHTML = views[S.view]();
   afterRender[S.view]?.(main);
@@ -569,6 +571,7 @@ function viewSell() {
       <div class="sell-extras">
         ${fxCard()}
         <button class="per-btn" data-action="perishables" title="Perecederos (Ctrl+G)"><span class="per-ico"><i class="ic ic-leaf"></i></span><span><b>Perecederos</b><br><small>${bulkProducts().length} producto(s) por kilo</small></span>${sc('Ctrl+G')}</button>
+        <button class="per-btn tort-btn" data-action="tortilla" title="Tortilla recibida (Ctrl+I)"><span class="per-ico"><i class="ic ic-tortilla"></i></span><span><b>Tortilla</b><br><small>${tortillaLine()}</small></span>${sc('Ctrl+I')}</button>
         <button class="per-btn debt-btn" data-action="debts" title="Deudas y envases (Ctrl+D)"><span class="per-ico"><i class="ic ic-notebook"></i></span><span><b>Deudas y Envases</b><br><small>${debtSummaryLine()}</small></span>${sc('Ctrl+D')}</button>
       </div>
       ${S.search ? `<h3>Resultados ${sc('↑ ↓ y Enter')}</h3><div class="tiles" id="sellResults">${results.map((p) => productTile(p, p.is_favorite)).join('') || '<p class="muted">Sin resultados</p>'}</div>` : ''}
@@ -926,6 +929,122 @@ function perishablesModal() {
     el.value = price.toFixed(2);
     toast(`${p.name}: ${fmt(price)}/kg`, 'ok');
   }));
+}
+
+// ---------- TORTILLA ----------
+// La tortilla llega en varias entregas durante el día: cada una se anota con sus kilos y su precio por kilo
+// (tortilla_receipts). "Pagar toda la tortilla" junta las entregas pendientes en una orden de compra recibida
+// (source 'tortilla') y, si se paga con efectivo de la caja, registra el egreso (kind 'tortilla').
+// No mueve existencias: la tortilla no se controla por inventario.
+const tortillaPending = () => S.tortilla.filter((t) => !t.po_id);
+const kg3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+const tortillaKg = (list) => kg3(list.reduce((t, x) => t + Number(x.kg), 0));
+const tortillaTotal = (list) => r2(list.reduce((t, x) => t + Number(x.kg) * Number(x.price), 0));
+function tortillaLastPrice() {
+  for (let i = S.tortilla.length - 1; i >= 0; i--) if (Number(S.tortilla[i].price) > 0) return Number(S.tortilla[i].price);
+  return 0;
+}
+function tortillaLine() {
+  const p = tortillaPending();
+  return p.length ? `${kgFmt(tortillaKg(p))} · ${fmt(tortillaTotal(p))} por pagar` : 'Nada pendiente de pagar';
+}
+const timeOf = (iso) => new Date(iso).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
+const sameDay = (iso) => dayKey(iso) === dayKey(new Date());
+function tortillaRows(list, { remove = false } = {}) {
+  return list.map((t) => `<tr><td><small>${sameDay(t.created_at) ? `Hoy ${timeOf(t.created_at)}` : dateTime(t.created_at)}</small>${t.note ? `<br><small class="muted">${esc(t.note)}</small>` : ''}</td>
+    <td class="r">${kgFmt(t.kg)}</td><td class="r">${fmt(t.price)}</td><td class="r">${fmt(Number(t.kg) * Number(t.price))}</td><td><small>${esc(t.user_name || '')}</small></td>
+    ${remove ? `<td class="r"><button class="btn sm ghost" data-tort-del="${t.id}" title="Quitar esta entrega (se anotó por error)"><i class="ic ic-x"></i></button></td>` : ''}</tr>`).join('');
+}
+function tortillaModal() {
+  const pend = tortillaPending();
+  const total = tortillaTotal(pend);
+  const last = tortillaLastPrice();
+  const paid = S.pos.filter((o) => o.source === 'tortilla' && o.status === 'received').slice(0, 5);
+  openModal(`<h2><i class="ic ic-tortilla"></i> Tortilla</h2>
+    <div class="tort-add">
+      <label>Kilos recibidos<input id="toKg" inputmode="decimal" placeholder="Ej. 10"></label>
+      <label>Precio por kilo<input id="toPrice" inputmode="decimal" value="${last ? last.toFixed(2) : ''}" placeholder="0.00"></label>
+      <label class="tort-note">Nota (opcional)<input id="toNote" placeholder="Ej. entrega de la tarde"></label>
+      <button class="btn primary" id="toAdd" data-enter>Agregar ${sc('Enter')}</button>
+    </div>
+    <p class="muted" id="toCalc"><small>Anota cada entrega en cuanto llegue; cuando se le pague al tortillero usa <b>Pagar toda la tortilla</b>.</small></p>
+    <h3>Pendiente de pagar</h3>
+    ${pend.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Entrega</th><th class="r">Kilos</th><th class="r">Precio/kg</th><th class="r">Importe</th><th>Anotó</th><th></th></tr></thead>
+      <tbody>${tortillaRows(pend, { remove: true })}</tbody>
+      <tfoot><tr><td><b>${pend.length} entrega${pend.length === 1 ? '' : 's'}</b></td><td class="r"><b>${kgFmt(tortillaKg(pend))}</b></td><td></td><td class="r"><b>${fmt(total)}</b></td><td colspan="2"></td></tr></tfoot></table></div>`
+    : '<p class="muted">No hay tortilla pendiente de pagar.</p>'}
+    ${paid.length ? `<details><summary><b>Últimos pagos</b></summary><div class="table-wrap"><table class="table compact"><thead><tr><th>Orden</th><th>Pagada</th><th class="r">Total</th><th>De caja</th>${can('purchases') ? '<th></th>' : ''}</tr></thead>
+      <tbody>${paid.map((o) => `<tr><td>${esc(o.folio)}</td><td><small>${dateTime(o.received_at || o.created_at)}</small></td><td class="r">${fmt(o.total)}</td><td><small>${num(o.cash_paid) ? fmt(o.cash_paid) : 'No'}</small></td>
+        ${can('purchases') ? `<td class="r"><button class="btn sm" data-action="po-open" data-id="${o.id}">Ver</button></td>` : ''}</tr>`).join('')}</tbody></table></div></details>` : ''}
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar ${sc('Esc')}</button>
+      <button class="btn danger" id="toPay" ${pend.length ? '' : 'disabled'}><i class="ic ic-wallet"></i> Pagar toda la tortilla${pend.length ? ` · ${fmt(total)}` : ''}</button></div>`, { wide: true });
+  const calc = () => {
+    const kg = num($('#toKg').value), price = num($('#toPrice').value);
+    if (kg > 0 && price > 0) $('#toCalc').innerHTML = `Esta entrega: <b>${kgFmt(kg)} × ${fmt(price)} = ${fmt(kg * price)}</b>`;
+  };
+  $('#toKg').addEventListener('input', calc);
+  $('#toPrice').addEventListener('input', calc);
+  $('#toKg').focus();
+  $('#toAdd').addEventListener('click', async () => {
+    const kg = kg3(num($('#toKg').value));
+    const price = r2(num($('#toPrice').value));
+    if (kg <= 0) { $('#toKg').focus(); return toast('Escribe los kilos recibidos', 'err'); }
+    if (price <= 0) { $('#toPrice').focus(); return toast('Escribe el precio por kilo', 'err'); }
+    await saveMany([['tortilla_receipts', { id: uuid(), kg, price, amount: r2(kg * price), note: $('#toNote').value.trim(), po_id: null, paid_at: null, paid_by: null, user_name: userName(), device_id: S.device.id }]]);
+    toast(`Tortilla anotada: ${kgFmt(kg)} · ${fmt(kg * price)}`, 'ok');
+    tortillaModal();
+  });
+  $$('[data-tort-del]').forEach((b) => b.addEventListener('click', async () => {
+    const t = S.tortilla.find((x) => x.id === b.dataset.tortDel);
+    if (!t || t.po_id) return;
+    if (!confirm(`¿Quitar la entrega de ${kgFmt(t.kg)} (${fmt(Number(t.kg) * Number(t.price))})? Úsalo solo si se anotó por error.`)) return;
+    await saveMany([['tortilla_receipts', { ...t, deleted: true }]]);
+    toast('Entrega quitada', 'ok');
+    tortillaModal();
+  }));
+  $('#toPay').addEventListener('click', () => tortillaPayModal());
+}
+function tortillaPayModal() {
+  const pend = tortillaPending();
+  if (!pend.length) return tortillaModal();
+  const ids = pend.map((t) => t.id).sort().join();
+  const total = tortillaTotal(pend);
+  openModal(`<h2><i class="ic ic-wallet"></i> Pagar toda la tortilla</h2>
+    <p>Se pagan <b>${pend.length} entrega${pend.length === 1 ? '' : 's'}</b> · <b>${kgFmt(tortillaKg(pend))}</b> · total <b>${fmt(total)}</b>.</p>
+    <p class="muted"><small>Se creará una <b>orden de compra recibida</b> de la tortillería con cada entrega como renglón. No cambia existencias.</small></p>
+    ${cashPayHtml(total)}
+    <div class="row gap end wrap"><button class="btn ghost" id="tpBack">Regresar</button><button class="btn primary" id="tpOk">Pagar ${fmt(total)}</button></div>`);
+  bindCashPay();
+  $('#tpBack').addEventListener('click', () => tortillaModal());
+  $('#tpOk').addEventListener('click', async () => {
+    const pay = readCashPay(total);
+    if (pay.error) {
+      toast(pay.error, 'err');
+      if (pay.needsSession) openCashModal(() => tortillaPayModal());
+      return;
+    }
+    // Si mientras tanto llegó (o se quitó) una entrega desde otro dispositivo, se vuelve a confirmar
+    const now = tortillaPending();
+    if (now.map((t) => t.id).sort().join() !== ids) { toast('Cambiaron las entregas pendientes: revisa el total otra vez', 'err'); return tortillaPayModal(); }
+    if (pay.amount && pay.amount > sessionSummary(S.session).expected && !confirm('El pago es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
+    const pairs = [];
+    let sup = S.suppliers.find((s) => norm(s.name).includes('tortill'));
+    if (!sup && can('purchases')) { sup = { id: uuid(), name: 'Tortillería', contact: '', phone: '', email: '', notes: 'Proveedor creado al pagar la tortilla' }; pairs.push(['suppliers', sup]); }
+    const at = new Date().toISOString();
+    const o = {
+      id: uuid(), folio: await nextFolio('OC'), supplier_id: sup?.id || null, supplier_name: sup?.name || 'Tortillería', status: 'received',
+      items: now.map((t) => ({ product_id: null, name: `Tortilla · ${dateTime(t.created_at)}${t.note ? ` · ${t.note}` : ''}`, qty: Number(t.kg), cost: Number(t.price), net_cost: Number(t.price), tortilla_id: t.id })),
+      subtotal: total, discount_type: 'pct', discount_value: 0, discount_amount: 0, discount_prorate: true, total,
+      cash_paid: pay.amount, cash_session_id: pay.amount ? S.session.id : null,
+      notes: `Pago de tortilla: ${now.length} entrega(s), ${kgFmt(tortillaKg(now))}`, expected_date: null, received_at: at, source: 'tortilla', ticket_ref: null,
+    };
+    pairs.push(['purchase_orders', o]);
+    if (pay.amount) pairs.push(['cash_movements', { id: uuid(), session_id: S.session.id, type: 'out', kind: 'tortilla', amount: pay.amount, reason: `Pago de tortilla ${o.folio}`, user_name: userName(), device_id: S.device.id }]);
+    for (const t of now) pairs.push(['tortilla_receipts', { ...t, po_id: o.id, paid_at: at, paid_by: userName() }]);
+    closeModal();
+    await saveMany(pairs);
+    toast(`Tortilla pagada: orden ${o.folio} por ${fmt(total)}${pay.amount ? ` · egreso de caja ${fmt(pay.amount)}` : ''}`, 'ok');
+  });
 }
 
 // ---------- DEUDAS Y ENVASES ----------
@@ -1775,10 +1894,10 @@ function cashDetailRows(sess, sum, key) {
   }
   if (key === 'in+' || key === 'out+') {
     const t = key === 'in+' ? 'in' : 'out';
-    return sum.moves.filter((m) => m.type === t).map((m) => ({ at: m.created_at, what: m.reason || '(sin concepto)', detail: { debt: 'Abono de deuda', refund: 'Devolución', purchase: 'Pago de compra' }[m.kind] || '', who: m.user_name, amount: m.amount }));
+    return sum.moves.filter((m) => m.type === t).map((m) => ({ at: m.created_at, what: m.reason || '(sin concepto)', detail: { debt: 'Abono de deuda', refund: 'Devolución', purchase: 'Pago de compra', tortilla: 'Pago de tortilla' }[m.kind] || '', who: m.user_name, amount: m.amount }));
   }
   const pick = { in: (m) => m.type === 'in' && m.kind !== 'debt', debt: (m) => m.type === 'in' && m.kind === 'debt', out: (m) => m.type === 'out' && m.kind !== 'refund', refund: (m) => m.type === 'out' && m.kind === 'refund' }[key];
-  return sum.moves.filter(pick).map((m) => ({ at: m.created_at, what: m.reason || '(sin concepto)', detail: m.kind === 'purchase' ? 'Pago de compra' : '', who: m.user_name, amount: m.amount }));
+  return sum.moves.filter(pick).map((m) => ({ at: m.created_at, what: m.reason || '(sin concepto)', detail: { purchase: 'Pago de compra', tortilla: 'Pago de tortilla' }[m.kind] || '', who: m.user_name, amount: m.amount }));
 }
 function cashDetailHtml(sess, sum, key) {
   const d = CASH_DETAIL[key];
@@ -1896,12 +2015,12 @@ function viewCash() {
       <h3>Movimientos de efectivo</h3>
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Hora</th><th>Tipo</th><th>Motivo</th><th>Usuario</th><th class="r">Monto</th></tr></thead>
       <tbody>${sum.moves.slice().reverse().map((m) => `<tr><td><small>${dateTime(m.created_at)}</small></td>
-        <td>${m.type === 'in' ? (m.kind === 'debt' ? '<span class="mv mv-sale_return">Abono de deuda</span>' : '<span class="mv mv-purchase">Ingreso</span>') : m.kind === 'refund' ? '<span class="mv mv-sale_cancel">Devolución</span>' : m.kind === 'purchase' ? '<span class="mv mv-adjust">Pago de compra</span>' : '<span class="mv mv-sale">Egreso</span>'}</td>
+        <td>${m.type === 'in' ? (m.kind === 'debt' ? '<span class="mv mv-sale_return">Abono de deuda</span>' : '<span class="mv mv-purchase">Ingreso</span>') : m.kind === 'refund' ? '<span class="mv mv-sale_cancel">Devolución</span>' : m.kind === 'purchase' ? '<span class="mv mv-adjust">Pago de compra</span>' : m.kind === 'tortilla' ? '<span class="mv mv-adjust">Pago de tortilla</span>' : '<span class="mv mv-sale">Egreso</span>'}</td>
         <td>${esc(m.reason)}</td><td><small>${esc(m.user_name || '')}</small></td>
         <td class="r ${m.type === 'in' ? 'pos' : 'neg'}">${m.type === 'in' ? '+' : '−'}${fmt(m.amount)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Sin ingresos ni egresos.</td></tr>'}</tbody></table></div>
     </section>`;
   }
-  return `<div class="page"><div class="page-head"><h2>Caja</h2></div>${body}
+  return `<div class="page"><div class="page-head"><h2>Caja</h2>${isAdmin() ? '<button class="btn" data-action="day-go"><i class="ic ic-calendar"></i> Resumen por día</button>' : ''}</div>${body}
     <section class="card"><h3>Cortes anteriores${mineOnly ? ' (tuyos)' : ''}</h3>
     <div class="table-wrap"><table class="table compact"><thead><tr><th>Corte</th><th>Cierre</th><th>Cerró</th><th class="r">Esperado</th><th class="r">Contado</th><th class="r">Diferencia</th><th></th></tr></thead>
     <tbody>${history.map((x) => `<tr><td>${esc(x.folio)}</td><td><small>${dateTime(x.closed_at)}</small></td><td><small>${esc(x.closed_by || '')}</small></td>
@@ -2148,7 +2267,7 @@ function poModal(order, opts = {}) {
 `}
       <div class="po-totals">
         ${pendingLines(o).length && !locked ? `<p class="warn"><i class="ic ic-alert"></i> ${pendingLines(o).length} producto(s) pendiente(s) de dar de alta. ${can('products_edit') ? 'Elige una sugerencia, búscalo o usa <b>Crear producto</b>; luego guarda o recibe la orden.' : 'El administrador ya fue avisado; la orden se podrá recibir cuando estén dados de alta.'}</p>` : ''}
-        <div class="po-line"><span>Subtotal <small class="muted">(${o.items.filter((i) => i.product_id).length} productos${pendingLines(o).length ? ` + ${pendingLines(o).length} pendiente(s)` : ''})</small></span><b id="poSub">${fmt(tt.subtotal)}</b></div>
+        <div class="po-line"><span>Subtotal <small class="muted">(${o.source === 'tortilla' ? `${o.items.length} entrega(s) de tortilla` : `${o.items.filter((i) => i.product_id).length} productos`}${pendingLines(o).length ? ` + ${pendingLines(o).length} pendiente(s)` : ''})</small></span><b id="poSub">${fmt(tt.subtotal)}</b></div>
         ${locked && !tt.discount ? '' : `<div class="po-line"><span class="row gap">Descuento global
           <select id="poDiscType" ${locked ? 'disabled' : ''}><option value="pct" ${o.discount_type === 'pct' ? 'selected' : ''}>%</option><option value="amount" ${o.discount_type === 'amount' ? 'selected' : ''}>$</option></select>
           <input id="poDiscVal" class="num" inputmode="decimal" value="${num(o.discount_value) || ''}" placeholder="0" ${locked ? 'disabled' : ''}></span>
@@ -2156,7 +2275,7 @@ function poModal(order, opts = {}) {
         <label class="check"><input type="checkbox" id="poProrate" ${o.discount_prorate ? 'checked' : ''} ${locked ? 'disabled' : ''}> Repartir el descuento en el costo de cada producto <small class="muted">(al recibir, el costo queda con descuento)</small></label>`}
         <div class="cart-total"><span>Total</span><b id="poTotal">${fmt(tt.total)}</b></div>
       </div>
-      ${o.status === 'received' ? `<p class="muted">Recibida el ${dateTime(o.received_at)}. El inventario ya se actualizó.${num(o.cash_paid) ? ` Pagada con efectivo de caja: <b>${fmt(o.cash_paid)}</b>.` : ''}</p>` : ''}
+      ${o.status === 'received' ? `<p class="muted">${o.source === 'tortilla' ? `Pago de tortilla registrado el ${dateTime(o.received_at)} (no cambia existencias).` : `Recibida el ${dateTime(o.received_at)}. El inventario ya se actualizó.`}${num(o.cash_paid) ? ` Pagada con efectivo de caja: <b>${fmt(o.cash_paid)}</b>.` : ''}</p>` : ''}
       <div class="row gap end wrap">
         ${opts.back ? '<button class="btn ghost" id="poBack"><i class="ic ic-arrow-left"></i> Volver a la ficha</button>' : ''}
         <button class="btn ghost" data-action="close">Cerrar</button>
@@ -3047,7 +3166,7 @@ function viewReports() {
   return `<div class="page">
     <div class="page-head"><h2>Reportes</h2>
       <div class="row gap wrap"><select id="rgSel">${[['today', 'Hoy'], ['7d', 'Últimos 7 días'], ['30d', 'Últimos 30 días'], ['month', 'Este mes']].map(([v, l]) => `<option value="${v}" ${S.range === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      <button class="btn" data-action="export-sales">Exportar CSV</button><button class="btn" data-action="cash-go"><i class="ic ic-wallet"></i> Caja y cortes</button></div></div>
+      ${isAdmin() ? '<button class="btn primary" data-action="day-go"><i class="ic ic-calendar"></i> Resumen por día</button>' : ''}<button class="btn" data-action="export-sales">Exportar CSV</button><button class="btn" data-action="cash-go"><i class="ic ic-wallet"></i> Caja y cortes</button></div></div>
     <div class="stats">
       <div class="stat"><span>Ventas${retTotal ? ' (netas)' : ''}</span><b>${fmt(total)}</b>${retTotal ? `<small class="muted">devoluciones −${fmt(retTotal)}</small>` : ''}</div>
       <div class="stat"><span>Tickets</span><b>${ok.length}</b></div>
@@ -3067,6 +3186,132 @@ function viewReports() {
     </div></div>`;
 }
 afterRender.reports = (main) => { $('#rgSel', main).addEventListener('change', (e) => { S.range = e.target.value; render(); }); bindChartTips(main); };
+
+// ---------- RESUMEN POR DÍA (solo administrador) ----------
+// Todo lo que pasó en un día: cajas abiertas y cerradas (fondo de apertura y efectivo de cierre), ventas,
+// ingresos y egresos de efectivo, compras recibidas y tortilla.
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const CASH_KIND = { debt: 'Abono de deuda', refund: 'Devolución', purchase: 'Pago de compra', tortilla: 'Pago de tortilla' };
+function dayRange(ds) {
+  const [y, m, d] = ds.split('-').map(Number);
+  return [new Date(y, m - 1, d).getTime(), new Date(y, m - 1, d + 1).getTime()];
+}
+function viewDay() {
+  const ds = S.dayDate || ymd(new Date());
+  const [a, b] = dayRange(ds);
+  const inDay = (iso) => { if (!iso) return false; const t = Date.parse(iso); return t >= a && t < b; };
+  const t = (iso) => Date.parse(iso || '') || 0;
+  const title = new Date(a).toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const isToday = ds === ymd(new Date());
+
+  // Cajas que estuvieron abiertas en algún momento del día
+  const sessions = S.cashSessions.filter((s) => t(s.opened_at) < b && (s.status === 'open' || t(s.closed_at) >= a))
+    .sort((x, y) => String(x.opened_at).localeCompare(String(y.opened_at)));
+  const opened = sessions.filter((s) => inDay(s.opened_at));
+  const closed = sessions.filter((s) => s.status === 'closed' && inDay(s.closed_at));
+  const openingAmt = r2(opened.reduce((s, x) => s + Number(x.opening_amount), 0));
+  const closingAmt = r2(closed.reduce((s, x) => s + Number(x.counted_amount), 0));
+  const diffAmt = r2(closed.reduce((s, x) => s + Number(x.difference), 0));
+
+  const sales = S.sales.filter((s) => inDay(s.created_at));
+  const ok = sales.filter((s) => s.status === 'completed');
+  const rets = S.returns.filter((r) => inDay(r.created_at));
+  const retAmt = r2(rets.reduce((s, r) => s + Number(r.amount), 0));
+  const net = r2(ok.reduce((s, x) => s + Number(x.total), 0) - retAmt);
+  const byMethod = {};
+  for (const s of ok) { const k = s.payment_method; byMethod[k] = byMethod[k] || { n: 0, total: 0 }; byMethod[k].n++; byMethod[k].total = r2(byMethod[k].total + Number(s.total)); }
+  for (const r of rets) { const k = r.refund_method; byMethod[k] = byMethod[k] || { n: 0, total: 0 }; byMethod[k].total = r2(byMethod[k].total - Number(r.amount)); }
+
+  const moves = S.cashMoves.filter((m) => inDay(m.created_at)).sort(byDate);
+  const ins = moves.filter((m) => m.type === 'in');
+  const outs = moves.filter((m) => m.type === 'out');
+  const sumAmt = (arr) => r2(arr.reduce((s, m) => s + Number(m.amount), 0));
+
+  const buys = S.pos.filter((o) => o.status === 'received' && inDay(o.received_at)).sort((x, y) => String(x.received_at).localeCompare(String(y.received_at)));
+  const buysAmt = r2(buys.reduce((s, o) => s + Number(o.total), 0));
+  const buysCash = r2(buys.reduce((s, o) => s + num(o.cash_paid), 0));
+
+  const tort = S.tortilla.filter((x) => inDay(x.created_at));
+  const tortPend = tort.filter((x) => !x.po_id);
+
+  const sessFolio = (id) => S.cashSessions.find((s) => s.id === id)?.folio || '';
+  const moveRows = (arr, sign) => arr.map((m) => `<tr><td><small>${timeOf(m.created_at)}</small></td><td>${esc(m.reason || '(sin concepto)')}${CASH_KIND[m.kind] && !String(m.reason || '').startsWith(CASH_KIND[m.kind]) ? `<br><small class="muted">${CASH_KIND[m.kind]}</small>` : ''}</td>
+    <td><small>${esc(m.user_name || '')}</small></td><td><small>${esc(sessFolio(m.session_id))}</small></td><td class="r ${sign === '+' ? 'pos' : 'neg'}">${sign}${fmt(m.amount)}</td></tr>`).join('');
+  const moveTable = (arr, sign, empty) => (arr.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Hora</th><th>Concepto</th><th>Usuario</th><th>Caja</th><th class="r">Monto</th></tr></thead>
+    <tbody>${moveRows(arr, sign)}</tbody><tfoot><tr><td colspan="4"><b>Total</b></td><td class="r"><b>${sign}${fmt(sumAmt(arr))}</b></td></tr></tfoot></table></div>` : `<p class="muted">${empty}</p>`);
+
+  return `<div class="page">
+    <div class="page-head"><div><h2 style="margin:0">Resumen del día</h2><small class="muted day-title">${esc(title)}</small></div>
+      <div class="row gap wrap day-nav">
+        <button class="btn" data-day="-1" title="Día anterior"><i class="ic ic-arrow-left"></i></button>
+        <input type="date" id="dayDate" value="${ds}" max="${ymd(new Date())}">
+        <button class="btn" data-day="1" title="Día siguiente" ${isToday ? 'disabled' : ''}><i class="ic ic-arrow-left flip"></i></button>
+        ${isToday ? '' : '<button class="btn" data-day="0">Hoy</button>'}
+        <button class="btn ghost" data-action="cash-go"><i class="ic ic-wallet"></i> Caja</button>
+      </div></div>
+    <div class="stats">
+      <div class="stat"><span>Dinero de apertura</span><b>${fmt(openingAmt)}</b><small class="muted">${opened.length} caja${opened.length === 1 ? '' : 's'} abierta${opened.length === 1 ? '' : 's'} este día</small></div>
+      <div class="stat"><span>Ventas${retAmt ? ' (netas)' : ''}</span><b>${fmt(net)}</b><small class="muted">${ok.length} ticket${ok.length === 1 ? '' : 's'}${retAmt ? ` · devoluciones −${fmt(retAmt)}` : ''}</small></div>
+      <div class="stat"><span>Ingresos de efectivo</span><b class="pos">+${fmt(sumAmt(ins))}</b><small class="muted">${ins.length} movimiento${ins.length === 1 ? '' : 's'}</small></div>
+      <div class="stat"><span>Egresos de efectivo</span><b class="neg">−${fmt(sumAmt(outs))}</b><small class="muted">${outs.length} movimiento${outs.length === 1 ? '' : 's'}</small></div>
+      <div class="stat"><span>Compras recibidas</span><b>${fmt(buysAmt)}</b><small class="muted">${buys.length} orden${buys.length === 1 ? '' : 'es'} · de caja ${fmt(buysCash)}</small></div>
+      <div class="stat"><span>Dinero de cierre (contado)</span><b>${closed.length ? fmt(closingAmt) : '—'}</b><small class="${diffAmt < 0 ? 'neg' : diffAmt > 0 ? 'pos' : 'muted'}">${closed.length ? (diffAmt ? `${diffAmt < 0 ? 'Faltante' : 'Sobrante'} ${fmt(Math.abs(diffAmt))}` : 'Cuadró') : 'Sin cortes este día'}</small></div>
+    </div>
+
+    <section class="card"><h3>Cajas del día</h3>
+      ${sessions.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Caja</th><th>Apertura</th><th class="r">Fondo</th><th>Cierre</th><th class="r">Esperado</th><th class="r">Contado</th><th class="r">Diferencia</th><th></th></tr></thead>
+      <tbody>${sessions.map((s) => {
+        const open = s.status === 'open';
+        const exp = open ? sessionSummary(s).expected : Number(s.expected_amount);
+        return `<tr><td>${esc(s.folio)}</td>
+          <td><small>${inDay(s.opened_at) ? timeOf(s.opened_at) : dateTime(s.opened_at)} · ${esc(s.opened_by || '')}</small></td>
+          <td class="r">${fmt(s.opening_amount)}</td>
+          <td><small>${open ? '<span class="badge sent">Abierta</span>' : `${inDay(s.closed_at) ? timeOf(s.closed_at) : dateTime(s.closed_at)} · ${esc(s.closed_by || '')}`}</small></td>
+          <td class="r">${fmt(exp)}${open ? '<br><small class="muted">hasta ahora</small>' : ''}</td>
+          <td class="r">${open ? '—' : fmt(s.counted_amount)}</td>
+          <td class="r ${s.difference < 0 ? 'neg' : s.difference > 0 ? 'pos' : ''}">${open ? '—' : `${s.difference > 0 ? '+' : ''}${fmt(s.difference)}`}</td>
+          <td class="r"><button class="btn sm" data-action="cash-view" data-id="${s.id}">Ver corte</button></td></tr>`;
+      }).join('')}</tbody></table></div>` : '<p class="muted">No hubo cajas abiertas este día.</p>'}
+    </section>
+
+    <div class="grid2">
+      <section class="card"><h3>Ventas por método de pago</h3>
+        <table class="table compact">${Object.entries(byMethod).map(([k, v]) => `<tr><td>${esc(PAY[k] || k)}</td><td class="r">${v.n} venta${v.n === 1 ? '' : 's'}</td><td class="r">${fmt(v.total)}</td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}
+        ${ok.length ? `<tr><td><b>Total</b></td><td class="r">${ok.length}</td><td class="r"><b>${fmt(net)}</b></td></tr>` : ''}</table>
+        ${sales.length - ok.length ? `<p class="muted"><small>${sales.length - ok.length} venta(s) cancelada(s)</small></p>` : ''}
+      </section>
+      <section class="card"><h3>Tortilla</h3>
+        ${tort.length ? `<table class="table compact"><thead><tr><th>Entrega</th><th class="r">Kilos</th><th class="r">Importe</th><th>Estado</th></tr></thead>
+          <tbody>${tort.map((x) => `<tr><td><small>${timeOf(x.created_at)} · ${esc(x.user_name || '')}</small></td><td class="r">${kgFmt(x.kg)}</td><td class="r">${fmt(Number(x.kg) * Number(x.price))}</td>
+            <td>${x.po_id ? `<span class="badge received">Pagada</span> <small class="muted">${esc(S.pos.find((o) => o.id === x.po_id)?.folio || '')}</small>` : '<span class="badge pend">Pendiente</span>'}</td></tr>`).join('')}</tbody>
+          <tfoot><tr><td><b>Total</b></td><td class="r"><b>${kgFmt(tortillaKg(tort))}</b></td><td class="r"><b>${fmt(tortillaTotal(tort))}</b></td><td>${tortPend.length ? `<small class="low">${fmt(tortillaTotal(tortPend))} sin pagar</small>` : ''}</td></tr></tfoot></table>`
+        : '<p class="muted">No se anotó tortilla este día.</p>'}
+      </section>
+    </div>
+
+    <section class="card"><h3>Ingresos de efectivo</h3>${moveTable(ins, '+', 'Sin ingresos este día.')}</section>
+    <section class="card"><h3>Egresos de efectivo</h3>${moveTable(outs, '−', 'Sin egresos este día.')}</section>
+
+    <section class="card"><h3>Compras recibidas</h3>
+      ${buys.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Orden</th><th>Proveedor</th><th>Hora</th><th class="r">Total</th><th class="r">Pagado de caja</th><th></th></tr></thead>
+      <tbody>${buys.map((o) => `<tr><td>${esc(o.folio)}${o.source === 'tortilla' ? ' <small class="muted">(tortilla)</small>' : ''}</td><td>${esc(o.supplier_name || '—')}</td><td><small>${timeOf(o.received_at)}</small></td>
+        <td class="r">${fmt(o.total)}</td><td class="r">${num(o.cash_paid) ? fmt(o.cash_paid) : '<small class="muted">No</small>'}</td>
+        <td class="r"><button class="btn sm" data-action="po-open" data-id="${o.id}">Ver</button></td></tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="3"><b>Total</b></td><td class="r"><b>${fmt(buysAmt)}</b></td><td class="r"><b>${fmt(buysCash)}</b></td><td></td></tr></tfoot></table></div>`
+      : '<p class="muted">No se recibieron compras este día.</p>'}
+    </section>
+  </div>`;
+}
+afterRender.day = (main) => {
+  const go = (ds) => { S.dayDate = ds; render(); };
+  $('#dayDate', main).addEventListener('change', (e) => { if (e.target.value) go(e.target.value); });
+  $$('[data-day]', main).forEach((btn) => btn.addEventListener('click', () => {
+    const step = Number(btn.dataset.day);
+    if (!step) return go(ymd(new Date()));
+    const [y, m, d] = (S.dayDate || ymd(new Date())).split('-').map(Number);
+    go(ymd(new Date(y, m - 1, d + step)));
+  }));
+};
 
 function saleModal(s) {
   if (!s) return;
@@ -3521,6 +3766,8 @@ const actions = {
   'cart-inc': (el) => { S.cart[el.dataset.idx].qty += 1; render(); },
   'cart-del': (el) => { S.cart.splice(el.dataset.idx, 1); render(); },
   'perishables': () => perishablesModal(),
+  'tortilla': () => tortillaModal(),
+  'day-go': () => { closeModal(); S.view = 'day'; render(); window.scrollTo(0, 0); },
   'shortcuts': () => shortcutsModal(),
   'debts': () => debtsModal(),
   'debt-new': () => debtEntryModal(),
@@ -3650,6 +3897,7 @@ const SHORTCUTS = [
     ['3*código + Enter', 'Agregar 3 piezas de un producto'],
     ['Ctrl+L', 'Cobrar monto libre'],
     ['Ctrl+G', 'Perecederos (granel)'],
+    ['Ctrl+I', 'Tortilla: anotar lo recibido o pagarla'],
     ['Ctrl+D', 'Deudas y envases'],
     ['↑ ↓', 'Con la búsqueda vacía: elegir un renglón de la venta'],
     ['+ / −', 'Sumar o restar una pieza al renglón elegido'],
@@ -3714,6 +3962,7 @@ document.addEventListener('keydown', (e) => {
       k: () => { const s = $('#sellSearch'); s?.focus(); s?.select(); },
       l: () => (can('free_amount') ? quickItemModal() : toast('No tienes permiso para cobrar monto libre', 'err')),
       g: () => perishablesModal(),
+      i: () => tortillaModal(),
       d: () => debtsModal(),
       '/': () => shortcutsModal(),
       Enter: () => (S.cart.length ? checkoutModal() : toast('Agrega productos para cobrar')),

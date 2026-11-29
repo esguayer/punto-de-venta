@@ -61,6 +61,8 @@ main { margin-left: var(--nav-w); padding: 16px; min-height: calc(100vh - 52px);
 .ic { display: inline-block; flex: none; width: 1.2em; height: 1.2em; vertical-align: -0.22em; background-color: currentColor; -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat; }
 .ic-leaf { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.5 19 2c1 2 2 4.2 2 8 0 5.5-4.8 10-10 10Z'/%3E%3Cpath d='M2 21c0-3 1.9-5.4 5.2-6.1 2.4-.5 4.8-2 5.8-3.9'/%3E%3C/svg%3E"); }
 .ic-notebook { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20'/%3E%3Cpath d='M9 7h7M9 11h5'/%3E%3C/svg%3E"); }
+.ic-tortilla { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cellipse cx='12' cy='8' rx='9' ry='3.5'/%3E%3Cpath d='M3 8v3c0 1.9 4 3.5 9 3.5s9-1.6 9-3.5V8'/%3E%3Cpath d='M3 11v3c0 1.9 4 3.5 9 3.5s9-1.6 9-3.5v-3'/%3E%3C/svg%3E"); }
+.ic-calendar { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='16' rx='2'/%3E%3Cpath d='M16 3v4M8 3v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01'/%3E%3C/svg%3E"); }
 .ic-users { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'/%3E%3Ccircle cx='9' cy='7' r='4'/%3E%3Cpath d='M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75'/%3E%3C/svg%3E"); }
 .ic-bottle { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 2h4M10 2v4L8 9v11a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V9l-2-3V2'/%3E%3Cpath d='M8 13h8'/%3E%3C/svg%3E"); }
 .ic-undo { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 14 4 9l5-5'/%3E%3Cpath d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/%3E%3C/svg%3E"); }
@@ -540,3 +542,22 @@ h3 kbd.sc { font-weight: 500; }
 /* WhatsApp */
 .wa-steps { margin: 6px 0 8px 18px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .poChange { margin-left: 6px; padding: 2px 8px; min-height: 0; font-size: .75rem; }
+/* Tortilla */
+.sell-extras { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sell-extras .fx-card { grid-column: 1 / -1; }
+.tort-btn { border-color: #fed7aa; background: #fff7ed; }
+.tort-btn:hover { border-color: #f97316; }
+.tort-btn .per-ico { color: #9a3412; background: #ffedd5; }
+.tort-add { display: grid; grid-template-columns: 120px 130px minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.tort-add .btn { height: 40px; }
+@media (max-width: 700px) {
+  .sell-extras { grid-template-columns: 1fr 1fr; }
+  .sell-extras .debt-btn { grid-column: 1 / -1; }
+  .tort-add { grid-template-columns: 1fr 1fr; }
+  .tort-add .tort-note, .tort-add .btn { grid-column: 1 / -1; }
+}
+/* Resumen por día */
+.day-nav input[type=date] { width: auto; }
+.day-title { display: inline-block; }
+.day-title::first-letter { text-transform: uppercase; }
+.ic.flip { transform: scaleX(-1); }

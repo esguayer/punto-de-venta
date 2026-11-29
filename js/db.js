@@ -3,7 +3,7 @@
 // a Supabase cuando haya conexión.
 
 const DB_NAME = 'pos-db';
-const DB_VERSION = 8;
+const DB_VERSION = 9;
 
 // Columnas de cada tabla (deben coincidir con supabase/schema.sql).
 export const COLUMNS = {
@@ -25,6 +25,8 @@ export const COLUMNS = {
   customers: ['id', 'name', 'phone', 'notes', 'frequent', 'credit_limit', 'active', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
   // Movimientos de cada cuenta (solo se agregan): cargos y abonos de dinero o de envases
   debt_moves: ['id', 'customer_id', 'kind', 'type', 'amount', 'item', 'method', 'sale_id', 'ref', 'session_id', 'cash_move_id', 'note', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
+  // Tortilla recibida en el día (varias entregas). Al pagarla se crea una orden de compra (po_id) con todas las pendientes.
+  tortilla_receipts: ['id', 'kg', 'price', 'amount', 'note', 'po_id', 'paid_at', 'paid_by', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
 };
 export const TABLES = Object.keys(COLUMNS);
 // Tablas que solo se descargan (las administra el servidor): usuarios y permisos
