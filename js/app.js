@@ -912,7 +912,10 @@ function quickItemModal() {
     <label>Concepto<input id="qiName" value="Varios"></label>
     <label>Precio<input id="qiPrice" inputmode="decimal"></label>
     <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar ${sc('Esc')}</button><button class="btn primary" id="qiOk" data-enter>Agregar ${sc('Enter')}</button></div>`);
-  $('#qiPrice').focus();
+  // El cursor empieza en Concepto ("Varios" seleccionado: al escribir se reemplaza); Enter ahí pasa a Precio
+  const qn = $('#qiName');
+  qn.focus(); qn.select();
+  qn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#qiPrice').focus(); } });
   $('#qiOk').addEventListener('click', () => {
     const price = num($('#qiPrice').value);
     if (price <= 0) return toast('Escribe un precio', 'err');
@@ -4529,11 +4532,25 @@ const actions = {
   'backup': guard('settings', async () => download(`respaldo-pos-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(await db.exportAll()), 'application/json')),
 };
 
+// Después de una búsqueda, cualquier acción de la pantalla (agregar, editar, ajustar, abrir una ventana…) vacía la
+// búsqueda de Vender o de Productos. Devuelve true si había algo escrito.
+function clearSearchAfterAction() {
+  if (S.view === 'sell' && S.search) { S.search = ''; S.resIdx = -1; const i = $('#sellSearch'); if (i) i.value = ''; return true; }
+  if (S.view === 'products' && S.prodSearch) { S.prodSearch = ''; const i = $('#prodSearch'); if (i) i.value = ''; return true; }
+  return false;
+}
 document.addEventListener('click', (e) => {
   const nav = e.target.closest('#nav button');
   if (nav) { S.view = nav.dataset.view; render(); window.scrollTo(0, 0); return; }
   const el = e.target.closest('[data-action]');
-  if (el && !el.disabled && actions[el.dataset.action]) { e.preventDefault(); actions[el.dataset.action](el, e); return; }
+  if (el && !el.disabled && actions[el.dataset.action]) {
+    e.preventDefault();
+    // Las acciones dentro de una ventana no cuentan; las de la pantalla sí
+    const cleared = !el.closest('#modal') && clearSearchAfterAction();
+    actions[el.dataset.action](el, e);
+    if (cleared) render(); // la lista de atrás se actualiza (no toca la ventana que se haya abierto)
+    return;
+  }
   if (e.target.id === 'modal') closeModal();
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').classList.contains('hidden')) closeModal(); });
@@ -4621,7 +4638,13 @@ document.addEventListener('keydown', (e) => {
       Enter: () => (S.cart.length ? checkoutModal() : toast('Agrega productos para cobrar')),
       Delete: () => { if (S.cart.length) actions['cart-clear'](); },
     }[k];
-    if (go) { e.preventDefault(); go(); }
+    if (go) {
+      e.preventDefault();
+      // Los atajos que hacen algo (no Ctrl+K ni la lista de atajos) también vacían la búsqueda
+      const cleared = !['k', '/'].includes(k) && clearSearchAfterAction();
+      go();
+      if (cleared) render();
+    }
     return;
   }
   if (typing(document.activeElement)) return;
