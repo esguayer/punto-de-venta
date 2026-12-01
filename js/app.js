@@ -88,7 +88,7 @@ const S = {
 };
 
 async function loadAll() {
-  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr, sco] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
+  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr, sco, ibx] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
   S.products = p.filter((x) => !x.deleted).sort(byName);
   S.suppliers = su.filter((x) => !x.deleted).sort(byName);
   S.sales = sa.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -110,6 +110,7 @@ async function loadAll() {
   S.debtMoves = dm.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
   S.tortilla = tr.filter((x) => !x.deleted).sort((a, b) => a.created_at.localeCompare(b.created_at));
   S.counts = sco.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  S.inbox = (ibx || []).filter((x) => !x.deleted).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
   S.balances = new Map();
   for (const m of S.debtMoves) {
     const b = balanceOf(m.customer_id);
@@ -2371,6 +2372,45 @@ function productCard(p, tab = 'stock', limit = 100) {
 }
 
 // ---------- COMPRAS ----------
+// Tickets que llegaron por Telegram (tabla purchase_inbox, foto en el bucket privado ticket-photos).
+// Se analizan con la IA igual que una foto tomada aquí; la orden que se crea guarda la foto (ticket_photo).
+// Las fotos se borran solas en el servidor: 30 días si no se usan, 90 días si ya son de una orden.
+const TICKET_BUCKET = 'ticket-photos';
+const inboxNew = () => (S.inbox || []).filter((t) => t.status === 'new' && t.photo_path);
+const ticketBlobs = new Map(); // ruta → Blob ya descargado
+async function ticketBlob(path) {
+  if (!ticketBlobs.has(path)) ticketBlobs.set(path, await sync.privateFile(TICKET_BUCKET, path));
+  return ticketBlobs.get(path);
+}
+function viewInbox() {
+  if (!(can('purchases') || can('ai_tickets'))) return '';
+  const list = inboxNew();
+  if (!list.length) return '';
+  return `<section class="card inbox"><h3><i class="ic ic-camera"></i> Tickets recibidos por Telegram <span class="badge sent">${list.length}</span></h3>
+    <div class="inbox-list">${list.map((t) => `<div class="inbox-item">
+      <button class="inbox-thumb" data-tk-view="${t.id}" title="Ver la foto"><img data-tk-img="${esc(t.photo_path)}" alt=""><span class="spinner"></span></button>
+      <div class="grow"><b>${esc(t.sender_name || 'Telegram')}</b><br><small class="muted">${dateTime(t.created_at)}</small>${t.caption ? `<br><small>${esc(t.caption)}</small>` : ''}</div>
+      <div class="row gap wrap">${can('ai_tickets') ? `<button class="btn sm accent" data-tk-ai="${t.id}"><i class="ic ic-sparkles"></i> Analizar</button>` : ''}<button class="btn sm ghost" data-tk-drop="${t.id}">Descartar</button></div>
+    </div>`).join('')}</div>
+    <p class="muted"><small>Las fotos que no se usen se borran solas a los 30 días; las de una orden, a los 90.</small></p>
+  </section>`;
+}
+function fillInboxThumbs(main) {
+  $$('[data-tk-img]', main).forEach(async (img) => {
+    try { img.src = URL.createObjectURL(await ticketBlob(img.dataset.tkImg)); img.parentElement.classList.add('ok'); } catch { img.parentElement.classList.add('err'); img.parentElement.title = 'No se pudo cargar la foto'; }
+  });
+  const item = (id) => (S.inbox || []).find((t) => t.id === id);
+  $$('[data-tk-view]', main).forEach((b) => b.addEventListener('click', async () => {
+    const t = item(b.dataset.tkView);
+    try { window.open(URL.createObjectURL(await ticketBlob(t.photo_path)), '_blank'); } catch (e) { toast(e.message, 'err'); }
+  }));
+  $$('[data-tk-ai]', main).forEach((b) => b.addEventListener('click', () => { const t = item(b.dataset.tkAi); if (t) ticketAIModal({ inbox: t }); }));
+  $$('[data-tk-drop]', main).forEach((b) => b.addEventListener('click', async () => {
+    const t = item(b.dataset.tkDrop);
+    if (!t || !confirm('¿Descartar este ticket? Su foto se borrará automáticamente más adelante.')) return;
+    try { await saveMany([['purchase_inbox', { ...t, status: 'discarded' }]]); toast('Ticket descartado', 'ok'); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(e.message, 'err'); }
+  }));
+}
 function viewPurchases() {
   return `<div class="page">
     <div class="page-head"><h2>Órdenes de compra</h2>
@@ -2379,6 +2419,7 @@ function viewPurchases() {
         ${can('ai_tickets') ? '<button class="btn accent" data-action="ticket-ai"><i class="ic ic-sparkles"></i> Analizar ticket con IA</button>' : ''}
         ${can('purchases') ? '<button class="btn" data-action="po-suggest">Sugerir pedido (existencia baja)</button><button class="btn" data-action="suppliers">Proveedores</button>' : ''}
       </div></div>
+    ${viewInbox()}
     ${pendingCount() && seesPending() ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> <b>${pendingCount()} producto(s) pendiente(s) de dar de alta</b> en ${pendingOrders().length} orden(es) creada(s) desde tickets: ${pendingOrders().map((o) => esc(o.folio)).join(', ')}.</span>${pendingOrders().length === 1 ? `<button class="btn sm primary" data-action="po-open" data-id="${pendingOrders()[0].id}">Resolver</button>` : ''}</div>` : ''}
     <div class="table-wrap"><table class="table">
       <thead><tr><th>Folio</th><th>Proveedor</th><th>Fecha</th><th>Estado</th><th class="r">Total</th><th></th></tr></thead>
@@ -2392,6 +2433,7 @@ function viewPurchases() {
 }
 
 afterRender.purchases = (main) => {
+  fillInboxThumbs(main);
   $$('[data-lm]', main).forEach((b) => b.addEventListener('click', () => { const o = S.pos.find((x) => x.id === b.dataset.lm); if (o) lowMarginModal(o, lowMarginLines(o)); }));
 };
 
@@ -2499,6 +2541,7 @@ function poModal(order, opts = {}) {
         <label>Fecha esperada<input type="date" id="poDate" value="${esc(o.expected_date || '')}" ${locked ? 'disabled' : ''}></label>
         <label class="span2">Notas<input id="poNotes" value="${esc(o.notes || '')}" ${locked ? 'disabled' : ''}></label>
       </div>
+      ${o.ticket_photo ? '<p><button type="button" class="btn sm" id="poPhoto"><i class="ic ic-camera"></i> Ver foto del ticket</button></p>' : o.ticket_photo === '' ? '<p class="muted"><small>La foto del ticket ya se borró (se guardan 90 días).</small></p>' : ''}
       ${opts.fromTicket && !locked ? `<div class="info"><i class="ic ic-sparkles"></i> <span>Orden creada desde el ticket. Si el proveedor dio <b>descuento</b>, aplícalo abajo; después usa <b>Recibir mercancía</b> para sumar al inventario${pendingLines(o).length ? ' (cuando ya no haya pendientes)' : ''}, o <b>Guardar</b> para recibirla más tarde.</span>
         ${opts.fromTicket.total > 0 && !tt.discount && tt.subtotal - opts.fromTicket.total > 0.5 ? `<button type="button" class="btn sm" id="poTicketDisc">Aplicar la diferencia con el ticket como descuento: ${fmt(r2(tt.subtotal - opts.fromTicket.total))}</button>` : ''}</div>` : ''}
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th><th></th></tr></thead>
@@ -2535,6 +2578,7 @@ function poModal(order, opts = {}) {
         ${!locked ? '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>' + (isNew ? '<button class="btn danger ghost" id="poCancel">Descartar</button>' : '<button class="btn danger ghost" id="poCancel">Cancelar orden</button>') + '<button class="btn" id="poSave">Guardar borrador</button><button class="btn primary" id="poReceive">Recibir mercancía</button>' : '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>'}
       </div>`, { wide: true });
     $('#poBack', m)?.addEventListener('click', () => opts.back());
+    $('#poPhoto', m)?.addEventListener('click', async () => { try { window.open(URL.createObjectURL(await ticketBlob(o.ticket_photo)), '_blank'); } catch (e) { toast(e.message, 'err'); } });
     $('#poTicketDisc', m)?.addEventListener('click', () => {
       sync2();
       o.discount_type = 'amount';
@@ -2783,17 +2827,28 @@ async function imageToBase64(file, max = 1600) {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.85).split(',')[1];
 }
-function ticketAIModal() {
+function ticketAIModal(ctx = {}) {
   if (!navigator.onLine) return toast('El análisis con IA necesita internet. Puedes capturar la orden a mano.', 'err');
   if (!sync.status.loggedIn) return toast('Configura Supabase e inicia sesión en Ajustes para usar la IA', 'err');
   openModal(`<h2><i class="ic ic-sparkles"></i> Analizar ticket de compra</h2>
     <p>Toma una foto del ticket o factura del proveedor. La IA leerá los productos, cantidades y costos, y los relacionará con tu catálogo para que solo revises y confirmes.</p>
-    <label class="file-drop"><input type="file" id="tkFile" accept="image/*" capture="environment"><span><i class="ic ic-camera"></i> Tomar foto o elegir imagen</span></label>
+    ${ctx.inbox ? `<p class="muted"><small>Ticket recibido por Telegram${ctx.inbox.sender_name ? ` de <b>${esc(ctx.inbox.sender_name)}</b>` : ''} · ${dateTime(ctx.inbox.created_at)}</small></p>` : '<label class="file-drop"><input type="file" id="tkFile" accept="image/*" capture="environment"><span><i class="ic ic-camera"></i> Tomar foto o elegir imagen</span></label>'}
     <img id="tkPreview" class="tk-preview hidden" alt="">
     <div id="tkStatus"></div>
     <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn accent" id="tkGo" disabled>Analizar</button></div>`);
   let b64 = null;
-  $('#tkFile').addEventListener('change', async (e) => {
+  // Ticket de Telegram: se descarga la foto y se analiza de una vez
+  if (ctx.inbox) {
+    $('#tkStatus').innerHTML = '<p class="center"><span class="spinner"></span> Descargando la foto…</p>';
+    ticketBlob(ctx.inbox.photo_path).then(async (blob) => {
+      b64 = await imageToBase64(blob);
+      const pv = $('#tkPreview'); if (!pv) return;
+      pv.src = `data:image/jpeg;base64,${b64}`; pv.classList.remove('hidden');
+      $('#tkGo').disabled = false; $('#tkStatus').innerHTML = '';
+      $('#tkGo').click();
+    }).catch((e) => { if ($('#tkStatus')) $('#tkStatus').innerHTML = `<p class="warn">${esc(e.message)}</p>`; });
+  }
+  $('#tkFile')?.addEventListener('change', async (e) => {
     const f = e.target.files[0];
     if (!f) return;
     try {
@@ -2810,7 +2865,7 @@ function ticketAIModal() {
       const catalog = S.products.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', barcode: p.barcode || '' }));
       const suppliers = S.suppliers.map((s) => s.name);
       const res = await sync.callFunction('analyze-ticket', { image_base64: b64, media_type: 'image/jpeg', products: catalog, suppliers });
-      ticketReviewModal(res);
+      ticketReviewModal(res, ctx);
     } catch (e) {
       $('#tkStatus').innerHTML = `<p class="warn">No se pudo analizar: ${esc(e.message)}</p>`;
       $('#tkGo').disabled = false;
@@ -2975,7 +3030,7 @@ function ticketLineOptions(selected, sugg) {
     ${sugg.length ? `<optgroup label="Sugerencias por coincidencia">${sugg.map((x) => `<option value="${x.p.id}" ${x.p.id === selected ? 'selected' : ''}>${esc(x.p.name)} · ${Math.round(x.score * 100)}%</option>`).join('')}</optgroup>` : ''}
     <optgroup label="Todo el catálogo">${S.products.filter((p) => !ids.has(p.id)).map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}</optgroup>`;
 }
-function ticketReviewModal(res) {
+function ticketReviewModal(res, ctx = {}) {
   // Cada línea: lo que eligió la IA (si es un producto válido) queda elegido. Todo lo demás queda PENDIENTE hasta que
   // el usuario lo elija; la coincidencia de nombre más segura solo se ofrece resaltada ("¿Es este?") para confirmarla con un clic.
   const lines = (res.items || []).map((i) => {
@@ -3128,6 +3183,8 @@ function ticketReviewModal(res) {
     const nPend = items.filter(isPendingLine).length;
     const subtotal = r2(items.reduce((s, i) => s + i.qty * i.cost, 0));
     const o = { id: uuid(), folio: await nextFolio('OC'), supplier_id: supId, supplier_name: S.suppliers.find((s) => s.id === supId)?.name || res.supplier_name || '', status: 'draft', items, subtotal, total: subtotal, notes: res.date ? `Ticket del ${res.date}` : '', expected_date: '', source: 'ai_ticket', ticket_ref: $('#rvRef').value };
+    // Ticket de Telegram: la orden guarda su foto y el ticket sale de la bandeja
+    if (ctx.inbox) { o.ticket_photo = ctx.inbox.photo_path; pairs.push(['purchase_inbox', { ...ctx.inbox, status: 'used', po_id: o.id }]); }
     pairs.push(['purchase_orders', o]);
     closeModal();
     await saveMany(pairs, { source: 'ai_ticket', ref_id: o.id, note: `Compra ${o.folio} (ticket IA)` });
@@ -4507,7 +4564,8 @@ function viewAppSection() {
       : ios ? '<p>En iPhone/iPad: abre esta página en <b>Safari</b> → botón <b>Compartir</b> (cuadro con flecha) → <b>Agregar a inicio</b>. Luego ábrela desde el ícono.</p>'
         : '<p>En el menú del navegador (⋮) elige <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>. Luego ábrela desde el ícono.</p>';
   return `<section class="card"><h3>App en este dispositivo</h3>${install}
-    ${canNotify() ? '<h3>Notificaciones</h3><div id="pushBody"><span class="spinner"></span></div><h3>Telegram</h3><div id="tgBody"><span class="spinner"></span></div>' : ''}</section>`;
+    ${canNotify() ? '<h3>Notificaciones</h3><div id="pushBody"><span class="spinner"></span></div><h3>Telegram</h3><div id="tgBody"><span class="spinner"></span></div>' : ''}
+    ${canTicketsBot() ? '<h3>Bot de tickets de compra</h3><div id="tkBotBody"><span class="spinner"></span></div>' : ''}</section>`;
 }
 async function fillPush() {
   const box = $('#pushBody');
@@ -4531,71 +4589,90 @@ async function fillPush() {
   }));
 }
 
-// ---------- avisos por Telegram ----------
-// El negocio tiene un bot de Telegram (su clave vive solo en Supabase). Cada persona lo vincula una vez:
-// la app le da un enlace al bot con un código de un solo uso; al tocar "Iniciar" en Telegram, el servidor
-// encuentra ese código y guarda su chat. Desde ahí le llegan los mismos avisos que en la app.
-let tgWait = null;
-async function fillTelegram() {
-  const box = $('#tgBody');
-  clearInterval(tgWait);
+// ---------- Telegram: bot de avisos y bot de tickets de compra ----------
+// Son dos bots del negocio (sus claves viven solo en Supabase):
+// - Avisos ("Abarrotes Aracely"): las notificaciones del administrador y de quien ve reportes.
+// - Tickets: quien maneja compras le manda fotos de tickets y llegan a Compras → Tickets recibidos.
+// Cada persona vincula su chat con un enlace al bot que lleva un código de un solo uso; al tocar "Iniciar" en
+// Telegram, el servidor (webhook telegram-bot) guarda su chat y la app lo detecta en unos segundos.
+const canTicketsBot = () => sync.status.loggedIn && (can('purchases') || can('ai_tickets'));
+const TG_BOTS = {
+  avisos: { box: 'tgBody', label: 'Telegram', linked: (c) => c?.linked, name: (c) => c?.chat_name, clear: 'pos_telegram_clear',
+    intro: 'Recibe los mismos avisos en <b>tu Telegram</b> (gratis). Necesitas la app de Telegram en tu celular o computadora.' },
+  tickets: { box: 'tkBotBody', label: 'el bot de tickets', linked: (c) => c?.tickets_linked, name: (c) => c?.tickets_chat_name, clear: 'pos_telegram_tickets_clear',
+    intro: 'Manda <b>fotos de tickets de compra</b> a un bot de Telegram y aparecen en <b>Compras → Tickets recibidos</b> para analizarlas con IA. Es un bot aparte del de avisos.' },
+};
+const tgWait = {};
+const fillTelegram = () => { fillTgBot('avisos'); if (canTicketsBot()) fillTgBot('tickets'); };
+async function fillTgBot(kind) {
+  const B = TG_BOTS[kind];
+  const box = $(`#${B.box}`);
+  clearInterval(tgWait[kind]);
   if (!box) return;
+  const again = () => fillTgBot(kind);
   if (!sync.status.loggedIn) { box.innerHTML = '<p class="muted">Inicia sesión para configurar Telegram.</p>'; return; }
   if (!navigator.onLine) { box.innerHTML = '<p class="muted">Necesitas internet para configurar Telegram.</p>'; return; }
   let cur = null;
   try { cur = await sync.rpc('pos_telegram_get'); } catch (e) { box.innerHTML = `<p class="warn">No se pudo leer la configuración: ${esc(e.message)}</p>`; return; }
-  if (!cur?.linked) {
-    box.innerHTML = `<p class="muted">Recibe los mismos avisos en <b>tu Telegram</b> (gratis). Necesitas la app de Telegram en tu celular o computadora.</p>
-      <div class="row gap wrap"><button class="btn primary" id="tgLink">Activar Telegram</button></div>`;
-    $('#tgLink').addEventListener('click', async () => {
-      const b = $('#tgLink'); b.disabled = true; b.textContent = 'Preparando…';
+  const id = (s) => `${kind}-${s}`;
+  if (!B.linked(cur)) {
+    box.innerHTML = `<p class="muted">${B.intro}</p>
+      <div class="row gap wrap"><button class="btn primary" id="${id('link')}">Activar ${kind === 'tickets' ? 'bot de tickets' : 'Telegram'}</button></div>`;
+    $(`#${id('link')}`).addEventListener('click', async () => {
+      const b = $(`#${id('link')}`); const txt = b.textContent; b.disabled = true; b.textContent = 'Preparando…';
       let r;
-      try { blockInPreview(); r = await sync.callFunction('push-notify', { telegram: 'link' }); } catch (e) {
-        b.disabled = false; b.textContent = 'Activar Telegram';
+      try { blockInPreview(); r = await sync.callFunction('push-notify', { telegram: 'link', bot: kind }); } catch (e) {
+        b.disabled = false; b.textContent = txt;
         if (!(e instanceof PreviewBlocked)) toast(`No se pudo: ${e.message}`, 'err');
         return;
       }
-      box.innerHTML = `<ol class="tg-steps"><li>Abre el bot del negocio: <a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Abrir Telegram</a></li>
+      box.innerHTML = `<ol class="tg-steps"><li>Abre ${kind === 'tickets' ? 'el bot de tickets' : 'el bot del negocio'}${r.bot ? ` (<b>@${esc(r.bot)}</b>)` : ''}: <a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Abrir Telegram</a></li>
           <li>En Telegram toca <b>Iniciar</b> (o <b>Start</b>).</li>
           <li>Regresa aquí: se activa solo en unos segundos.</li></ol>
-        <p class="muted" id="tgState"><span class="spinner"></span> Esperando a que toques Iniciar…</p>
-        <div class="row gap wrap"><button class="btn" id="tgCheck">Ya lo toqué</button><button class="btn ghost" id="tgCancel">Cancelar</button></div>`;
+        <p class="muted" id="${id('state')}"><span class="spinner"></span> Esperando a que toques Iniciar…</p>
+        <div class="row gap wrap"><button class="btn" id="${id('check')}">Ya lo toqué</button><button class="btn ghost" id="${id('cancel')}">Cancelar</button></div>`;
       let tries = 0;
       const check = async () => {
         tries++;
         try {
-          const c = await sync.callFunction('push-notify', { telegram: 'check' });
-          if (c.linked) { clearInterval(tgWait); toast('Telegram activado ✓', 'ok'); fillTelegram(); return true; }
-        } catch (e) { const st = $('#tgState'); if (st) st.textContent = `No se pudo revisar: ${e.message}`; }
-        if (tries >= 40) { clearInterval(tgWait); const st = $('#tgState'); if (st) st.textContent = 'No llegó la confirmación. Abre el bot, toca Iniciar y luego "Ya lo toqué".'; }
+          const c = await sync.callFunction('push-notify', { telegram: 'check', bot: kind });
+          if (c.linked) { clearInterval(tgWait[kind]); toast(kind === 'tickets' ? 'Bot de tickets activado ✓' : 'Telegram activado ✓', 'ok'); again(); return true; }
+        } catch (e) { const st = $(`#${id('state')}`); if (st) st.textContent = `No se pudo revisar: ${e.message}`; }
+        if (tries >= 40) { clearInterval(tgWait[kind]); const st = $(`#${id('state')}`); if (st) st.textContent = 'No llegó la confirmación. Abre el bot, toca Iniciar y luego "Ya lo toqué".'; }
         return false;
       };
-      tgWait = setInterval(() => { if (!$('#tgBody')) clearInterval(tgWait); else check(); }, 4000);
-      $('#tgCheck').addEventListener('click', async () => { if (!(await check())) toast('Todavía no llega: en Telegram toca Iniciar en el bot', 'err'); });
-      $('#tgCancel').addEventListener('click', () => fillTelegram());
+      tgWait[kind] = setInterval(() => { if (!$(`#${B.box}`)) clearInterval(tgWait[kind]); else check(); }, 4000);
+      $(`#${id('check')}`).addEventListener('click', async () => { if (!(await check())) toast('Todavía no llega: en Telegram toca Iniciar en el bot', 'err'); });
+      $(`#${id('cancel')}`).addEventListener('click', again);
     });
     return;
   }
-  const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, ...(cur.events || {}) };
-  box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${cur.chat_name ? ` para <b>${esc(cur.chat_name)}</b>` : ''}. Avisar de:</p>
-    ${PUSH_EVENTS.map(([k, l]) => `<label class="check"><input type="checkbox" class="tgEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}
-    <div class="row gap wrap"><button class="btn" id="tgTest">Enviar prueba</button><button class="btn ghost" id="tgOff">Desactivar</button></div>`;
-  $$('.tgEv', box).forEach((el) => el.addEventListener('change', async () => {
-    const events = Object.fromEntries($$('.tgEv', box).map((x) => [x.dataset.k, x.checked]));
-    try { blockInPreview(); await sync.rpc('pos_telegram_set_events', { p_events: events }); toast('Guardado', 'ok'); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo guardar: ${e.message}`, 'err'); }
-  }));
-  $('#tgTest').addEventListener('click', async () => {
-    const b = $('#tgTest'); b.disabled = true; b.textContent = 'Enviando…';
-    try {
-      const r = await sync.callFunction('push-notify', { test: true, channel: 'telegram' });
-      if (r.tg_sent) toast('Prueba enviada a tu Telegram: debe llegar en unos segundos', 'ok');
-      else { toast(`No se pudo enviar por Telegram${r.errors?.length ? `: ${r.errors[0]}` : ''}`, 'err'); fillTelegram(); }
-    } catch (e) { toast(`No se pudo enviar: ${e.message}`, 'err'); }
-    b.disabled = false; b.textContent = 'Enviar prueba';
-  });
-  $('#tgOff').addEventListener('click', async () => {
-    if (!confirm('¿Dejar de recibir avisos por Telegram?')) return;
-    try { blockInPreview(); await sync.rpc('pos_telegram_clear'); toast('Telegram desactivado', 'ok'); fillTelegram(); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo: ${e.message}`, 'err'); }
+  const who = B.name(cur) ? ` para <b>${esc(B.name(cur))}</b>` : '';
+  if (kind === 'tickets') {
+    box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${who}. Mándale fotos de tickets al bot y aparecerán en <b>Compras → Tickets recibidos</b>.</p>
+      <div class="row gap wrap"><button class="btn ghost" id="${id('off')}">Desactivar</button></div>`;
+  } else {
+    const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, ...(cur.events || {}) };
+    box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${who}. Avisar de:</p>
+      ${PUSH_EVENTS.map(([k, l]) => `<label class="check"><input type="checkbox" class="tgEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}
+      <div class="row gap wrap"><button class="btn" id="${id('test')}">Enviar prueba</button><button class="btn ghost" id="${id('off')}">Desactivar</button></div>`;
+    $$('.tgEv', box).forEach((el) => el.addEventListener('change', async () => {
+      const events = Object.fromEntries($$('.tgEv', box).map((x) => [x.dataset.k, x.checked]));
+      try { blockInPreview(); await sync.rpc('pos_telegram_set_events', { p_events: events }); toast('Guardado', 'ok'); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo guardar: ${e.message}`, 'err'); }
+    }));
+    $(`#${id('test')}`).addEventListener('click', async () => {
+      const b = $(`#${id('test')}`); b.disabled = true; b.textContent = 'Enviando…';
+      try {
+        const r = await sync.callFunction('push-notify', { test: true, channel: 'telegram' });
+        if (r.tg_sent) toast('Prueba enviada a tu Telegram: debe llegar en unos segundos', 'ok');
+        else { toast(`No se pudo enviar por Telegram${r.errors?.length ? `: ${r.errors[0]}` : ''}`, 'err'); again(); }
+      } catch (e) { toast(`No se pudo enviar: ${e.message}`, 'err'); }
+      b.disabled = false; b.textContent = 'Enviar prueba';
+    });
+  }
+  $(`#${id('off')}`).addEventListener('click', async () => {
+    if (!confirm(kind === 'tickets' ? '¿Desactivar el bot de tickets para tu usuario?' : '¿Dejar de recibir avisos por Telegram?')) return;
+    try { blockInPreview(); await sync.rpc(B.clear); toast(kind === 'tickets' ? 'Bot de tickets desactivado' : 'Telegram desactivado', 'ok'); again(); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo: ${e.message}`, 'err'); }
   });
 }
 

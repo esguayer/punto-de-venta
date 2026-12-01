@@ -42,6 +42,14 @@ export const IMAGE_BUCKET = 'product-images';
 export const imageUrl = (path) => (cfg?.url && path ? `${cfg.url}/storage/v1/object/public/${IMAGE_BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}` : '');
 const pendingCount = async () => (await db.outboxCount()) + (await db.imageQueueCount());
 export const userEmail = () => session?.email || '';
+// Descarga un archivo de un bucket privado (p. ej. la foto de un ticket) con la sesión del usuario
+export async function privateFile(bucket, path) {
+  if (!navigator.onLine) throw new Error('Sin conexión a internet');
+  const t = await accessToken();
+  const r = await fetch(`${cfg.url}/storage/v1/object/authenticated/${bucket}/${path.split('/').map(encodeURIComponent).join('/')}`, { headers: { apikey: cfg.anonKey, Authorization: `Bearer ${t}` } });
+  if (!r.ok) throw new Error(r.status === 404 || r.status === 400 ? 'La foto ya no existe (se borró por antigüedad)' : `No se pudo descargar la foto (${r.status})`);
+  return r.blob();
+}
 export const userId = () => status.userId;
 
 function jwtSub(token) {

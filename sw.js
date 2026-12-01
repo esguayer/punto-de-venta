@@ -2,7 +2,7 @@
 // Cambia VERSION cada vez que publiques cambios: los dispositivos descargan la versión nueva
 // COMPLETA en segundo plano y la app la aplica sola en un momento seguro (sin venta en curso).
 // Nunca se mezclan archivos de dos versiones.
-const VERSION = 'pos-v45';
+const VERSION = 'pos-v46';
 const IMG_CACHE = 'pos-fotos'; // las fotos no cambian de ruta, así que se guardan aparte y no se borran al actualizar
 const ASSETS = ['./', './index.html', './css/app.css', './js/app.js', './js/db.js', './js/sync.js', './js/importer.js', './js/themes.js', './js/config.js', './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/badge-96.png'];
 

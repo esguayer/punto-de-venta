@@ -3,14 +3,14 @@
 // a Supabase cuando haya conexión.
 
 const DB_NAME = 'pos-db';
-const DB_VERSION = 10;
+const DB_VERSION = 11;
 
 // Columnas de cada tabla (deben coincidir con supabase/schema.sql).
 export const COLUMNS = {
   products: ['id', 'name', 'sku', 'ext_code', 'barcode', 'category', 'price', 'cost', 'unit', 'min_stock', 'is_favorite', 'active', 'perishable', 'image_path', 'created_at', 'updated_at', 'deleted'],
   suppliers: ['id', 'name', 'contact', 'phone', 'email', 'notes', 'created_at', 'updated_at', 'deleted'],
   sales: ['id', 'folio', 'device_id', 'session_id', 'items', 'subtotal', 'total', 'payment_method', 'cash_received', 'change_given', 'mp_order_id', 'status', 'seller', 'customer_id', 'customer_name', 'created_at', 'updated_at', 'deleted'],
-  purchase_orders: ['id', 'folio', 'supplier_id', 'supplier_name', 'status', 'items', 'subtotal', 'discount_type', 'discount_value', 'discount_amount', 'discount_prorate', 'total', 'cash_paid', 'cash_session_id', 'notes', 'expected_date', 'received_at', 'source', 'ticket_ref', 'created_at', 'updated_at', 'deleted'],
+  purchase_orders: ['id', 'folio', 'supplier_id', 'supplier_name', 'status', 'items', 'subtotal', 'discount_type', 'discount_value', 'discount_amount', 'discount_prorate', 'total', 'cash_paid', 'cash_session_id', 'notes', 'expected_date', 'received_at', 'source', 'ticket_ref', 'ticket_photo', 'created_at', 'updated_at', 'deleted'],
   stock_movements: ['id', 'product_id', 'qty', 'type', 'ref_id', 'note', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
   // Historial de cambios de precio de venta y costo (solo se agregan registros, nunca se editan)
   product_changes: ['id', 'product_id', 'field', 'old_value', 'new_value', 'source', 'ref_id', 'note', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
@@ -29,6 +29,8 @@ export const COLUMNS = {
   tortilla_receipts: ['id', 'kg', 'price', 'amount', 'note', 'po_id', 'paid_at', 'paid_by', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
   // Conteos rápidos desde Vender: lo que decía el sistema, lo contado y la diferencia (que se aplica como movimiento 'count')
   stock_counts: ['id', 'batch_id', 'product_id', 'product_name', 'unit', 'expected', 'counted', 'difference', 'movement_id', 'session_id', 'note', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
+  // Tickets de compra recibidos por Telegram (la foto vive en el bucket privado ticket-photos)
+  purchase_inbox: ['id', 'photo_path', 'source', 'sender_name', 'user_id', 'caption', 'status', 'po_id', 'created_at', 'updated_at', 'deleted'],
 };
 export const TABLES = Object.keys(COLUMNS);
 // Tablas que solo se descargan (las administra el servidor): usuarios y permisos

@@ -677,6 +677,15 @@ h3 kbd.sc { font-weight: 500; }
 .qc-set { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .qc-set-row { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
 
+/* Tickets recibidos por Telegram (Compras) */
+.inbox h3 { margin-top: 0; display: flex; align-items: center; gap: 8px; }
+.inbox-list { display: flex; flex-direction: column; gap: 8px; }
+.inbox-item { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; flex-wrap: wrap; }
+.inbox-thumb { position: relative; width: 64px; height: 64px; flex: none; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: #f1f5f9; cursor: zoom-in; overflow: hidden; display: grid; place-items: center; }
+.inbox-thumb img { width: 100%; height: 100%; object-fit: cover; display: none; }
+.inbox-thumb.ok img { display: block; } .inbox-thumb.ok .spinner, .inbox-thumb.err .spinner { display: none; }
+.inbox-thumb.err::after { content: "×"; color: var(--muted); font-size: 1.4rem; }
+
 /* Productos sin uso (Ajustes) */
 .un-tools input[type=search] { flex: 1; min-width: 200px; }
 .un-list { display: flex; flex-direction: column; gap: 6px; max-height: 55vh; overflow-y: auto; margin-top: 10px; padding-right: 4px; }
