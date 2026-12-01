@@ -560,6 +560,10 @@ h3 kbd.sc { font-weight: 500; }
 /* Telegram */
 .tg-steps { margin: 6px 0 8px 18px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .tg-steps a.btn { text-decoration: none; }
+.tg-open { display: inline-flex; margin: 4px 0 2px; vertical-align: middle; }
+.tg-qr { display: flex; align-items: center; gap: 16px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; margin-bottom: 6px; }
+.tg-qr-img { flex: none; line-height: 0; }
+.tg-qr-img svg { width: 172px; height: 172px; }
 .poChange { margin-left: 6px; padding: 2px 8px; min-height: 0; font-size: .75rem; }
 /* Tortilla */
 .sell-extras { grid-template-columns: repeat(2, minmax(0, 1fr)); }

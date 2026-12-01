@@ -1,1 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#0f766e"/><rect x="120" y="150" width="272" height="200" rx="24" fill="#fff"/><rect x="150" y="185" width="212" height="56" rx="10" fill="#99f6e4"/><g fill="#0f766e"><circle cx="180" cy="285" r="14"/><circle cx="230" cy="285" r="14"/><circle cx="280" cy="285" r="14"/><circle cx="330" cy="285" r="14"/></g><rect x="200" y="370" width="112" height="22" rx="11" fill="#fff"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0f766e"/>
+  <circle cx="256" cy="230" r="196" fill="#14b8a6" fill-opacity=".22"/>
+  <g transform="translate(256 256) scale(1) translate(-256 -256)">
+  <ellipse cx="256" cy="470" rx="190" ry="16" fill="#000" fill-opacity=".18"/>
+  <!-- capibara -->
+  <ellipse cx="160" cy="104" rx="28" ry="21" fill="#7d4f2f" stroke="#4a2e17" stroke-width="9"/>
+  <ellipse cx="352" cy="104" rx="28" ry="21" fill="#7d4f2f" stroke="#4a2e17" stroke-width="9"/>
+  <path d="M176 92H336Q386 92 386 150V300H126V150Q126 92 176 92Z" fill="#a8704a" stroke="#4a2e17" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M150 118Q256 100 362 118" stroke="#7d4f2f" stroke-width="9" fill="none" stroke-linecap="round" stroke-opacity=".55"/>
+  <ellipse cx="162" cy="226" rx="20" ry="12" fill="#f0a08a" fill-opacity=".8"/>
+  <ellipse cx="350" cy="226" rx="20" ry="12" fill="#f0a08a" fill-opacity=".8"/>
+  <circle cx="206" cy="180" r="14" fill="#2b1a0d"/><circle cx="306" cy="180" r="14" fill="#2b1a0d"/>
+  <path d="M186 174Q206 162 226 174V177H186Z M286 174Q306 162 326 174V177H286Z" fill="#a8704a"/>
+  <path d="M186 175.5H226M286 175.5H326" stroke="#4a2e17" stroke-width="7" stroke-linecap="round"/>
+  <rect x="180" y="200" width="152" height="104" rx="46" fill="#c08a5f"/>
+  <path d="M212 214Q256 198 300 214Q300 238 256 240Q212 238 212 214Z" fill="#2b1a0d"/>
+  <path d="M236 216V228M276 216V228" stroke="#8a5a3a" stroke-width="6" stroke-linecap="round"/>
+  <path d="M256 240V254M232 262Q256 276 280 262" stroke="#2b1a0d" stroke-width="7" stroke-linecap="round" fill="none"/>
+  <!-- caja registradora -->
+  <path d="M104 296H408L436 446Q438 458 426 458H86Q74 458 76 446Z" fill="#fbbf24" stroke="#92400e" stroke-width="10" stroke-linejoin="round"/>
+  <rect x="80" y="414" width="352" height="44" rx="10" fill="#f59e0b" stroke="#92400e" stroke-width="10"/>
+  <rect x="226" y="430" width="60" height="12" rx="6" fill="#92400e"/>
+  <g fill="#fff7ed" stroke="#b45309" stroke-width="4">
+    <rect x="236" y="320" width="34" height="24" rx="6"/><rect x="280" y="320" width="34" height="24" rx="6"/><rect x="324" y="320" width="34" height="24" rx="6"/>
+    <rect x="240" y="354" width="34" height="24" rx="6"/><rect x="284" y="354" width="34" height="24" rx="6"/><rect x="328" y="354" width="34" height="24" rx="6"/>
+  </g>
+  <rect x="368" y="320" width="34" height="58" rx="6" fill="#16a34a" stroke="#14532d" stroke-width="4"/>
+  <!-- pantallita con el precio -->
+  <rect x="112" y="314" width="108" height="62" rx="10" fill="#1f2937" stroke="#92400e" stroke-width="8"/>
+  <path d="M168 326v40M178 334q-10-8-20 0q-6 8 4 12l12 4q10 4 4 12q-10 8-20 0" stroke="#4ade80" stroke-width="6" fill="none" stroke-linecap="round"/>
+  <!-- patitas sobre la caja -->
+  <ellipse cx="196" cy="298" rx="34" ry="20" fill="#7d4f2f" stroke="#4a2e17" stroke-width="8"/>
+  <ellipse cx="316" cy="298" rx="34" ry="20" fill="#7d4f2f" stroke="#4a2e17" stroke-width="8"/>
+  <path d="M184 292v10M196 290v12M208 292v10M304 292v10M316 290v12M328 292v10" stroke="#4a2e17" stroke-width="4" stroke-linecap="round"/>
+</g>
+</svg>

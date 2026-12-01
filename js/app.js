@@ -3,6 +3,7 @@ import * as sync from './sync.js';
 import * as imp from './importer.js';
 import { VAPID_PUBLIC_KEY } from './config.js';
 import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG } from './themes.js';
+import qrcode from './qrcode.js';
 
 // ---------- utilidades ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -4614,6 +4615,7 @@ async function fillTgBot(kind) {
   if (!navigator.onLine) { box.innerHTML = '<p class="muted">Necesitas internet para configurar Telegram.</p>'; return; }
   let cur = null;
   try { cur = await sync.rpc('pos_telegram_get'); } catch (e) { box.innerHTML = `<p class="warn">No se pudo leer la configuración: ${esc(e.message)}</p>`; return; }
+  if (!box.isConnected) return; // la pantalla se volvió a dibujar mientras se consultaba: esa otra carga se encarga
   const id = (s) => `${kind}-${s}`;
   if (!B.linked(cur)) {
     box.innerHTML = `<p class="muted">${B.intro}</p>
@@ -4621,12 +4623,19 @@ async function fillTgBot(kind) {
     $(`#${id('link')}`).addEventListener('click', async () => {
       const b = $(`#${id('link')}`); const txt = b.textContent; b.disabled = true; b.textContent = 'Preparando…';
       let r;
-      try { blockInPreview(); r = await sync.callFunction('push-notify', { telegram: 'link', bot: kind }); } catch (e) {
+      try { blockInPreview(); r = await sync.callFunction('push-notify', { telegram: 'link', bot: kind }); if (!box.isConnected) return; } catch (e) {
         b.disabled = false; b.textContent = txt;
         if (!(e instanceof PreviewBlocked)) toast(`No se pudo: ${e.message}`, 'err');
         return;
       }
-      box.innerHTML = `<ol class="tg-steps"><li>Abre ${kind === 'tickets' ? 'el bot de tickets' : 'el bot del negocio'}${r.bot ? ` (<b>@${esc(r.bot)}</b>)` : ''}: <a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Abrir Telegram</a></li>
+      // En la computadora: QR para escanear con el celular, o Telegram Web (sin Telegram Desktop, t.me no abre nada)
+      const startCode = new URL(r.url).searchParams.get('start') || '';
+      const webUrl = r.bot ? `https://web.telegram.org/k/#?tgaddr=${encodeURIComponent(`tg://resolve?domain=${r.bot}&start=${startCode}`)}` : '';
+      let qrSvg = '';
+      if (isDesktop()) { try { const q = qrcode(0, 'M'); q.addData(r.url); q.make(); qrSvg = q.createSvgTag({ cellSize: 5, margin: 2 }); } catch { /* sin QR */ } }
+      box.innerHTML = `${qrSvg ? `<div class="tg-qr"><div class="tg-qr-img">${qrSvg}</div><div><b>Escanéalo con la cámara de tu celular</b><br><small class="muted">Se abre Telegram en el teléfono; ahí toca <b>Iniciar</b>.</small></div></div><p class="muted"><small>O desde esta computadora:</small></p>` : ''}
+        <ol class="tg-steps"><li>Abre ${kind === 'tickets' ? 'el bot de tickets' : 'el bot del negocio'}${r.bot ? ` (<b>@${esc(r.bot)}</b>)` : ''}:
+            <span class="row gap wrap tg-open"><a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Abrir Telegram</a>${isDesktop() && webUrl ? `<a class="btn sm" href="${esc(webUrl)}" target="_blank" rel="noopener">Abrir en Telegram Web</a>` : ''}<button type="button" class="btn sm ghost" id="${id('copy')}">Copiar enlace</button></span></li>
           <li>En Telegram toca <b>Iniciar</b> (o <b>Start</b>).</li>
           <li>Regresa aquí: se activa solo en unos segundos.</li></ol>
         <p class="muted" id="${id('state')}"><span class="spinner"></span> Esperando a que toques Iniciar…</p>
@@ -4644,6 +4653,9 @@ async function fillTgBot(kind) {
       tgWait[kind] = setInterval(() => { if (!$(`#${B.box}`)) clearInterval(tgWait[kind]); else check(); }, 4000);
       $(`#${id('check')}`).addEventListener('click', async () => { if (!(await check())) toast('Todavía no llega: en Telegram toca Iniciar en el bot', 'err'); });
       $(`#${id('cancel')}`).addEventListener('click', again);
+      $(`#${id('copy')}`).addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(r.url); toast('Enlace copiado: pégalo en Telegram o ábrelo en el celular', 'ok'); } catch { prompt('Copia este enlace:', r.url); }
+      });
     });
     return;
   }
