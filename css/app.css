@@ -708,6 +708,12 @@ h3 kbd.sc { font-weight: 500; }
 .inbox-thumb.ok img { display: block; } .inbox-thumb.ok .spinner, .inbox-thumb.err .spinner { display: none; }
 .inbox-thumb.err::after { content: "×"; color: var(--muted); font-size: 1.4rem; }
 
+/* Espacio en la nube (Ajustes) */
+.hl-row { margin: 8px 0 12px; }
+.hl-bar { height: 12px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin-top: 6px; }
+.hl-bar span { display: block; height: 100%; border-radius: inherit; background: var(--ok); }
+.hl-bar.hl-warn span { background: #f59e0b; } .hl-bar.hl-crit span { background: var(--danger); }
+
 /* Productos sin uso (Ajustes) */
 .un-tools input[type=search] { flex: 1; min-width: 200px; }
 .un-list { display: flex; flex-direction: column; gap: 6px; max-height: 55vh; overflow-y: auto; margin-top: 10px; padding-right: 4px; }

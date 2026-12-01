@@ -622,6 +622,7 @@ function viewSell() {
   const hasDetector = 'BarcodeDetector' in window;
   return `<div class="sell">
     <section class="sell-left">
+      ${healthBanner()}
       ${pendingCount() && seesPending() ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> Hay <b>${pendingCount()} producto(s) pendiente(s) de dar de alta</b> en compras.</span><button class="btn sm" data-action="purchases-go">Ver</button></div>` : ''}
       ${S.session ? '' : '<div class="warn row gap wrap"><span class="grow"><i class="ic ic-lock"></i> La caja está cerrada.</span><button class="btn sm primary" data-action="cash-open"><i class="ic ic-wallet"></i> Abrir caja</button></div>'}
       <div class="searchbar">
@@ -3877,6 +3878,55 @@ function unusedModal(sel = new Set(), q = '') {
   filter(); upd();
 }
 
+// ---------- ESPACIO EN LA NUBE (solo administrador) ----------
+// La base revisa sola todos los días (pos_health_check) y avisa por notificación y Telegram si algo pasa del 80 %.
+// Aquí se ve el detalle, y en Vender sale un aviso al administrador mientras siga arriba del 80 %.
+const HEALTH_WARN = 80;
+const usagePct = (u) => ({ db: u ? Math.round((u.db_mb / u.db_limit_mb) * 1000) / 10 : 0, files: u ? Math.round((u.files_mb / u.files_limit_mb) * 1000) / 10 : 0 });
+async function loadHealth() {
+  if (!isAdmin() || !sync.status.loggedIn || !navigator.onLine) return null;
+  try { S.health = await sync.rpc('pos_db_usage'); } catch { /* sin conexión: se intenta después */ }
+  return S.health;
+}
+function healthBanner() {
+  if (!isAdmin() || !S.health) return '';
+  const p = usagePct(S.health);
+  const max = Math.max(p.db, p.files);
+  if (max < HEALTH_WARN) return '';
+  return `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> <b>Se está llenando el espacio de la nube (${max}%).</b> Si se llena, la app deja de poder guardar en la nube.</span><button class="btn sm" data-action="go-settings">Ver detalle</button></div>`;
+}
+function viewHealthSection() {
+  if (!isAdmin()) return '';
+  return `<section class="card"><h3>Espacio en la nube</h3><div id="healthBody"><span class="spinner"></span></div>
+    <p class="muted"><small>Se revisa sola todos los días a las 8 a. m. Si la base de datos o las fotos pasan del ${HEALTH_WARN}% te llega un aviso (notificación y Telegram de avisos).</small></p></section>`;
+}
+async function fillHealth() {
+  const box = $('#healthBody');
+  if (!box) return;
+  const bar = (label, used, limit, pct, extra = '') => `<div class="hl-row"><div class="row gap"><b class="grow">${label}</b><span>${used} de ${limit >= 1024 ? `${Math.round(limit / 102.4) / 10} GB` : `${limit} MB`} · <b>${pct}%</b></span></div>
+    <div class="hl-bar ${pct >= 95 ? 'hl-crit' : pct >= HEALTH_WARN ? 'hl-warn' : ''}"><span style="width:${Math.min(100, Math.max(1.5, pct))}%"></span></div>${extra}</div>`;
+  let dev = '';
+  try {
+    const e = await navigator.storage?.estimate?.();
+    if (e?.usage != null) dev = `<p class="muted"><small>Este dispositivo guarda una copia de los datos para funcionar sin internet: usa ${Math.round(e.usage / 104857.6) / 10} MB.</small></p>`;
+  } catch { /* el navegador no lo informa */ }
+  if (!sync.status.loggedIn || !navigator.onLine) { box.innerHTML = `<p class="muted">Necesitas internet e iniciar sesión para ver el espacio de la nube.</p>${dev}`; return; }
+  const u = await loadHealth();
+  if (!box.isConnected) return;
+  if (!u) { box.innerHTML = `<p class="warn">No se pudo consultar el espacio de la nube.</p>${dev}`; return; }
+  const p = usagePct(u);
+  const when = u.last_check ? `Última revisión automática: ${dateTime(u.last_check)}` : 'La revisión automática aún no ha corrido.';
+  box.innerHTML = `${bar('Base de datos', `${u.db_mb} MB`, u.db_limit_mb, p.db)}
+    ${bar('Fotos (productos y tickets)', `${u.files_mb} MB`, u.files_limit_mb, p.files, `<small class="muted">${u.files} archivos</small>`)}
+    ${dev}<p class="muted"><small>${when}<br>Límites del plan gratuito de Supabase.</small></p>
+    <div class="row gap wrap"><button class="btn sm" id="hlTest">Enviar aviso de prueba</button></div>`;
+  $('#hlTest').addEventListener('click', async () => {
+    const b = $('#hlTest'); b.disabled = true;
+    try { blockInPreview(); await sync.rpc('pos_db_health_test'); toast('Aviso de prueba enviado: debe llegarte en unos segundos', 'ok'); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo: ${e.message}`, 'err'); }
+    b.disabled = false;
+  });
+}
+
 // ---------- AJUSTES ----------
 function viewSettings() {
   const st = sync.status;
@@ -3892,6 +3942,7 @@ function viewSettings() {
     ${viewThemeSection()}
     ${viewQuickCountSection()}
     ${viewUnusedSection()}
+    ${viewHealthSection()}
     ${viewAppSection()}
 
     ${viewScaleSection()}
@@ -3926,6 +3977,7 @@ function viewSettings() {
   </div>`;
 }
 afterRender.settings = (main) => {
+  fillHealth();
   fillPush();
   fillTelegram();
   fillQuickCountSettings();
@@ -4812,6 +4864,11 @@ document.addEventListener('error', (e) => {
       if ($('#modal').classList.contains('hidden')) render();
     }
     if (m === 'ok') pushRefresh();
+    // Una vez por sesión, el administrador consulta el espacio de la nube (para el aviso en Vender)
+    if (m === 'ok' && isAdmin() && !S.healthAsked) {
+      S.healthAsked = true;
+      loadHealth().then((h) => { if (h && Math.max(...Object.values(usagePct(h))) >= HEALTH_WARN && $('#modal').classList.contains('hidden')) render(); });
+    }
   });
   sync.onData(async () => {
     const before = priceSnapshot();
