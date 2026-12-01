@@ -440,6 +440,61 @@ function toast(msg, kind = '', action) {
   $('#toasts').append(el);
   setTimeout(() => el.remove(), action ? 6000 : 3800);
 }
+// Diálogos propios de la app (en lugar de las ventanitas confirm y prompt del navegador). Se enciman a la ventana abierta
+// sin cerrarla. Enter = la opción resaltada, Esc o clic afuera = No. Mientras están abiertos, los atajos de la
+// app no reaccionan.
+const DANGER_Q = /^¿(Eliminar|Borrar|Anular|Cancelar|Descartar|Quitar|Desactivar|Dejar|Cerrar la sesión)/;
+function dialog(html, { onKey } = {}) {
+  const prevFocus = document.activeElement;
+  const wrap = document.createElement('div');
+  wrap.className = 'dialog-wrap';
+  wrap.innerHTML = `<div class="dialog" role="alertdialog" aria-modal="true">${html}</div>`;
+  let closed = false;
+  const close = () => {
+    if (closed) return; closed = true;
+    window.removeEventListener('keydown', key, true);
+    wrap.remove();
+    if (prevFocus?.isConnected) prevFocus.focus?.();
+  };
+  const key = (e) => {
+    e.stopImmediatePropagation();
+    if (e.key === 'Tab') { // el foco no se sale del diálogo
+      const f = $$('button, input', wrap);
+      const i = f.indexOf(document.activeElement);
+      e.preventDefault();
+      f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length]?.focus();
+      return;
+    }
+    onKey?.(e);
+  };
+  window.addEventListener('keydown', key, true);
+  document.body.append(wrap);
+  return { wrap, close };
+}
+function ask(message, { yes = 'Sí', no = 'No', danger = DANGER_Q.test(message) } = {}) {
+  return new Promise((resolve) => {
+    let d;
+    const done = (v) => { d.close(); resolve(v); };
+    d = dialog(`<p class="dialog-msg">${esc(message).replace(/\n/g, '<br>')}</p>
+      <div class="row gap end"><button type="button" class="btn ghost" data-r="0">${esc(no)}</button><button type="button" class="btn ${danger ? 'danger' : 'primary'}" data-r="1">${esc(yes)}</button></div>`, {
+      onKey: (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); done(false); }
+        else if (e.key === 'Enter') { e.preventDefault(); done(document.activeElement?.dataset?.r !== '0'); }
+      },
+    });
+    d.wrap.addEventListener('click', (e) => { const b = e.target.closest('[data-r]'); if (b) done(b.dataset.r === '1'); else if (e.target === d.wrap) done(false); });
+    $('[data-r="1"]', d.wrap).focus();
+  });
+}
+// Muestra un texto para copiarlo a mano (cuando el navegador no deja copiar solo)
+function showCopy(title, text) {
+  const d = dialog(`<p class="dialog-msg">${esc(title)}</p><input class="dialog-copy" readonly value="${esc(text)}">
+    <div class="row gap end"><button type="button" class="btn primary" data-r="1">Listo</button></div>`, {
+    onKey: (e) => { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); d.close(); } },
+  });
+  d.wrap.addEventListener('click', (e) => { if (e.target.closest('[data-r]') || e.target === d.wrap) d.close(); });
+  const inp = $('.dialog-copy', d.wrap); inp.focus(); inp.select();
+}
 let modalClose = null;
 function openModal(html, { wide = false, onClose, closeX = false } = {}) {
   const m = $('#modal');
@@ -756,7 +811,7 @@ function choosePay(method, total) {
       $$('.cr-opt', box).forEach((x) => x.classList.toggle('active', x === b));
       const after = r2(Math.max(0, balanceOf(c.id).money) + total);
       $('#crConfirm').innerHTML = `<p>Se cargan <b>${fmt(total)}</b> a la cuenta de <b>${esc(c.name)}</b>; quedará debiendo <b>${fmt(after)}</b>.</p><button class="btn primary big full" id="payOk">Confirmar venta a cuenta ${sc('Enter')}</button>`;
-      $('#payOk').addEventListener('click', () => { if (creditOk(c, total)) completeSale('credit', { customer_id: c.id, customer_name: c.name }); });
+      $('#payOk').addEventListener('click', async () => { if (await creditOk(c, total)) completeSale('credit', { customer_id: c.id, customer_name: c.name }); });
       $('#payOk').focus();
     }));
   } else {
@@ -1087,7 +1142,7 @@ function tortillaModal() {
   $$('[data-tort-del]').forEach((b) => b.addEventListener('click', async () => {
     const t = S.tortilla.find((x) => x.id === b.dataset.tortDel);
     if (!t || t.po_id) return;
-    if (!confirm(`¿Quitar la entrega de ${kgFmt(t.kg)} (${fmt(Number(t.kg) * Number(t.price))})? Úsalo solo si se anotó por error.`)) return;
+    if (!await ask(`¿Quitar la entrega de ${kgFmt(t.kg)} (${fmt(Number(t.kg) * Number(t.price))})? Úsalo solo si se anotó por error.`)) return;
     // Se resta solo si al anotarla se sumó a la existencia
     const added = S.movements.find((m) => m.type === 'tortilla' && m.ref_id === t.id && Number(m.qty) > 0);
     const pairs = [['tortilla_receipts', { ...t, deleted: true }]];
@@ -1120,7 +1175,7 @@ function tortillaPayModal() {
     // Si mientras tanto llegó (o se quitó) una entrega desde otro dispositivo, se vuelve a confirmar
     const now = tortillaPending();
     if (now.map((t) => t.id).sort().join() !== ids) { toast('Cambiaron las entregas pendientes: revisa el total otra vez', 'err'); return tortillaPayModal(); }
-    if (pay.amount && pay.amount > sessionSummary(S.session).expected && !confirm('El pago es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
+    if (pay.amount && pay.amount > sessionSummary(S.session).expected && !await ask('El pago es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
     const pairs = [];
     let sup = S.suppliers.find((s) => norm(s.name).includes('tortill'));
     if (!sup && can('purchases')) { sup = { id: uuid(), name: 'Tortillería', contact: '', phone: '', email: '', notes: 'Proveedor creado al pagar la tortilla' }; pairs.push(['suppliers', sup]); }
@@ -1290,13 +1345,13 @@ function debtSummaryLine() {
   return [t.money ? `${fmt(t.money)} por cobrar` : '', t.bottles ? pcs(t.bottles) : ''].filter(Boolean).join(' · ');
 }
 // Revisa el límite de crédito de un cliente frecuente (0 = sin límite). El administrador puede pasarlo.
-function creditOk(c, amount) {
+async function creditOk(c, amount) {
   const limit = c.frequent ? Number(c.credit_limit) || 0 : 0;
   if (!limit) return true;
   const owed = Math.max(0, balanceOf(c.id).money);
   const after = r2(owed + amount);
   if (after <= limit + 0.009) return true;
-  if (isAdmin()) return confirm(`Con esto ${c.name} debería ${fmt(after)} y su límite de crédito es ${fmt(limit)}. ¿Fiar de todos modos?`);
+  if (isAdmin()) return ask(`Con esto ${c.name} debería ${fmt(after)} y su límite de crédito es ${fmt(limit)}. ¿Fiar de todos modos?`);
   toast(`Se pasa del límite de crédito de ${c.name} (límite ${fmt(limit)}, ya debe ${fmt(owed)}). Solo el administrador lo puede autorizar.`, 'err');
   return false;
 }
@@ -1487,12 +1542,12 @@ function debtEntryModal({ id = null, kind = 'money', type = 'charge' } = {}) {
       mv.amount = amount;
       if (!isPay) {
         mv.method = 'manual';
-        if (!creditOk(acct, amount)) return;
+        if (!(await creditOk(acct, amount))) return;
         msg = `${acct.name}: se anotó una deuda de ${fmt(amount)}`;
       } else {
         const method = $('#deMethod').value;
         const owed = balanceOf(acct.id).money;
-        if (amount > owed + 0.009 && !confirm(owed > 0.009 ? `El abono es mayor a lo que debe (${fmt(owed)}). La diferencia quedará como saldo a favor. ¿Registrarlo?` : 'Esta cuenta no tiene deuda: el abono quedará como saldo a favor. ¿Registrarlo?')) return;
+        if (amount > owed + 0.009 && !await ask(owed > 0.009 ? `El abono es mayor a lo que debe (${fmt(owed)}). La diferencia quedará como saldo a favor. ¿Registrarlo?` : 'Esta cuenta no tiene deuda: el abono quedará como saldo a favor. ¿Registrarlo?')) return;
         mv.method = method;
         if (method === 'cash') {
           if (!S.session) { toast('Abre la caja para recibir el efectivo del abono'); return openCashModal(() => debtEntryModal({ id: acct.id, kind, type })); }
@@ -1544,7 +1599,7 @@ function customerModal(c, { fromTable = false } = {}) {
   $('#cuCancel').addEventListener('click', back);
   $('#cuDel')?.addEventListener('click', async () => {
     if (hasPending(c)) return toast('No se puede borrar: la cuenta tiene saldo o envases pendientes', 'err');
-    if (!confirm(`¿Borrar la cuenta de ${c.name}? Su historial deja de mostrarse.`)) return;
+    if (!await ask(`¿Borrar la cuenta de ${c.name}? Su historial deja de mostrarse.`)) return;
     await saveMany([['customers', { ...c, deleted: true }]]);
     toast('Cuenta borrada', 'ok');
     if (S.acctFrom === 'debts') debtsModal(); else closeModal();
@@ -1556,7 +1611,7 @@ function customerModal(c, { fromTable = false } = {}) {
     const dup = findAccount(name, c?.id);
     if (dup) {
       // Si ya había una cuenta ocasional con ese nombre, se convierte en cliente frecuente (conserva su historial)
-      if (!c && !dup.frequent && confirm(`Ya hay una cuenta de deuda ocasional de ${dup.name}. ¿Convertirla en cliente frecuente? Conserva lo que debe y su historial.`)) base = dup;
+      if (!c && !dup.frequent && await ask(`Ya hay una cuenta de deuda ocasional de ${dup.name}. ¿Convertirla en cliente frecuente? Conserva lo que debe y su historial.`)) base = dup;
       else return toast(`Ya existe una cuenta llamada ${dup.name}`, 'err');
     }
     const rec = {
@@ -1587,7 +1642,7 @@ async function voidDebtMove(id) {
     if (cm) pairs.push(['cash_movements', { ...cm, deleted: true }]);
   }
   const what = m.kind === 'bottles' ? pcs(m.amount) : fmt(m.amount);
-  if (!confirm(`¿Anular este movimiento (${debtMoveLabel(m)[0]} de ${what})?${m.cash_move_id ? '\n\nTambién se quita el ingreso de efectivo de la caja.' : ''}`)) return;
+  if (!await ask(`¿Anular este movimiento (${debtMoveLabel(m)[0]} de ${what})?${m.cash_move_id ? '\n\nTambién se quita el ingreso de efectivo de la caja.' : ''}`)) return;
   await saveMany(pairs);
   toast('Movimiento anulado', 'ok');
   accountModal(m.customer_id);
@@ -1948,7 +2003,7 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
     onSaved?.(rec);
   });
   $('#pDel')?.addEventListener('click', async () => {
-    if (!confirm(`¿Eliminar "${p.name}"?`)) return;
+    if (!await ask(`¿Eliminar "${p.name}"?`)) return;
     closeModal();
     if (p.image_path) await db.queueImage({ op: 'delete', path: p.image_path });
     await saveMany([['products', { ...p, deleted: true }]]);
@@ -2093,7 +2148,7 @@ function cashMoveModal(type) {
     const reason = $('#mvReason').value.trim();
     if (amount <= 0) return toast('Escribe el monto', 'err');
     if (!reason) return toast('Escribe el motivo', 'err');
-    if (type === 'out' && amount > sessionSummary(S.session).expected && !confirm('El egreso es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
+    if (type === 'out' && amount > sessionSummary(S.session).expected && !await ask('El egreso es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
     closeModal();
     await saveMany([['cash_movements', { id: uuid(), session_id: S.session.id, type, kind: 'manual', amount, reason, user_name: userName(), device_id: S.device.id }]]);
     toast(`${type === 'in' ? 'Ingreso' : 'Egreso'} de ${fmt(amount)} registrado`, 'ok');
@@ -2187,7 +2242,7 @@ function closeCashModal(sess = S.session) {
     if ($('#countAmt').value === '') return toast('Escribe el efectivo contado', 'err');
     const counted = r2(num($('#countAmt').value));
     const diff = r2(counted - sum.expected);
-    if (diff !== 0 && !confirm(`Hay un ${diff < 0 ? 'faltante' : 'sobrante'} de ${fmt(Math.abs(diff))}. ¿Cerrar la caja así?`)) return;
+    if (diff !== 0 && !await ask(`Hay un ${diff < 0 ? 'faltante' : 'sobrante'} de ${fmt(Math.abs(diff))}. ¿Cerrar la caja así?`)) return;
     const closed = {
       ...sess, status: 'closed', closed_by: userName(), closed_at: new Date().toISOString(),
       counted_amount: counted, expected_amount: sum.expected, difference: diff, notes: $('#cutNotes').value.trim(),
@@ -2408,7 +2463,7 @@ function fillInboxThumbs(main) {
   $$('[data-tk-ai]', main).forEach((b) => b.addEventListener('click', () => { const t = item(b.dataset.tkAi); if (t) ticketAIModal({ inbox: t }); }));
   $$('[data-tk-drop]', main).forEach((b) => b.addEventListener('click', async () => {
     const t = item(b.dataset.tkDrop);
-    if (!t || !confirm('¿Descartar este ticket? Su foto se borrará automáticamente más adelante.')) return;
+    if (!t || !await ask('¿Descartar este ticket? Su foto se borrará automáticamente más adelante.')) return;
     try { await saveMany([['purchase_inbox', { ...t, status: 'discarded' }]]); toast('Ticket descartado', 'ok'); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(e.message, 'err'); }
   }));
 }
@@ -2706,8 +2761,8 @@ function poModal(order, opts = {}) {
       if (status === 'received' && isAdmin()) { const low = lowMarginLines(o); if (low.length) lowMarginModal(o, low); }
     };
     $('#poSave', m)?.addEventListener('click', () => { sync2(); persist('draft'); });
-    $('#poCancel', m)?.addEventListener('click', () => {
-      if (confirm(isNew ? '¿Descartar esta orden? No se guardará nada.' : '¿Cancelar esta orden? No afecta existencias ni costos.')) persist('cancelled');
+    $('#poCancel', m)?.addEventListener('click', async () => {
+      if (await ask(isNew ? '¿Descartar esta orden? No se guardará nada.' : '¿Cancelar esta orden? No afecta existencias ni costos.')) persist('cancelled');
     });
     $('#poReceive', m)?.addEventListener('click', () => {
       sync2();
@@ -2728,10 +2783,10 @@ function poModal(order, opts = {}) {
     bindCashPay();
     $('#rcBack').addEventListener('click', () => draw());
     $('#rcOpen')?.addEventListener('click', () => openCashModal(receiveModal));
-    $('#rcOk').addEventListener('click', () => {
+    $('#rcOk').addEventListener('click', async () => {
       const pay = readCashPay(total);
       if (pay.error) return toast(pay.error, 'err');
-      if (pay.amount && pay.amount > sessionSummary(S.session).expected && !confirm('El pago es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
+      if (pay.amount && pay.amount > sessionSummary(S.session).expected && !await ask('El pago es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
       persist('received', { cashPaid: pay.amount });
     });
     };
@@ -3317,8 +3372,8 @@ function returnModal(s) {
     const method = $('#rtMethod').value;
     const amount = r2(sel.reduce((t, x) => t + x.qty * x.l.price, 0));
     if (method === 'cash' && !S.session) { toast('Abre la caja para sacar el efectivo de la devolución'); return openCashModal(() => returnModal(s)); }
-    if (method === 'cash' && amount > sessionSummary(S.session).expected && !confirm('La devolución es mayor al efectivo que debería haber en caja. ¿Registrarla de todos modos?')) return;
-    if (!confirm(`¿Registrar la devolución de ${fmt(amount)}?`)) return;
+    if (method === 'cash' && amount > sessionSummary(S.session).expected && !await ask('La devolución es mayor al efectivo que debería haber en caja. ¿Registrarla de todos modos?')) return;
+    if (!await ask(`¿Registrar la devolución de ${fmt(amount)}?`)) return;
     const ret = {
       id: uuid(), folio: await nextFolio('D'), sale_id: s.id, sale_folio: s.folio,
       items: sel.map((x) => ({ line: x.l.idx, product_id: x.l.product_id || null, name: x.l.name, qty: x.qty, price: x.l.price })),
@@ -3641,7 +3696,7 @@ function saleModal(s) {
     ${canReturn() && ['ok', 'partial'].includes(saleState(s).key) ? `<button class="btn" data-action="sale-return" data-id="${s.id}">Devolución</button>` : ''}
     <button class="btn" data-action="print-ticket" data-id="${s.id}"><i class="ic ic-printer"></i> Reimprimir</button></div>`);
   $('#saleCancel')?.addEventListener('click', async () => {
-    if (!confirm(`¿Cancelar la venta ${s.folio}? Los productos regresarán al inventario.${s.payment_method === 'credit' ? `\n\nSe descuentan ${fmt(s.total)} de la cuenta de ${s.customer_name || 'el cliente'}.` : ''}${s.payment_method === 'mp_point' ? '\n\nOJO: el reembolso de la tarjeta se hace desde la app de Mercado Pago.' : ''}`)) return;
+    if (!await ask(`¿Cancelar la venta ${s.folio}? Los productos regresarán al inventario.${s.payment_method === 'credit' ? `\n\nSe descuentan ${fmt(s.total)} de la cuenta de ${s.customer_name || 'el cliente'}.` : ''}${s.payment_method === 'mp_point' ? '\n\nOJO: el reembolso de la tarjeta se hace desde la app de Mercado Pago.' : ''}`)) return;
     if (s.payment_method === 'cash' && !S.session) { toast('Abre la caja para registrar la devolución del efectivo'); return openCashModal(() => saleModal(s)); }
     const pairs = [['sales', { ...s, status: 'cancelled' }]];
     for (const i of s.items) if (i.product_id) pairs.push(movement(i.product_id, i.qty, 'sale_cancel', s.id, `Cancelación ${s.folio}`));
@@ -3811,7 +3866,7 @@ function unusedModal(sel = new Set(), q = '') {
     const list = ids.map(product).filter(Boolean);
     if (!list.length) return;
     const names = list.slice(0, 8).map((p) => `• ${p.name}`).join('\n') + (list.length > 8 ? `\n… y ${list.length - 8} más` : '');
-    if (!confirm(`¿Eliminar ${list.length} producto(s)?\n\n${names}\n\nDejarán de aparecer en todos los dispositivos.`)) return;
+    if (!await ask(`¿Eliminar ${list.length} producto(s)?\n\n${names}\n\nDejarán de aparecer en todos los dispositivos.`)) return;
     const q = $('#unQ').value;
     try {
       await saveMany(list.map((p) => ['products', { ...p, deleted: true }]));
@@ -3887,7 +3942,7 @@ afterRender.settings = (main) => {
   $$('[data-mascot]', main).forEach((b) => b.addEventListener('click', () => { if (b.dataset.mascot !== themeMascot()) saveTheme({ mascot: b.dataset.mascot }); }));
   $('#restoreFile', main)?.addEventListener('change', async (e) => {
     const f = e.target.files[0];
-    if (!f || !isAdmin() || !confirm('¿Restaurar este respaldo? Se combinará con los datos actuales.')) return;
+    if (!f || !isAdmin() || !await ask('¿Restaurar este respaldo? Se combinará con los datos actuales.')) return;
     try { await db.importAll(JSON.parse(await f.text())); sync.schedule(); await refresh(); toast('Respaldo restaurado', 'ok'); }
     catch (err) { toast(`Respaldo inválido: ${err.message}`, 'err'); }
   });
@@ -4301,10 +4356,10 @@ const actions = {
   'go-cart': () => $('.cart').scrollIntoView({ behavior: 'smooth' }),
   'checkout': checkoutModal,
   'quick-item': guard('free_amount', quickItemModal),
-  'scan-camera': () => scanCamera((code) => {
+  'scan-camera': () => scanCamera(async (code) => {
     const p = S.products.find((x) => x.barcode === code);
     if (p) { addToCart(p); render(); toast(`${p.name} agregado`, 'ok'); }
-    else if (confirm(`El código ${code} no existe. ¿Crear producto?`)) productModal(null, { preset: { barcode: code } });
+    else if (await ask(`El código ${code} no existe. ¿Crear producto?`)) productModal(null, { preset: { barcode: code } });
   }),
   'print-ticket': (el) => { const s = S.sales.find((x) => x.id === el.dataset.id); if (s) printTicket(s); },
   'product-card': (el) => productCard(product(el.dataset.id)),
@@ -4343,7 +4398,7 @@ const actions = {
     catch (e) { toast(e.message, 'err'); }
   },
   'logout': async () => {
-    if (!confirm('¿Cerrar la sesión de este usuario? Los datos se conservan y otro usuario podrá entrar.')) return;
+    if (!await ask('¿Cerrar la sesión de este usuario? Los datos se conservan y otro usuario podrá entrar.')) return;
     S.previewAs = null;
     await pushDetach(); // este dispositivo deja de recibir avisos a nombre de este usuario
     try { await sync.logout(); S.cart = []; closeModal(); render(); } catch (e) { toast(e.message, 'err'); pushRefresh(); }
@@ -4656,7 +4711,7 @@ async function fillTgBot(kind) {
       $(`#${id('check')}`).addEventListener('click', async () => { if (!(await check())) toast('Todavía no llega: en Telegram toca Iniciar en el bot', 'err'); });
       $(`#${id('cancel')}`).addEventListener('click', again);
       $(`#${id('copy')}`).addEventListener('click', async () => {
-        try { await navigator.clipboard.writeText(r.url); toast('Enlace copiado: pégalo en Telegram o ábrelo en el celular', 'ok'); } catch { prompt('Copia este enlace:', r.url); }
+        try { await navigator.clipboard.writeText(r.url); toast('Enlace copiado: pégalo en Telegram o ábrelo en el celular', 'ok'); } catch { showCopy('Copia este enlace y ábrelo en Telegram:', r.url); }
       });
     });
     return;
@@ -4685,7 +4740,7 @@ async function fillTgBot(kind) {
     });
   }
   $(`#${id('off')}`).addEventListener('click', async () => {
-    if (!confirm(kind === 'tickets' ? '¿Desactivar el bot de tickets para tu usuario?' : '¿Dejar de recibir avisos por Telegram?')) return;
+    if (!await ask(kind === 'tickets' ? '¿Desactivar el bot de tickets para tu usuario?' : '¿Dejar de recibir avisos por Telegram?')) return;
     try { blockInPreview(); await sync.rpc(B.clear); toast(kind === 'tickets' ? 'Bot de tickets desactivado' : 'Telegram desactivado', 'ok'); again(); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo: ${e.message}`, 'err'); }
   });
 }
