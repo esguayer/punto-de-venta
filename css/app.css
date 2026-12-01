@@ -415,7 +415,10 @@ img.thumb, img.card-img, .img-box img { mix-blend-mode: multiply; }
 
 /* Filtros de Productos */
 .prod-filters { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
-@media (max-width: 700px) { .prod-filters { grid-template-columns: 1fr 1fr; } .prod-filters #prodSearch { grid-column: 1 / -1; } }
+@media (max-width: 700px) { .prod-filters { grid-template-columns: 1fr 1fr; } .prod-filters .prod-search { grid-column: 1 / -1; } }
+.prod-search, .qc-search { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+.prod-search input { flex: 1; min-width: 0; }
+.qc-search .cat-search { flex: 1; min-width: 0; }
 
 /* Atajos de teclado: solo en computadora con teclado y pantalla amplia */
 .kbd-hint { display: none; align-items: center; gap: 8px; width: 100%; margin-top: 10px; padding: 6px 8px; border: 0; border-radius: 8px; background: var(--bg); color: var(--muted); font: inherit; font-size: .78rem; text-align: left; cursor: pointer; }

@@ -197,15 +197,13 @@ export const THEME_VAR_NAMES = ['--primary', '--primary-d', '--primary-l', '--pr
 // aquí se escalan a la cabeza grande (x 126–386, y 92–300).
 const REG_S = 260 / 64;
 const REG_T = `translate(${(126 - 28 * REG_S).toFixed(2)} ${(92 - 46 * REG_S).toFixed(2)}) scale(${REG_S})`;
-export function registerSVG(themeKey = '', cls = '') {
+// Cabeza grande del capibara feliz (con los accesorios del tema); la usan la caja registradora y el portapapeles
+function bigCapyHead(themeKey = '') {
   const acc = (themeKey && MASCOT_CAPIBARA[themeKey]) || {};
   const big = (svg) => (svg ? `<g transform="${REG_T}">${svg}</g>` : '');
   const eyes = acc.eyes ? big(acc.eyes) : '<path d="M186 184Q206 162 226 184M286 184Q306 162 326 184" stroke="#2b1a0d" stroke-width="10" fill="none" stroke-linecap="round"/>';
   const mouth = acc.mouth ? big(acc.mouth) : '<path d="M222 252Q256 296 290 252Z" fill="#7f1d1d" stroke="#2b1a0d" stroke-width="7" stroke-linejoin="round"/><path d="M238 266Q256 282 274 266" fill="#fb7185"/>';
-  // Lienzo más alto que ancho (empieza en y = -76) para que quepan los gorros, globos y orejas de los temas
-  return `<svg class="${cls}" viewBox="0 -76 512 588" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-  <ellipse cx="256" cy="470" rx="190" ry="16" fill="#000" fill-opacity=".12"/>
-  <g class="sd-capy">
+  return `<g class="sd-capy">
     ${big(acc.back)}
     <ellipse cx="160" cy="104" rx="28" ry="21" fill="${FUR_D}" stroke="${INK}" stroke-width="9"/>
     <ellipse cx="352" cy="104" rx="28" ry="21" fill="${FUR_D}" stroke="${INK}" stroke-width="9"/>
@@ -219,7 +217,22 @@ export function registerSVG(themeKey = '', cls = '') {
     <path d="M238 214V224M274 214V224" stroke="#8a5a3a" stroke-width="6" stroke-linecap="round"/>
     ${mouth}
     ${big(acc.front)}
-  </g>
+  </g>`;
+}
+const checkBadge = `<g class="sd-check">
+    <circle cx="438" cy="402" r="70" fill="#16a34a" stroke="#fff" stroke-width="12"/>
+    <path d="M404 404L427 427L474 380" stroke="#fff" stroke-width="18" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>`;
+// Con diferencias en el conteo: insignia ámbar con "!" (la existencia ya se ajustó, pero hubo que corregir)
+const warnBadge = `<g class="sd-check">
+    <circle cx="438" cy="402" r="70" fill="#f59e0b" stroke="#fff" stroke-width="12"/>
+    <path d="M438 362V412" stroke="#fff" stroke-width="20" stroke-linecap="round"/><circle cx="438" cy="440" r="11" fill="#fff"/>
+  </g>`;
+export function registerSVG(themeKey = '', cls = '') {
+  // Lienzo más alto que ancho (empieza en y = -76) para que quepan los gorros, globos y orejas de los temas
+  return `<svg class="${cls}" viewBox="0 -76 512 588" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <ellipse cx="256" cy="470" rx="190" ry="16" fill="#000" fill-opacity=".12"/>
+  ${bigCapyHead(themeKey)}
   <path d="M104 296H408L436 446Q438 458 426 458H86Q74 458 76 446Z" fill="#fbbf24" stroke="#92400e" stroke-width="10" stroke-linejoin="round"/>
   <rect x="80" y="414" width="352" height="44" rx="10" fill="#f59e0b" stroke="#92400e" stroke-width="10"/>
   <rect x="226" y="430" width="60" height="12" rx="6" fill="#92400e"/>
@@ -233,9 +246,26 @@ export function registerSVG(themeKey = '', cls = '') {
   <ellipse cx="196" cy="298" rx="34" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
   <ellipse cx="316" cy="298" rx="34" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
   <path d="M184 292v10M196 290v12M208 292v10M304 292v10M316 290v12M328 292v10" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>
-  <g class="sd-check">
-    <circle cx="438" cy="402" r="70" fill="#16a34a" stroke="#fff" stroke-width="12"/>
-    <path d="M404 404L427 427L474 380" stroke="#fff" stroke-width="18" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
+  ${checkBadge}
+</svg>`;
+}
+// Conteo guardado: el mismo capibara sosteniendo un portapapeles con su lista palomeada.
+// ok = todo cuadró (palomita verde); si hubo diferencias, insignia ámbar.
+export function countSVG(themeKey = '', cls = '', ok = true) {
+  const row = (y) => `<rect x="190" y="${y - 15}" width="30" height="30" rx="7" fill="#fff" stroke="#16a34a" stroke-width="5"/>
+    <path d="M196 ${y}l7 7l12 -14" stroke="#16a34a" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M236 ${y}H330" stroke="#a8a29e" stroke-width="9" stroke-linecap="round"/>`;
+  return `<svg class="${cls}" viewBox="0 -76 512 588" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <ellipse cx="256" cy="486" rx="170" ry="14" fill="#000" fill-opacity=".12"/>
+  ${bigCapyHead(themeKey)}
+  <rect x="146" y="300" width="220" height="176" rx="18" fill="#c2763a" stroke="#7c3f14" stroke-width="10"/>
+  <rect x="168" y="326" width="176" height="134" rx="8" fill="#fffbeb" stroke="#d6d3d1" stroke-width="4"/>
+  ${row(354)}${row(392)}${row(430)}
+  <rect x="216" y="284" width="80" height="34" rx="10" fill="#cbd5e1" stroke="#475569" stroke-width="8"/>
+  <circle cx="256" cy="300" r="7" fill="#475569"/>
+  <ellipse cx="160" cy="318" rx="32" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
+  <ellipse cx="352" cy="318" rx="32" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
+  <path d="M148 312v10M160 310v12M172 312v10M340 312v10M352 310v12M364 312v10" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>
+  ${ok ? checkBadge : warnBadge}
 </svg>`;
 }

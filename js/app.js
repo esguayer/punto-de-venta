@@ -2,7 +2,7 @@ import * as db from './db.js';
 import * as sync from './sync.js';
 import * as imp from './importer.js';
 import { VAPID_PUBLIC_KEY } from './config.js';
-import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG, registerSVG } from './themes.js';
+import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG, registerSVG, countSVG } from './themes.js';
 import qrcode from './qrcode.js';
 
 // ---------- utilidades ----------
@@ -921,13 +921,16 @@ function quickItemModal() {
   });
 }
 
-async function scanCamera(onCode) {
+// El escáner usa la ventana (modal): onCancel sirve para volver a la ventana de antes si se cierra sin leer nada.
+const hasScanner = () => 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia;
+async function scanCamera(onCode, { onCancel } = {}) {
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
   catch { return toast('No se pudo abrir la cámara', 'err'); }
   let active = true;
+  let found = false;
   openModal(`<h2>Escanear código</h2><video id="scanVideo" playsinline autoplay muted class="scan-video"></video>
-    <div class="row end"><button class="btn ghost" data-action="close">Cerrar</button></div>`, { onClose: () => { active = false; stream.getTracks().forEach((t) => t.stop()); } });
+    <div class="row end"><button class="btn ghost" data-action="close">Cerrar</button></div>`, { onClose: () => { active = false; stream.getTracks().forEach((t) => t.stop()); if (!found) onCancel?.(); } });
   const video = $('#scanVideo');
   video.srcObject = stream;
   const detector = new window.BarcodeDetector();
@@ -936,10 +939,15 @@ async function scanCamera(onCode) {
     if (!active || video.readyState < 2) continue;
     try {
       const codes = await detector.detect(video);
-      if (codes.length) { const c = codes[0].rawValue; closeModal(); onCode(c); return; }
+      if (codes.length) { const c = codes[0].rawValue; found = true; closeModal(); onCode(c); return; }
     } catch { /* cuadro no listo */ }
   }
 }
+// Producto por código escaneado: primero código de barras exacto, luego SKU
+const productByScan = (code) => {
+  const c = String(code || '').trim();
+  return S.products.find((p) => p.barcode && p.barcode === c) || S.products.find((p) => p.sku && norm(p.sku) === norm(c)) || null;
+};
 
 // ---------- productos a granel (por kilo), dólar y báscula ----------
 const isBulk = (p) => /^(kg|kgs|kilo|kilos|kilogramos?|g|gr|grs|gramos?)$/i.test(String(p?.unit || '').trim());
@@ -1240,7 +1248,7 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
         <span class="qc-act">${admin && !isSug ? `<button type="button" class="btn sm" data-qc-sug="${id}">Agregar a sugeridos</button>` : ''}<button type="button" class="btn sm ghost" data-qc-drop="${id}" title="Quitar de este conteo" aria-label="Quitar de este conteo"><i class="ic ic-x"></i></button></span>
       </div>`;
     }).join('')}</div>` : `<p class="muted">${hidden.length ? 'Quitaste los sugeridos de este conteo; volverán a aparecer la próxima vez.' : `No hay productos sugeridos.${admin ? ' Busca uno abajo y presiona <b>Agregar a sugeridos</b>.' : ' El administrador los elige.'}`}</p>`}
-    ${catalogSearchBox(0, 'qcSearch', 'Contar otro producto: nombre, código de barras o SKU…')}
+    <div class="qc-search">${catalogSearchBox(0, 'qcSearch', 'Contar otro producto: nombre, código de barras o SKU…')}${hasScanner() ? '<button type="button" class="btn icon" id="qcScan" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}</div>
     <p class="muted"><small>La <b>✕</b> quita el producto solo de este conteo: la próxima vez vuelve a aparecer.${admin ? ' Los <b>sugeridos</b> aparecen siempre para todos los cajeros; para quitarlos de forma permanente ve a <b>Ajustes → Conteo rápido</b>.' : ''}</small></p>
     <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar ${sc('Esc')}</button><button class="btn primary" id="qcSave">Guardar conteo</button></div>`, { wide: true });
   const m = $('#modal');
@@ -1262,12 +1270,22 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
     });
   });
   if (matchMedia('(pointer:fine)').matches) (inputs.find((x) => x.value === '') || inputs[0])?.focus();
-  bindCatalogSearch(m, 'qcSearch', (_i, p) => {
-    const v = vals();
+  // Agrega el producto al conteo (o lo regresa si era un sugerido quitado) y deja el cursor en su cantidad
+  const addToCount = (p, v) => {
     if (hidden.includes(p.id)) quickCountModal(extra, v, hidden.filter((x) => x !== p.id)); // un sugerido quitado vuelve
     else quickCountModal(ids.includes(p.id) ? extra : [...extra, p.id], v, hidden);
     const inp = $(`.qc-in[data-id="${p.id}"]`);
     inp?.focus(); inp?.select();
+  };
+  bindCatalogSearch(m, 'qcSearch', (_i, p) => addToCount(p, vals()));
+  $('#qcScan', m)?.addEventListener('click', () => {
+    const v = vals(); // lo ya escrito se conserva al volver de la cámara
+    scanCamera((code) => {
+      const p = productByScan(code);
+      if (p) return addToCount(p, v);
+      toast(`El código ${code} no está en el catálogo`, 'err');
+      quickCountModal(extra, v, hidden);
+    }, { onCancel: () => quickCountModal(extra, v, hidden) });
   });
   $$('[data-qc-drop]', m).forEach((b) => b.addEventListener('click', () => {
     const id = b.dataset.qcDrop;
@@ -1303,7 +1321,7 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
     closeModal();
     await saveMany(pairs);
     const off = done.filter((d) => d.difference !== 0);
-    openModal(`<div class="center"><div class="big-icon ${off.length ? 'muted' : 'ok'}"><i class="ic ic-${off.length ? 'alert' : 'check'}"></i></div>
+    openModal(`<div class="center"><div class="sale-done">${countSVG(currentTheme(), 'sale-done-art', !off.length)}</div>
       <h2>Conteo guardado</h2><p>${off.length ? `${off.length} producto${off.length === 1 ? '' : 's'} con diferencia; la existencia ya se ajustó a lo contado.` : 'Todo cuadra con el sistema.'}</p></div>
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Sistema</th><th class="r">Contado</th><th class="r">Diferencia</th></tr></thead>
       <tbody>${done.map((d) => `<tr><td>${esc(d.product_name)}</td><td class="r">${qtyFmt(d.expected, d.unit)}</td><td class="r">${qtyFmt(d.counted, d.unit)}</td><td class="r">${diffHtml(d.difference, d.unit)}</td></tr>`).join('')}</tbody></table></div>
@@ -1316,7 +1334,10 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
 // Cada persona tiene una cuenta (customers). A los clientes frecuentes los da de alta el administrador y se les
 // puede fiar al cobrar ("A cuenta"); las deudas ocasionales las anota cualquier cajero con solo el nombre.
 // El saldo es la suma de los movimientos (debt_moves): cargos (+) y abonos (−), en pesos o en envases.
-// Los abonos en efectivo entran a la caja abierta como ingreso (kind 'debt') y salen en el corte.
+// Clientes frecuentes: los abonos en efectivo entran a la caja abierta como ingreso (kind 'debt') y salen en el corte.
+// "Deudas y Envases" (deudas ocasionales y envases) es solo un bloc de notas: lo que se anota ahí no toca la caja
+// ni el inventario. Los clientes frecuentes no aparecen ahí; se manejan en Clientes.
+const isNoteAcct = (c) => !!c && !c.frequent;
 const DEBT_PAY = { cash: 'Efectivo', transfer: 'Transferencia', card_other: 'Tarjeta' };
 const DEBT_METHOD = { sale: 'Venta a cuenta', manual: 'Anotado a mano', cash: 'Abono en efectivo', transfer: 'Abono por transferencia', card_other: 'Abono con tarjeta', return: 'Devolución de productos', cancel: 'Venta cancelada' };
 const BOTTLE_TYPES = ['Coca-Cola 2.5 L retornable', 'Coca-Cola 500 ml vidrio', 'Caguama', 'Cerveza media', 'Garrafón de agua'];
@@ -1331,7 +1352,7 @@ const findAccount = (name, exceptId) => S.customers.find((c) => c.id !== exceptI
 const canEditAccount = (c) => isAdmin() || !c.frequent;
 function debtTotals() {
   let money = 0, bottles = 0, people = 0;
-  for (const c of S.customers) {
+  for (const c of S.customers.filter(isNoteAcct)) {
     const b = balanceOf(c.id);
     const m = Math.max(0, b.money);
     const n = bottleCount(b);
@@ -1360,7 +1381,7 @@ async function creditOk(c, amount) {
 function debtsModal() {
   S.acctFrom = 'debts';
   const t = debtTotals();
-  const filters = [['pending', 'Con pendientes'], ['all', 'Todas las cuentas']];
+  const filters = [['pending', 'Con pendientes'], ['all', 'Todas las notas']];
   if (!filters.some(([v]) => v === S.debtFilter)) S.debtFilter = 'pending';
   openModal(`<h2 class="ico-title"><span class="per-ico debt-ico"><i class="ic ic-notebook"></i></span> Deudas y envases</h2>
     <div class="facts">
@@ -1368,6 +1389,7 @@ function debtsModal() {
       <div class="fact"><span>Envases prestados</span><b>${pcs(t.bottles)}</b></div>
       <div class="fact"><span>Personas con pendientes</span><b>${t.people}</b></div>
     </div>
+    <p class="muted"><small><i class="ic ic-notebook"></i> Bloc de notas: lo que se anota aquí no toca la caja ni el inventario. Los clientes frecuentes (fiado) se manejan en <b>Clientes</b>.</small></p>
     <div class="debt-filters">
       <input type="search" id="dbSearch" placeholder="Buscar por nombre o teléfono…" value="${esc(S.debtSearch)}" autocomplete="off">
       <select id="dbFilter">${filters.map(([v, l]) => `<option value="${v}" ${S.debtFilter === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -1382,7 +1404,7 @@ function debtsModal() {
   for (const m of S.debtMoves) if (!last.has(m.customer_id)) last.set(m.customer_id, m.created_at); // ya vienen del más reciente al más viejo
   const draw = () => {
     const q = norm(S.debtSearch).trim();
-    const list = S.customers.filter((c) => (S.debtFilter === 'all' || hasPending(c))
+    const list = S.customers.filter((c) => isNoteAcct(c) && (S.debtFilter === 'all' || hasPending(c))
       && (!q || norm(`${c.name} ${c.phone || ''}`).includes(q)));
     if (S.debtFilter === 'pending') list.sort((a, b) => balanceOf(b.id).money - balanceOf(a.id).money || byName(a, b));
     const empty = S.debtFilter === 'pending' && !q ? 'Nadie debe nada. Anota una deuda o un préstamo de envases con el botón de abajo.'
@@ -1432,6 +1454,7 @@ function accountModal(id, from) {
   const off = c.active === false;
   openModal(`<h2>${esc(c.name)} ${c.frequent ? '<span class="badge sent">Cliente frecuente</span>' : '<span class="badge">Deuda ocasional</span>'}${off ? ' <span class="badge cancelled">Inactivo</span>' : ''}</h2>
     ${c.phone || c.notes ? `<p class="muted">${[c.phone, c.notes].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
+    ${isNoteAcct(c) ? '<p class="muted"><small><i class="ic ic-notebook"></i> Solo notas: lo que se anota aquí no toca la caja ni el inventario.</small></p>' : ''}
     <div class="facts">
       <div class="fact"><span>${b.money < -0.009 ? 'Saldo a favor' : 'Debe'}</span><b class="${b.money > 0.009 ? 'neg' : b.money < -0.009 ? 'pos' : ''}">${fmt(Math.abs(b.money))}</b></div>
       <div class="fact"><span>Envases prestados</span><b>${pcs(n)}</b>${n ? `<small class="muted">${esc(bottleText(b))}</small>` : ''}</div>
@@ -1487,7 +1510,7 @@ function debtEntryModal({ id = null, kind = 'money', type = 'charge' } = {}) {
   const title = isPay ? (kind === 'money' ? 'Abono' : 'Devolución de envases') : c ? (kind === 'money' ? 'Agregar deuda' : 'Prestar envases') : 'Anotar deuda o préstamo';
   openModal(`<h2>${title}${c ? ` · ${esc(c.name)}` : ''}</h2>
     ${c ? (isPay ? `<p class="muted">${kind === 'money' ? (b.money > 0.009 ? `Debe ${fmt(b.money)}` : 'No tiene deuda') : `Tiene ${esc(bottleText(b))}`}</p>` : '')
-    : `<label>Nombre<input id="deName" list="deNames" placeholder="¿Quién?" autocomplete="off"><datalist id="deNames">${S.customers.filter((x) => x.active !== false).map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist></label>
+    : `<label>Nombre<input id="deName" list="deNames" placeholder="¿Quién?" autocomplete="off"><datalist id="deNames">${S.customers.filter((x) => isNoteAcct(x) && x.active !== false).map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist></label>
       <p class="muted"><small id="deHint">Si el nombre ya tiene cuenta, se suma a esa.</small></p>
       <div class="row gap" id="deKind"><button type="button" class="btn grow" data-k="money"><i class="ic ic-banknote"></i> Dinero</button><button type="button" class="btn grow" data-k="bottles"><i class="ic ic-bottle"></i> Envases</button></div>`}
     <div id="deMoney">
@@ -1515,9 +1538,10 @@ function debtEntryModal({ id = null, kind = 'money', type = 'charge' } = {}) {
   if (isPay && kind === 'bottles') $('#deItem').addEventListener('change', (e) => { $('#deQty').value = e.target.selectedOptions[0]?.dataset.max || 1; });
   $('#deName')?.addEventListener('input', (e) => {
     const a = findAccount(e.target.value);
+    if (a && !isNoteAcct(a)) { $('#deHint').textContent = `${a.name} es cliente frecuente: sus deudas se manejan en Clientes.`; return; }
     $('#deHint').textContent = a ? `Se suma a la cuenta de ${a.name}${hasPending(a) ? ` (debe ${fmt(Math.max(0, balanceOf(a.id).money))}${bottleCount(balanceOf(a.id)) ? `, ${pcs(bottleCount(balanceOf(a.id)))}` : ''})` : ''}.` : 'Si el nombre ya tiene cuenta, se suma a esa.';
   });
-  const cashNote = () => { const el = $('#deCashNote'); if (el) el.innerHTML = $('#deMethod').value === 'cash' ? (S.session ? `El efectivo entra a la caja ${esc(S.session.folio)} y sale en su corte como abono.` : '<span class="low">La caja está cerrada: se pedirá abrirla para recibir el efectivo.</span>') : 'No toca la caja; solo queda registrado en la cuenta.'; };
+  const cashNote = () => { const el = $('#deCashNote'); if (el) el.innerHTML = isNoteAcct(c) ? 'Solo queda anotado: no entra a la caja.' : $('#deMethod').value === 'cash' ? (S.session ? `El efectivo entra a la caja ${esc(S.session.folio)} y sale en su corte como abono.` : '<span class="low">La caja está cerrada: se pedirá abrirla para recibir el efectivo.</span>') : 'No toca la caja; solo queda registrado en la cuenta.'; };
   $('#deMethod')?.addEventListener('change', cashNote);
   cashNote();
   if (c && isPay && kind === 'money') $('#deAmt').select();
@@ -1529,6 +1553,7 @@ function debtEntryModal({ id = null, kind = 'money', type = 'charge' } = {}) {
       const name = $('#deName').value.trim().replace(/\s+/g, ' ');
       if (!name) return toast('Escribe el nombre', 'err');
       acct = findAccount(name);
+      if (acct && !isNoteAcct(acct)) return toast(`${acct.name} es cliente frecuente: sus deudas y abonos se manejan en Clientes`, 'err');
       if (acct && acct.active === false) return toast(`La cuenta de ${acct.name} está desactivada`, 'err');
       if (!acct) {
         acct = { id: uuid(), name, phone: '', notes: '', frequent: false, credit_limit: 0, active: true, user_name: userName(), device_id: S.device.id };
@@ -1550,7 +1575,7 @@ function debtEntryModal({ id = null, kind = 'money', type = 'charge' } = {}) {
         const owed = balanceOf(acct.id).money;
         if (amount > owed + 0.009 && !await ask(owed > 0.009 ? `El abono es mayor a lo que debe (${fmt(owed)}). La diferencia quedará como saldo a favor. ¿Registrarlo?` : 'Esta cuenta no tiene deuda: el abono quedará como saldo a favor. ¿Registrarlo?')) return;
         mv.method = method;
-        if (method === 'cash') {
+        if (method === 'cash' && !isNoteAcct(acct)) { // en Deudas y Envases el abono solo queda anotado
           if (!S.session) { toast('Abre la caja para recibir el efectivo del abono'); return openCashModal(() => debtEntryModal({ id: acct.id, kind, type })); }
           const cm = { id: uuid(), session_id: S.session.id, type: 'in', kind: 'debt', amount, reason: `Abono de ${acct.name}`, user_name: userName(), device_id: S.device.id };
           mv.session_id = S.session.id;
@@ -1636,14 +1661,15 @@ async function voidDebtMove(id) {
   if (!m) return;
   if (m.sale_id) return toast('Este movimiento viene de una venta: cancélala o haz la devolución desde Ventas', 'err');
   const pairs = [['debt_moves', { ...m, deleted: true }]];
-  if (m.cash_move_id) {
+  const note = isNoteAcct(customer(m.customer_id));
+  if (m.cash_move_id && !note) {
     const cm = S.cashMoves.find((x) => x.id === m.cash_move_id);
     const sess = cm && S.cashSessions.find((x) => x.id === cm.session_id);
     if (cm && sess?.status !== 'open') return toast('Ese abono en efectivo ya está en un corte cerrado; no se puede anular. Para corregirlo, agrega la deuda de nuevo.', 'err');
     if (cm) pairs.push(['cash_movements', { ...cm, deleted: true }]);
   }
   const what = m.kind === 'bottles' ? pcs(m.amount) : fmt(m.amount);
-  if (!await ask(`¿Anular este movimiento (${debtMoveLabel(m)[0]} de ${what})?${m.cash_move_id ? '\n\nTambién se quita el ingreso de efectivo de la caja.' : ''}`)) return;
+  if (!await ask(`¿Anular este movimiento (${debtMoveLabel(m)[0]} de ${what})?${m.cash_move_id && !note ? '\n\nTambién se quita el ingreso de efectivo de la caja.' : note ? '\n\nSolo se quita de las notas; la caja no cambia.' : ''}`)) return;
   await saveMany(pairs);
   toast('Movimiento anulado', 'ok');
   accountModal(m.customer_id);
@@ -1880,7 +1906,7 @@ function viewProducts() {
     ${low ? `<p class="warn"><i class="ic ic-alert"></i> ${low} producto(s) con existencia baja.${can('purchases') ? ' Puedes crear una orden de compra sugerida en <b>Compras</b>.' : ''}</p>` : ''}
     ${!S.products.length && can('import_products') ? '<p class="warn">¿Ya tienes tu inventario en Excel (por ejemplo, exportado de Mercado Pago)? Usa <b><i class="ic ic-import"></i> Importar desde Excel</b>.</p>' : ''}
     <div class="prod-filters">
-      <input id="prodSearch" type="search" placeholder="Buscar…" value="${esc(S.prodSearch)}">
+      <div class="prod-search"><input id="prodSearch" type="search" placeholder="Buscar…" value="${esc(S.prodSearch)}">${hasScanner() ? '<button class="btn icon" data-action="prod-scan" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}</div>
       <select id="prodCat" aria-label="Categoría"><option value="">Todas las categorías</option>${cats.map((c) => `<option value="${c ? esc(c) : '__none'}" ${(c || '__none') === cat ? 'selected' : ''}>${c ? esc(c) : '(Sin categoría)'} (${S.products.filter((p) => (p.category || '') === c).length})</option>`).join('')}</select>
       <select id="prodStock" aria-label="Existencia">${STOCK_FILTERS.map(([v, l]) => `<option value="${v}" ${sf === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
       ${filtered ? '<button class="btn ghost" data-action="prod-filters-clear">Quitar filtros</button>' : ''}
@@ -2339,7 +2365,8 @@ function productCard(p, tab = 'stock', limit = 100) {
   const sold30 = r2(-moves.filter((m) => m.created_at >= since && (m.type === 'sale' || m.type === 'sale_cancel' || m.type === 'sale_return')).reduce((s, m) => s + Number(m.qty), 0));
   const lastSale = moves.find((m) => m.type === 'sale');
   const lastBuy = moves.find((m) => m.type === 'purchase');
-  const margin = Number(p.price) > 0 && Number(p.cost) > 0 ? ((p.price - p.cost) / p.price) * 100 : null;
+  // Margen sobre el costo: (precio − costo) ÷ costo
+  const margin = Number(p.price) > 0 && Number(p.cost) > 0 ? ((p.price - p.cost) / p.cost) * 100 : null;
   const pct = (a, b) => (a ? `${b >= a ? '+' : ''}${(((b - a) / a) * 100).toFixed(1)}%` : '');
   const fact = (label, value, cls = '') => `<div class="fact"><span>${label}</span><b class="${cls}">${value}</b></div>`;
 
@@ -2392,7 +2419,7 @@ function productCard(p, tab = 'stock', limit = 100) {
       ${fact('Mínimo', `${p.min_stock || 0} ${esc(p.unit || 'pz')}`)}
       ${fact('Precio de venta', fmt(p.price))}
       ${showCost ? fact('Costo', fmt(p.cost)) : ''}
-      ${showCost ? fact('Margen', margin === null ? '—' : `${margin.toFixed(1)}%`, margin !== null && margin < 10 ? 'low' : '') : ''}
+      ${showCost ? fact('Margen', margin === null ? '—' : `${margin.toFixed(1)}%`, margin !== null && margin < 30 ? 'low' : '') : ''}
       ${fact('Vendidos (30 días)', `${sold30} ${esc(p.unit || 'pz')}`)}
       ${fact('Última venta', lastSale ? dateTime(lastSale.created_at) : '—')}
       ${fact('Última compra', lastBuy ? dateTime(lastBuy.created_at) : '—')}
@@ -2522,9 +2549,9 @@ function poTotals(o) {
 const discLabel = (o) => (num(o.discount_amount ?? o.discount_value) ? (o.discount_type === 'amount' ? fmt(o.discount_value) : `${num(o.discount_value)}%`) : '');
 // Costo real por pieza de un renglón: con el descuento repartido si así se eligió
 const netCost = (o, i) => (o.discount_prorate !== false && i.net_cost != null ? Number(i.net_cost) : num(i.cost));
-// Margen mínimo esperado sobre el precio de venta: (precio − costo) / precio. Si una compra lo deja más bajo, se avisa al administrador.
+// Margen mínimo esperado sobre el costo: (precio − costo) / costo. Si una compra lo deja más bajo, se avisa al administrador.
 const MIN_MARGIN = 0.35;
-const marginOf = (price, cost) => (Number(price) > 0 ? (Number(price) - Number(cost)) / Number(price) : null);
+const marginOf = (price, cost) => (Number(price) > 0 && Number(cost) > 0 ? (Number(price) - Number(cost)) / Number(cost) : null);
 const pctFmt = (m) => `${(Math.round(m * 1000) / 10).toLocaleString('es-MX')}%`;
 function lowMarginLines(o) {
   const out = [];
@@ -2542,9 +2569,9 @@ function lowMarginModal(o, lines) {
     <p>En la compra <b>${esc(o.folio)}</b>${o.supplier_name ? ` (${esc(o.supplier_name)})` : ''}, ${lines.length === 1 ? 'este producto deja' : `estos ${lines.length} productos dejan`} un margen menor al ${pctFmt(MIN_MARGIN)} con su precio de venta actual:</p>
     <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Costo</th><th class="r">Precio</th><th class="r">Margen</th><th class="r">Precio para ${pctFmt(MIN_MARGIN)}</th><th></th></tr></thead>
     <tbody>${lines.map((l) => `<tr><td>${esc(l.p.name)}</td><td class="r">${fmt(l.cost)}</td><td class="r">${fmt(l.p.price)}</td><td class="r neg"><b>${pctFmt(l.margin)}</b></td>
-      <td class="r">${fmt(Math.ceil((l.cost / (1 - MIN_MARGIN)) * 2) / 2)}</td>
+      <td class="r">${fmt(Math.ceil(l.cost * (1 + MIN_MARGIN) * 2) / 2)}</td>
       <td class="r">${can('products_edit') ? `<button class="btn sm" data-lm-edit="${l.p.id}">Cambiar precio</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
-    <p class="muted"><small>Margen = (precio − costo) ÷ precio. El precio sugerido redondea a 50 centavos hacia arriba.</small></p>
+    <p class="muted"><small>Margen sobre el costo = (precio − costo) ÷ costo. El precio sugerido redondea a 50 centavos hacia arriba.</small></p>
     <div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>`, { wide: true });
   $$('[data-lm-edit]').forEach((b) => b.addEventListener('click', () => {
     productModal(product(b.dataset.lmEdit), { onSaved: () => { const again = lowMarginLines(o); if (again.length) lowMarginModal(o, again); }, onCancel: () => lowMarginModal(o, lowMarginLines(o)) });
@@ -4433,6 +4460,13 @@ const actions = {
   'sales-go': () => { S.view = 'sales'; render(); },
   'cash-go': () => { S.view = 'cash'; render(); },
   'cash-open': () => openCashModal(),
+  // Productos: escanear filtra la lista a ese producto (sin otros filtros que lo puedan esconder)
+  'prod-scan': () => scanCamera(async (code) => {
+    const p = productByScan(code);
+    if (p) { S.prodSearch = p.barcode === code.trim() ? code.trim() : (p.sku || code.trim()); S.prodCat = ''; S.prodStock = 'all'; render(); return toast(p.name, 'ok'); }
+    if (can('products_edit') && await ask(`El código ${code} no existe. ¿Crear producto?`)) productModal(null, { preset: { barcode: code } });
+    else if (!can('products_edit')) toast(`No hay ningún producto con el código ${code}`, 'err');
+  }),
   'prod-filters-clear': () => { S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'all'; render(); },
   'bulk-images': guard('products_edit', () => bulkImagesModal()),
   'cash-in': guard('cash_moves', () => cashMoveModal('in')),
