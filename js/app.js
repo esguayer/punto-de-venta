@@ -2,7 +2,7 @@ import * as db from './db.js';
 import * as sync from './sync.js';
 import * as imp from './importer.js';
 import { VAPID_PUBLIC_KEY } from './config.js';
-import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG, saleDoneSVG } from './themes.js';
+import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG, registerSVG } from './themes.js';
 import qrcode from './qrcode.js';
 
 // ---------- utilidades ----------
@@ -840,7 +840,7 @@ function ticketHtml(sale) {
   </div>`;
 }
 function ticketModal(sale) {
-  openModal(`<div class="center"><div class="sale-done">${saleDoneSVG('sale-done-art')}</div><h2>Venta registrada</h2>
+  openModal(`<div class="center">${doneArt()}<h2>Venta registrada</h2>
     ${sale.change_given ? `<p class="change">Cambio: <b>${fmt(sale.change_given)}</b></p>` : ''}</div>
     ${ticketHtml(sale)}
     <div class="row gap end" id="ticketDone"><button class="btn" data-action="print-ticket" data-id="${sale.id}"><i class="ic ic-printer"></i> Imprimir ${sc('Ctrl+P')}</button><button class="btn primary" data-action="close" id="tkNew">Nueva venta ${sc('Enter')}</button></div>`);
@@ -2197,7 +2197,7 @@ function closeCashModal(sess = S.session) {
     await saveMany([['cash_sessions', closed]]);
     // Se muestra el corte; imprimirlo es opcional
     const html = corteHtml(closed, sessionSummary(closed));
-    openModal(`<div class="center"><div class="big-icon ok"><i class="ic ic-check"></i></div><h2>Caja cerrada</h2>
+    openModal(`<div class="center">${doneArt()}<h2>Caja cerrada</h2>
       <p class="change">${diff === 0 ? 'La caja cuadró' : `${diff < 0 ? 'Faltante' : 'Sobrante'}: <b>${fmt(Math.abs(diff))}</b>`}</p></div>
       ${html}
       <div class="row gap end"><button class="btn" id="cutPrint"><i class="ic ic-printer"></i> Imprimir corte</button><button class="btn primary" data-action="close">Listo</button></div>`);
@@ -3332,7 +3332,7 @@ function returnModal(s) {
     closeModal();
     await saveMany(pairs);
     toast(`Devolución ${ret.folio} registrada`, 'ok');
-    openModal(`<div class="center"><div class="big-icon ok"><i class="ic ic-check"></i></div><h2>Devolución registrada</h2>
+    openModal(`<div class="center">${doneArt()}<h2>Devolución registrada</h2>
       ${method === 'cash' ? `<p class="change">Entrega al cliente: <b>${fmt(amount)}</b></p>` : ''}</div>${returnTicketHtml(ret)}
       <div class="row gap end"><button class="btn" id="rtPrint"><i class="ic ic-printer"></i> Imprimir</button><button class="btn primary" data-action="close">Listo</button></div>`);
     $('#rtPrint').addEventListener('click', () => printHtml(returnTicketHtml(ret)));
@@ -3690,6 +3690,8 @@ function applyTheme() {
   $('meta[name="theme-color"]')?.setAttribute('content', THEMES[t]?.c[1] || '#0f766e');
 }
 // Personaje con su saludo, para la venta vacía
+// Capibara feliz en la caja (con el tema activo) para las confirmaciones
+const doneArt = () => `<div class="sale-done">${registerSVG(currentTheme(), 'sale-done-art')}</div>`;
 const themeHello = () => { const t = currentTheme(); return t ? `<div class="cart-hello">${mascotSVG(t, 'mascot mascot-big', themeMascot())}<span class="bubble">${esc(THEMES[t].hello)}</span></div>` : ''; };
 function viewThemeSection() {
   if (!isAdmin()) return '';

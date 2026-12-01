@@ -191,23 +191,34 @@ export function themeVars(key) {
 }
 export const THEME_VAR_NAMES = ['--primary', '--primary-d', '--primary-l', '--primary-xl', '--primary-ring', '--top-bg', '--band', '--band-size', '--strip'];
 
-// Capibara feliz en su caja registradora, con palomita: se muestra al registrar una venta
-export function saleDoneSVG(cls = '') {
-  return `<svg class="${cls}" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+// Capibara feliz en su caja registradora, con palomita: se muestra al registrar una venta, cerrar la caja o
+// registrar una devolución. Se viste con los accesorios del tema (los mismos del personaje: gorro, sombrero,
+// lentes, bigote…). Esos accesorios están dibujados para el personaje chico (cabeza en x 28–92, y 46–107);
+// aquí se escalan a la cabeza grande (x 126–386, y 92–300).
+const REG_S = 260 / 64;
+const REG_T = `translate(${(126 - 28 * REG_S).toFixed(2)} ${(92 - 46 * REG_S).toFixed(2)}) scale(${REG_S})`;
+export function registerSVG(themeKey = '', cls = '') {
+  const acc = (themeKey && MASCOT_CAPIBARA[themeKey]) || {};
+  const big = (svg) => (svg ? `<g transform="${REG_T}">${svg}</g>` : '');
+  const eyes = acc.eyes ? big(acc.eyes) : '<path d="M186 184Q206 162 226 184M286 184Q306 162 326 184" stroke="#2b1a0d" stroke-width="10" fill="none" stroke-linecap="round"/>';
+  const mouth = acc.mouth ? big(acc.mouth) : '<path d="M222 252Q256 296 290 252Z" fill="#7f1d1d" stroke="#2b1a0d" stroke-width="7" stroke-linejoin="round"/><path d="M238 266Q256 282 274 266" fill="#fb7185"/>';
+  // Lienzo más alto que ancho (empieza en y = -76) para que quepan los gorros, globos y orejas de los temas
+  return `<svg class="${cls}" viewBox="0 -76 512 588" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <ellipse cx="256" cy="470" rx="190" ry="16" fill="#000" fill-opacity=".12"/>
   <g class="sd-capy">
+    ${big(acc.back)}
     <ellipse cx="160" cy="104" rx="28" ry="21" fill="${FUR_D}" stroke="${INK}" stroke-width="9"/>
     <ellipse cx="352" cy="104" rx="28" ry="21" fill="${FUR_D}" stroke="${INK}" stroke-width="9"/>
     <path d="M176 92H336Q386 92 386 150V300H126V150Q126 92 176 92Z" fill="${FUR}" stroke="${INK}" stroke-width="10" stroke-linejoin="round"/>
     <path d="M150 118Q256 100 362 118" stroke="${FUR_D}" stroke-width="9" fill="none" stroke-linecap="round" stroke-opacity=".55"/>
-    <ellipse cx="160" cy="222" rx="24" ry="14" fill="#f08a7a" fill-opacity=".85"/>
-    <ellipse cx="352" cy="222" rx="24" ry="14" fill="#f08a7a" fill-opacity=".85"/>
-    <path d="M186 184Q206 162 226 184M286 184Q306 162 326 184" stroke="#2b1a0d" stroke-width="10" fill="none" stroke-linecap="round"/>
+    <ellipse cx="160" cy="222" rx="24" ry="14" fill="${acc.blush || '#f08a7a'}" fill-opacity=".85"/>
+    <ellipse cx="352" cy="222" rx="24" ry="14" fill="${acc.blush || '#f08a7a'}" fill-opacity=".85"/>
+    ${eyes}
     <rect x="180" y="200" width="152" height="104" rx="46" fill="${SNOUT}"/>
     <path d="M216 212Q256 198 296 212Q296 232 256 234Q216 232 216 212Z" fill="#2b1a0d"/>
     <path d="M238 214V224M274 214V224" stroke="#8a5a3a" stroke-width="6" stroke-linecap="round"/>
-    <path d="M222 252Q256 296 290 252Z" fill="#7f1d1d" stroke="#2b1a0d" stroke-width="7" stroke-linejoin="round"/>
-    <path d="M238 266Q256 282 274 266" fill="#fb7185"/>
+    ${mouth}
+    ${big(acc.front)}
   </g>
   <path d="M104 296H408L436 446Q438 458 426 458H86Q74 458 76 446Z" fill="#fbbf24" stroke="#92400e" stroke-width="10" stroke-linejoin="round"/>
   <rect x="80" y="414" width="352" height="44" rx="10" fill="#f59e0b" stroke="#92400e" stroke-width="10"/>
@@ -223,8 +234,8 @@ export function saleDoneSVG(cls = '') {
   <ellipse cx="316" cy="298" rx="34" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
   <path d="M184 292v10M196 290v12M208 292v10M304 292v10M316 290v12M328 292v10" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>
   <g class="sd-check">
-    <circle cx="420" cy="108" r="78" fill="#16a34a" stroke="#fff" stroke-width="12"/>
-    <path d="M382 110L408 136L460 84" stroke="#fff" stroke-width="20" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="438" cy="402" r="70" fill="#16a34a" stroke="#fff" stroke-width="12"/>
+    <path d="M404 404L427 427L474 380" stroke="#fff" stroke-width="18" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
 </svg>`;
 }

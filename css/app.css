@@ -173,7 +173,7 @@ details ul { max-height: 220px; overflow: auto; font-size: .85rem; }
 .big-icon .ic { width: 56px; height: 56px; }
 /* Venta registrada: el capibara feliz en su caja, con palomita */
 .sale-done { display: inline-block; margin: 0 0 4px; }
-.sale-done-art { width: 132px; height: 132px; display: block; overflow: visible; }
+.sale-done-art { width: 134px; height: 154px; display: block; overflow: visible; }
 .sale-done-art .sd-capy { transform-box: fill-box; transform-origin: 50% 100%; animation: sd-hop .5s ease-out .05s both; }
 .sale-done-art .sd-check { transform-box: fill-box; transform-origin: 50% 50%; animation: sd-pop .45s cubic-bezier(.3, 1.6, .5, 1) .25s both; }
 @keyframes sd-hop { 0% { transform: translateY(14px); } 60% { transform: translateY(-8px); } 100% { transform: translateY(0); } }
