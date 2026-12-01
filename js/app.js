@@ -2,6 +2,7 @@ import * as db from './db.js';
 import * as sync from './sync.js';
 import * as imp from './importer.js';
 import { VAPID_PUBLIC_KEY } from './config.js';
+import { THEMES, THEME_VAR_NAMES, seasonTheme, themeVars, mascotSVG } from './themes.js';
 
 // ---------- utilidades ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -597,7 +598,7 @@ function viewSell() {
             <button class="btn sm" data-action="cart-inc" data-idx="${idx}">+</button>
           </div>`}
           <div class="cart-sub">${fmt(i.qty * i.price)}</div>
-        </div>`).join('') || '<p class="muted">Toca un producto para agregarlo.</p>'}
+        </div>`).join('') || `${themeHello()}<p class="muted">Toca un producto para agregarlo.</p>`}
       </div>
       <div class="cart-total"><span>Total</span><b>${fmt(cartTotal())}</b></div>
       <div class="row gap">
@@ -3590,43 +3591,45 @@ function exportSalesCSV() {
 }
 
 // ---------- TEMAS DE TEMPORADA ----------
-// Cambian colores y adornos de toda la app. El administrador elige en Ajustes: automático (según la fecha),
-// uno fijo o ninguno. Se guarda en app_settings 'theme' para que todos los dispositivos se vean igual.
-// Fechas: [mes, día] de inicio y fin (el de Navidad cruza el año).
-const THEMES = {
-  navidad: { name: 'Navidad', from: [12, 1], to: [1, 6], color: '#991b1b' },
-  muertos: { name: 'Día de Muertos', from: [10, 25], to: [11, 2], color: '#9a3412' },
-  patrias: { name: 'Fiestas Patrias', from: [9, 1], to: [9, 16], color: '#166534' },
-  amor: { name: 'San Valentín', from: [2, 1], to: [2, 14], color: '#9d174d' },
-};
-const seasonTheme = (d = new Date()) => {
-  const md = (d.getMonth() + 1) * 100 + d.getDate();
-  return Object.keys(THEMES).find((k) => {
-    const { from: [fm, fd], to: [tm, td] } = THEMES[k];
-    const a = fm * 100 + fd; const b = tm * 100 + td;
-    return a <= b ? md >= a && md <= b : md >= a || md <= b;
-  }) || '';
-};
+// Colores, franja ilustrada y personaje (una bolsita de mandado con accesorios) según la fiesta o la estación.
+// Los temas y dibujos viven en themes.js. El administrador elige en Ajustes: automático, uno fijo o ninguno;
+// se guarda en app_settings 'theme' para que todos los dispositivos se vean igual.
 const themeMode = () => S.appSettings.get('theme')?.value?.mode || 'auto';
 const currentTheme = () => { const m = themeMode(); return m === 'auto' ? seasonTheme() : m === 'none' ? '' : (THEMES[m] ? m : ''); };
 function applyTheme() {
   const t = currentTheme();
-  if ((document.body.dataset.theme || '') === t) return;
-  if (t) document.body.dataset.theme = t; else delete document.body.dataset.theme;
-  $('meta[name="theme-color"]')?.setAttribute('content', THEMES[t]?.color || '#0f766e');
+  const top = $('#mascotTop');
+  if ((document.body.dataset.theme || '') === t && (!top || top.dataset.t === t)) return;
+  const st = document.body.style;
+  THEME_VAR_NAMES.forEach((v) => st.removeProperty(v));
+  if (t) {
+    document.body.dataset.theme = t;
+    Object.entries(themeVars(t)).forEach(([k, v]) => st.setProperty(k, v));
+  } else delete document.body.dataset.theme;
+  if (top) { top.innerHTML = t ? mascotSVG(t, 'mascot') : ''; top.dataset.t = t; }
+  $('meta[name="theme-color"]')?.setAttribute('content', THEMES[t]?.c[1] || '#0f766e');
 }
+// Personaje con su saludo, para la venta vacía
+const themeHello = () => { const t = currentTheme(); return t ? `<div class="cart-hello">${mascotSVG(t, 'mascot mascot-big')}<span class="bubble">${esc(THEMES[t].hello)}</span></div>` : ''; };
 function viewThemeSection() {
   if (!isAdmin()) return '';
   const m = themeMode();
   const season = seasonTheme();
   const opt = (v, l) => `<option value="${v}" ${m === v ? 'selected' : ''}>${l}</option>`;
+  const group = (kind, label) => `<optgroup label="${label}">${Object.entries(THEMES).filter(([, t]) => t.kind === kind).map(([k, t]) => opt(k, `${t.name} (siempre)`)).join('')}</optgroup>`;
+  const cur = currentTheme();
   return `<section class="card"><h3>Tema de la app</h3>
-    <label>Colores y adornos<select id="themeSel">
-      ${opt('auto', `Automático según la temporada${season ? ` (ahora: ${THEMES[season].name})` : ' (ahora: normal)'}`)}
+    <div class="theme-now">${cur ? mascotSVG(cur, 'mascot') : ''}<div><b>${cur ? esc(THEMES[cur].name) : 'Sin tema'}</b><br><small class="muted">${cur ? esc(THEMES[cur].hello) : 'Colores normales de la app'}</small></div></div>
+    <label>Colores, adornos y personaje<select id="themeSel">
+      ${opt('auto', `Automático según la fecha (ahora: ${season ? THEMES[season].name : 'normal'})`)}
       ${opt('none', 'Normal, sin tema')}
-      ${Object.entries(THEMES).map(([k, t]) => opt(k, `${t.name} (siempre)`)).join('')}
+      ${group('fiesta', 'Fiestas')}${group('estacion', 'Estaciones del año')}
     </select></label>
-    <p class="muted"><small>Se aplica en todos los dispositivos. En automático: Navidad del 1 de diciembre al 6 de enero, San Valentín del 1 al 14 de febrero, Fiestas Patrias del 1 al 16 de septiembre y Día de Muertos del 25 de octubre al 2 de noviembre.</small></p>
+    <details class="theme-cal"><summary>Ver el calendario de temas (${Object.keys(THEMES).length})</summary>
+      <p class="muted"><small>En automático, las fiestas tienen prioridad; el resto del año se usa la estación.</small></p>
+      <div class="theme-grid">${Object.entries(THEMES).map(([k, t]) => `<div class="theme-card ${k === cur ? 'on' : ''}">${mascotSVG(k, 'mascot')}<div><b>${esc(t.name)}</b><br><small class="muted">${esc(t.when)}</small></div></div>`).join('')}</div>
+    </details>
+    <p class="muted"><small>Se aplica en todos los dispositivos.</small></p>
   </section>`;
 }
 async function saveTheme(mode) {
