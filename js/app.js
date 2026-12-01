@@ -2521,8 +2521,10 @@ afterRender.purchases = (main) => {
   $$('[data-lm]', main).forEach((b) => b.addEventListener('click', () => { const o = S.pos.find((x) => x.id === b.dataset.lm); if (o) lowMarginModal(o, lowMarginLines(o)); }));
 };
 
-function supplierOptions(selected) {
-  return `<option value="">— Sin proveedor —</option>${S.suppliers.map((s) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<option value="__new">+ Nuevo proveedor…</option>`;
+// fallbackName: nombre guardado en la orden, por si su proveedor ya se eliminó (así no se pierde al editarla)
+function supplierOptions(selected, fallbackName = '') {
+  const gone = selected && !S.suppliers.some((s) => s.id === selected) ? `<option value="${esc(selected)}" selected>${esc(fallbackName || 'Proveedor')} (eliminado)</option>` : '';
+  return `<option value="">— Sin proveedor —</option>${gone}${S.suppliers.map((s) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<option value="__new">+ Nuevo proveedor…</option>`;
 }
 const productLabel = (p) => `${p.name}${p.sku ? ` · ${p.sku}` : ''}${p.barcode ? ` · ${p.barcode}` : ''}`;
 function findProduct(text) {
@@ -2621,7 +2623,7 @@ function poModal(order, opts = {}) {
     const showNet = tt.discount > 0 && o.discount_prorate;
     const m = openModal(`<h2>${isNew ? 'Nueva orden de compra' : `Orden ${esc(o.folio)}`} <span class="badge ${o.status}">${PO_STATUS[o.status]}</span></h2>
       <div class="form-grid">
-        <label>Proveedor<select id="poSup" ${locked ? 'disabled' : ''}>${supplierOptions(o.supplier_id)}</select></label>
+        <label>Proveedor<select id="poSup" ${locked ? 'disabled' : ''}>${supplierOptions(o.supplier_id, o.supplier_name)}</select></label>
         <label>Fecha esperada<input type="date" id="poDate" value="${esc(o.expected_date || '')}" ${locked ? 'disabled' : ''}></label>
         <label class="span2">Notas<input id="poNotes" value="${esc(o.notes || '')}" ${locked ? 'disabled' : ''}></label>
       </div>
@@ -2761,7 +2763,7 @@ function poModal(order, opts = {}) {
       if (err) return toast(err, 'err');
       const t = poTotals(o);
       if (!o.folio) o.folio = await nextFolio('OC');
-      o.supplier_name = S.suppliers.find((s) => s.id === o.supplier_id)?.name || '';
+      o.supplier_name = S.suppliers.find((s) => s.id === o.supplier_id)?.name || (o.supplier_id ? o.supplier_name || '' : '');
       o.status = status;
       o.subtotal = t.subtotal;
       o.discount_amount = t.discount;
@@ -2867,7 +2869,7 @@ function suggestModal() {
 function printPO(o) {
   const sup = S.suppliers.find((s) => s.id === o.supplier_id);
   $('#printArea').innerHTML = `<div class="ticket po"><h3>${esc(S.settings.business_name)}</h3><h4>Orden de compra ${esc(o.folio || '(borrador)')}</h4>
-    <p>Proveedor: ${esc(sup?.name || '—')}${o.expected_date ? ` · Entrega: ${esc(o.expected_date)}` : ''}</p>
+    <p>Proveedor: ${esc(sup?.name || o.supplier_name || '—')}${o.expected_date ? ` · Entrega: ${esc(o.expected_date)}` : ''}</p>
     <table><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo</th><th class="r">Importe</th></tr>${o.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="r">${i.qty}</td><td class="r">${fmt(i.cost)}</td><td class="r">${fmt(num(i.qty) * num(i.cost))}</td></tr>`).join('')}</table>
     ${(() => { const t = poTotals(o); return t.discount ? `<p class="r">Subtotal ${fmt(t.subtotal)}<br>Descuento ${o.discount_type === 'pct' ? `${num(o.discount_value)}% ` : ''}−${fmt(t.discount)}</p>` : ''; })()}
     <p class="r"><b>Total ${fmt(poTotals(o).total)}</b></p><p>${esc(o.notes || '')}</p></div>`;
@@ -2882,6 +2884,7 @@ function suppliersModal() {
   $$('[data-sup]').forEach((b) => b.addEventListener('click', () => supplierModal(S.suppliers.find((s) => s.id === b.dataset.sup), suppliersModal, suppliersModal)));
 }
 function supplierModal(s, onSaved, onCancel) {
+  const isNew = !s;
   s = s || { id: uuid(), name: '', contact: '', phone: '', email: '', notes: '' };
   openModal(`<h2>${s.name ? 'Editar' : 'Nuevo'} proveedor</h2><form id="sForm" class="form-grid">
     <label class="span2">Nombre<input name="name" value="${esc(s.name)}" required></label>
@@ -2889,8 +2892,19 @@ function supplierModal(s, onSaved, onCancel) {
     <label>Teléfono<input name="phone" value="${esc(s.phone)}" inputmode="tel"></label>
     <label class="span2">Correo<input name="email" value="${esc(s.email)}" type="email"></label>
     <label class="span2">Notas<input name="notes" value="${esc(s.notes)}"></label></form>
-    <div class="row gap end"><button class="btn ghost" id="sCancel">Cancelar</button><button class="btn primary" id="sSave">Guardar</button></div>`);
+    <div class="row gap end wrap">${isNew || !isAdmin() ? '' : '<button class="btn danger ghost" id="sDel">Eliminar</button><span class="grow"></span>'}<button class="btn ghost" id="sCancel">Cancelar</button><button class="btn primary" id="sSave">Guardar</button></div>`);
   $('#sCancel').addEventListener('click', () => { closeModal(); onCancel?.(); });
+  // Eliminar: se marca como borrado; las órdenes de compra que lo usan conservan su nombre
+  $('#sDel')?.addEventListener('click', async () => {
+    if (!isAdmin()) return toast('Solo el administrador puede eliminar proveedores', 'err');
+    const used = S.pos.filter((o) => o.supplier_id === s.id).length;
+    const open = S.pos.filter((o) => o.supplier_id === s.id && !['received', 'cancelled'].includes(o.status)).length;
+    if (!await ask(`¿Eliminar el proveedor ${s.name}?${used ? `\n\n${used} orden(es) de compra lo usan${open ? ` (${open} sin recibir)` : ''}; conservan su nombre.` : ''}`)) return;
+    closeModal();
+    await saveMany([['suppliers', { ...s, deleted: true }]]);
+    toast(`Proveedor ${s.name} eliminado`, 'ok');
+    onCancel?.();
+  });
   $('#sSave').addEventListener('click', async () => {
     const f = Object.fromEntries(new FormData($('#sForm')));
     if (!f.name.trim()) return toast('El nombre es obligatorio', 'err');
