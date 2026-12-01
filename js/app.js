@@ -3591,7 +3591,7 @@ function exportSalesCSV() {
 }
 
 // ---------- TEMAS DE TEMPORADA ----------
-// Colores, franja ilustrada y personaje (una bolsita de mandado con accesorios) según la fiesta o la estación.
+// Colores, franja ilustrada y personaje (un capibara con accesorios) según la fiesta o la estación.
 // Los temas y dibujos viven en themes.js. El administrador elige en Ajustes: automático, uno fijo o ninguno;
 // se guarda en app_settings 'theme' para que todos los dispositivos se vean igual.
 const themeMode = () => S.appSettings.get('theme')?.value?.mode || 'auto';
