@@ -1,5 +1,5 @@
 // Temas de temporada: celebraciones de México y estaciones del año, con su personaje.
-// El personaje es un capibara que cambia de accesorios según la temporada.
+// El personaje (un capibara o una bolsita de mandado, a elegir) cambia de accesorios según la temporada.
 // Todo se dibuja aquí mismo en SVG (sin imágenes externas, funciona sin internet).
 
 // ---------- fechas ----------
@@ -82,7 +82,7 @@ const scarf = (c, stripe = '#fff') => `<path d="M32 94Q60 103 88 94L89 100Q60 10
 const shades = '<rect x="41" y="65" width="17" height="11" rx="4" fill="#111827"/><rect x="62" y="65" width="17" height="11" rx="4" fill="#111827"/><path d="M58 69h4" stroke="#111827" stroke-width="2.5"/><path d="M44 68l4 0M65 68l4 0" stroke="#fff" stroke-opacity=".6" stroke-width="1.5" stroke-linecap="round"/>';
 const strawHat = (brim = '#fcd34d', crownC = '#fde68a', band = '#ef4444', w = 34) => `<ellipse cx="60" cy="48" rx="${w}" ry="7" fill="${brim}" stroke="#b45309" stroke-width="2"/><path d="M44 48Q46 29 60 29Q74 29 76 48Z" fill="${crownC}" stroke="#b45309" stroke-width="2"/><rect x="45" y="41" width="30" height="5" fill="${band}"/>`;
 const bigMustache = '<path d="M46 88Q53 82 60 86.5Q67 82 74 88Q67 92 60 89Q53 92 46 88Z" fill="#2b1a0d"/>';
-const MASCOT = {
+const MASCOT_CAPIBARA = {
   navidad: { front: `${scarf('#16a34a')}<path d="M36 50Q40 24 64 20Q80 19 88 34L82 48Z" fill="#dc2626"/><circle cx="89" cy="35" r="6" fill="#fff"/><rect x="32" y="42" width="56" height="10" rx="5" fill="#fff" stroke="#e5e7eb"/>` },
   anio_nuevo: { front: `<path d="M50 48L60 12L70 48Z" fill="#facc15" stroke="#a16207" stroke-width="2" stroke-linejoin="round"/><path d="M54 36L66 36M57 25L63 25" stroke="#2563eb" stroke-width="3"/><circle cx="60" cy="11" r="4.5" fill="#ec4899"/>${confetti(14, 40, '#ec4899', 20)}${confetti(106, 34, '#22d3ee', -25)}${confetti(24, 60, '#facc15', 50)}${confetti(100, 94, '#a3e635', -10)}${star(98, 18, 5, '#facc15')}<path d="M20 89L6 97" stroke="#ec4899" stroke-width="4" stroke-linecap="round"/><path d="M6 97l-3 -5 6 1z" fill="#facc15"/>` },
   reyes: { front: `<path d="M38 48L40 26L50 38L60 22L70 38L80 26L82 48Z" fill="#facc15" stroke="#a16207" stroke-width="2" stroke-linejoin="round"/><circle cx="50" cy="44" r="2.6" fill="#ef4444"/><circle cx="60" cy="42" r="3" fill="#2563eb"/><circle cx="70" cy="44" r="2.6" fill="#16a34a"/><ellipse cx="103" cy="56" rx="11" ry="7" fill="none" stroke="#d97706" stroke-width="6"/><path d="M95 52l3 -2M104 49l3 1M110 55l1 3M99 62l3 1" stroke="#dc2626" stroke-width="2.4" stroke-linecap="round"/><path d="M98 55l2 2M108 60l2 -1" stroke="#16a34a" stroke-width="2.4" stroke-linecap="round"/>` },
@@ -102,9 +102,50 @@ const MASCOT = {
   revolucion: { mouth: '', front: `${strawHat('#e7c27d', '#f1d59b', '#7c2d12', 40)}${bigMustache}<path d="M33 93L87 104M87 93L33 104" stroke="#78350f" stroke-width="5" stroke-linecap="round"/><path d="M33 93L87 104M87 93L33 104" stroke="#facc15" stroke-width="2.2" stroke-dasharray="1.5 4.5" stroke-linecap="round"/>` },
   invierno: { front: `${scarf('#dc2626')}<path d="M38 50Q38 25 60 25Q82 25 82 50Z" fill="#2563eb"/><path d="M48 30Q46 40 48 48M60 26V48M72 30Q74 40 72 48" stroke="#1d4ed8" stroke-width="2"/><rect x="36" y="44" width="48" height="9" rx="4" fill="#1e40af"/><circle cx="60" cy="23" r="6.5" fill="#fff" stroke="#e5e7eb"/>${flake(16, 40, 5, '#60a5fa', 0.9)}${flake(106, 30, 6, '#60a5fa', 0.9)}${flake(108, 92, 4, '#60a5fa', 0.9)}` },
 };
-export function mascotSVG(key, cls = '') {
-  const m = MASCOT[key] || {};
-  return `<svg class="${cls}" viewBox="0 0 120 112" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${m.back || ''}${capy(m)}${m.front || ''}</svg>`;
+// ---------- la bolsita de mandado (el primer personaje) ----------
+const B_INK = '#7a4b22', B_BAG = '#ecc995', B_BAG2 = '#dcb176';
+function bolsita(o = {}) {
+  const blush = o.blush || '#f4a3a3';
+  return `<path d="M34 50Q34 46 38 46H82Q86 46 86 50L89 98Q89 104 83 104H37Q31 104 31 98Z" fill="${B_BAG}" stroke="${B_INK}" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M34 46H86L86.6 55H33.4Z" fill="${B_BAG2}" stroke="${B_INK}" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M32 76Q22 78 20 88" stroke="${B_INK}" stroke-width="4" stroke-linecap="round" fill="none"/><circle cx="20" cy="89" r="3.6" fill="${B_BAG}" stroke="${B_INK}" stroke-width="2"/>
+    <path d="M88 74Q99 70 101 61" stroke="${B_INK}" stroke-width="4" stroke-linecap="round" fill="none"/><circle cx="101" cy="59" r="3.6" fill="${B_BAG}" stroke="${B_INK}" stroke-width="2"/>
+    <ellipse cx="48" cy="106" rx="7" ry="3.5" fill="${B_INK}"/><ellipse cx="72" cy="106" rx="7" ry="3.5" fill="${B_INK}"/>
+    <ellipse cx="43" cy="80" rx="5" ry="3" fill="${blush}" fill-opacity=".75"/><ellipse cx="77" cy="80" rx="5" ry="3" fill="${blush}" fill-opacity=".75"/>
+    ${o.eyes || `<circle cx="50" cy="71" r="5" fill="#3b2412"/><circle cx="51.7" cy="69.2" r="1.7" fill="#fff"/><circle cx="70" cy="71" r="5" fill="#3b2412"/><circle cx="71.7" cy="69.2" r="1.7" fill="#fff"/>`}
+    ${o.mouth || `<path d="M54 80Q60 86 66 80" stroke="#3b2412" stroke-width="2.6" stroke-linecap="round" fill="none"/>`}`;
+}
+const bScarf = (c, stripe = '#fff') => `<rect x="33" y="55" width="54" height="7" rx="3" fill="${c}"/><rect x="79" y="58" width="8" height="17" rx="2" fill="${c}"/><path d="M79 66h8M79 70h8" stroke="${stripe}" stroke-width="1.4"/>`;
+const bMustache = '<path d="M47 78Q53 72 60 77Q67 72 73 78Q66 82 60 79Q54 82 47 78Z" fill="#3b2412"/>';
+const MASCOT_BOLSITA = {
+  navidad: { front: `${bScarf('#16a34a')}<path d="M36 50Q40 24 64 20Q80 19 88 34L82 48Z" fill="#dc2626"/><circle cx="89" cy="35" r="6" fill="#fff"/><rect x="32" y="42" width="56" height="10" rx="5" fill="#fff" stroke="#e5e7eb"/>` },
+  anio_nuevo: { front: `<path d="M50 48L60 12L70 48Z" fill="#facc15" stroke="#a16207" stroke-width="2" stroke-linejoin="round"/><path d="M54 36L66 36M57 25L63 25" stroke="#2563eb" stroke-width="3"/><circle cx="60" cy="11" r="4.5" fill="#ec4899"/>${confetti(14, 40, '#ec4899', 20)}${confetti(106, 34, '#22d3ee', -25)}${confetti(24, 60, '#facc15', 50)}${confetti(100, 94, '#a3e635', -10)}${star(98, 18, 5, '#facc15')}<path d="M20 89L6 97" stroke="#ec4899" stroke-width="4" stroke-linecap="round"/><path d="M6 97l-3 -5 6 1z" fill="#facc15"/>` },
+  reyes: { front: `<path d="M38 48L40 26L50 38L60 22L70 38L80 26L82 48Z" fill="#facc15" stroke="#a16207" stroke-width="2" stroke-linejoin="round"/><circle cx="50" cy="44" r="2.6" fill="#ef4444"/><circle cx="60" cy="42" r="3" fill="#2563eb"/><circle cx="70" cy="44" r="2.6" fill="#16a34a"/><ellipse cx="103" cy="56" rx="11" ry="7" fill="none" stroke="#d97706" stroke-width="6"/><path d="M95 52l3 -2M104 49l3 1M110 55l1 3M99 62l3 1" stroke="#dc2626" stroke-width="2.4" stroke-linecap="round"/><path d="M98 55l2 2M108 60l2 -1" stroke="#16a34a" stroke-width="2.4" stroke-linecap="round"/>` },
+  candelaria: { front: `${tamal(104, 52, 1.35, -15)}<path d="M98 34q3 -4 0 -8M106 36q3 -4 0 -8" stroke="#94a3b8" stroke-width="2" fill="none" stroke-linecap="round"/>${candle(14, 74, 1.3)}` },
+  amor: { blush: '#fb7185', front: `${heart(103, 56, 1.15, '#f43f5e')}${heart(18, 44, 0.55, '#fda4af')}${heart(96, 28, 0.45, '#fb7185')}${heart(28, 26, 0.35, '#f43f5e')}` },
+  bandera: { front: `<path d="M104 64V14" stroke="#78350f" stroke-width="3" stroke-linecap="round"/>${flagMx(93, 22, 1.25)}${star(104, 12, 3, '#facc15')}` },
+  primavera: { front: `${flower(40, 47, 4, '#f9a8d4')}${flower(52, 44, 4.4, '#c084fc')}${flower(65, 44, 4.4, '#fde047', '#f97316')}${flower(78, 47, 4, '#f9a8d4')}<g transform="translate(104 34)"><ellipse cx="-5" cy="-3" rx="6" ry="4.5" fill="#a855f7" transform="rotate(-25 -5 -3)"/><ellipse cx="5" cy="-3" rx="6" ry="4.5" fill="#ec4899" transform="rotate(25 5 -3)"/><ellipse cx="-3.5" cy="3.5" rx="3.6" ry="3" fill="#c084fc"/><ellipse cx="3.5" cy="3.5" rx="3.6" ry="3" fill="#f9a8d4"/><rect x="-1" y="-6" width="2" height="12" rx="1" fill="#3b2412"/></g>` },
+  pascua: { back: '<ellipse cx="47" cy="28" rx="7.5" ry="19" fill="#fff" stroke="#e5e7eb" stroke-width="2"/><ellipse cx="47" cy="29" rx="3.6" ry="13" fill="#fbcfe8"/><ellipse cx="73" cy="28" rx="7.5" ry="19" fill="#fff" stroke="#e5e7eb" stroke-width="2"/><ellipse cx="73" cy="29" rx="3.6" ry="13" fill="#fbcfe8"/>', front: `${egg(103, 54, 1.25, '#22d3ee', '#ec4899')}${egg(14, 76, 0.9, '#facc15', '#a855f7')}${confetti(96, 30, '#ec4899', 30)}${confetti(110, 40, '#a3e635', -20)}${confetti(22, 54, '#22d3ee', 15)}` },
+  nino: { back: `<path d="M101 59Q106 44 108 32" stroke="#64748b" stroke-width="1.4" fill="none"/>${balloon(108, 20, 1.5, '#ef4444')}`, front: '<path d="M38 50A22 18 0 0 1 82 50Z" fill="#facc15"/><path d="M60 32V50M38 50A22 18 0 0 1 49 35L60 50ZM82 50A22 18 0 0 0 71 35L60 50Z" fill="#ef4444"/><path d="M49 35A22 18 0 0 1 60 32L60 50Z" fill="#2563eb"/><rect x="36" y="47" width="48" height="6" rx="3" fill="#2563eb"/><path d="M60 32V24" stroke="#3b2412" stroke-width="2"/><ellipse cx="52" cy="23" rx="8" ry="2.5" fill="#22c55e"/><ellipse cx="68" cy="23" rx="8" ry="2.5" fill="#a855f7"/><circle cx="60" cy="23" r="2.2" fill="#3b2412"/>' },
+  madres: { front: `<path d="M99 62L95 44M101 62L103 40M103 62L111 46" stroke="#16a34a" stroke-width="2" stroke-linecap="round"/>${flower(95, 42, 4.2, '#f43f5e', '#fde047')}${flower(103, 37, 4.5, '#f9a8d4', '#fde047')}${flower(111, 44, 4, '#fff', '#f59e0b')}<path d="M92 54L112 54L102 70Z" fill="#fde68a" stroke="#d97706" stroke-width="1.5" stroke-linejoin="round"/>${heart(20, 40, 0.55, '#f43f5e')}` },
+  padre: { mouth: '<path d="M55 84Q60 87 65 84" stroke="#3b2412" stroke-width="2.4" stroke-linecap="round" fill="none"/>', front: `${bMustache}<path d="M56 88h8l-1.2 4h-5.6z" fill="#1e3a8a"/><path d="M57.5 92h5l2.5 9-5 4.5-5-4.5z" fill="#2563eb"/><path d="M59 95l3 3M58 99l4 3" stroke="#93c5fd" stroke-width="1.2"/>${star(104, 30, 6, '#facc15')}` },
+  verano: { eyes: shades, front: `${strawHat()}${sun(104, 20, 1.2)}` },
+  regreso: { eyes: '<circle cx="50" cy="71" r="3.6" fill="#3b2412"/><circle cx="70" cy="71" r="3.6" fill="#3b2412"/><circle cx="51.2" cy="69.8" r="1.2" fill="#fff"/><circle cx="71.2" cy="69.8" r="1.2" fill="#fff"/><circle cx="50" cy="71" r="8" fill="#fff" fill-opacity=".25" stroke="#1f2937" stroke-width="2.4"/><circle cx="70" cy="71" r="8" fill="#fff" fill-opacity=".25" stroke="#1f2937" stroke-width="2.4"/><path d="M58 70h4" stroke="#1f2937" stroke-width="2.4"/>', front: `<path d="M38 56V100M82 56V100" stroke="#2563eb" stroke-width="4" stroke-linecap="round"/>${pencil(106, 52, 1.4, 25)}<rect x="8" y="80" width="16" height="20" rx="2" fill="#ef4444" stroke="#991b1b" stroke-width="1.5"/><path d="M11 85h10M11 89h10" stroke="#fff" stroke-width="1.4"/>` },
+  patrias: { mouth: '<path d="M55 84Q60 87 65 84" stroke="#3b2412" stroke-width="2.4" stroke-linecap="round" fill="none"/>', front: `<ellipse cx="60" cy="46" rx="40" ry="8" fill="#1f2937" stroke="#ca8a04" stroke-width="2"/><path d="M44 46Q46 23 60 21Q74 23 76 46Z" fill="#1f2937" stroke="#ca8a04" stroke-width="2"/><path d="M46 40l4 -3 4 3 4 -3 4 3 4 -3 4 3 4 -3" stroke="#ca8a04" stroke-width="1.6" fill="none"/>${bMustache}<circle cx="60" cy="96" r="6" fill="#16a34a"/><circle cx="60" cy="96" r="4" fill="#fff"/><circle cx="60" cy="96" r="2" fill="#dc2626"/><path d="M104 64V20" stroke="#78350f" stroke-width="2.6" stroke-linecap="round"/>${flagMx(94, 27, 1.1)}` },
+  otono: { front: `${bScarf('#ea580c', '#fde68a')}${leaf(70, 40, 1.1, '#f97316', 30)}${leaf(16, 48, 0.9, '#dc2626', -30)}${leaf(106, 36, 1, '#facc15', 50)}${leaf(104, 94, 0.8, '#ea580c', -60)}` },
+  muertos: { eyes: '<circle cx="50" cy="71" r="8.5" fill="#fff" fill-opacity=".9" stroke="#7c3aed" stroke-width="2"/><circle cx="70" cy="71" r="8.5" fill="#fff" fill-opacity=".9" stroke="#7c3aed" stroke-width="2"/><circle cx="50" cy="71" r="4.4" fill="#3b2412"/><circle cx="70" cy="71" r="4.4" fill="#3b2412"/><circle cx="51.5" cy="69.5" r="1.5" fill="#fff"/><circle cx="71.5" cy="69.5" r="1.5" fill="#fff"/>', mouth: '<path d="M52 83H68" stroke="#3b2412" stroke-width="2.2" stroke-linecap="round"/><path d="M55 80V86M60 80V86M65 80V86" stroke="#3b2412" stroke-width="1.6" stroke-linecap="round"/>', front: `${heart(60, 77, 0.28, '#3b2412')}${marigold(40, 46, 7)}${marigold(53, 42, 7.5)}${marigold(67, 42, 7.5)}${marigold(80, 46, 7)}${marigold(103, 56, 7)}` },
+  revolucion: { mouth: '<path d="M55 84Q60 87 65 84" stroke="#3b2412" stroke-width="2.4" stroke-linecap="round" fill="none"/>', front: `${strawHat('#e7c27d', '#f1d59b', '#7c2d12', 40)}${bMustache}<path d="M32 86L88 101M88 86L32 101" stroke="#78350f" stroke-width="5" stroke-linecap="round"/><path d="M40 88.2l1 3.6M48 90.4l1 3.6M70 96.4l1 3.6M78 98.6l1 3.6M80 88.2l-1 3.6M72 90.4l-1 3.6M50 96.4l-1 3.6M42 98.6l-1 3.6" stroke="#facc15" stroke-width="1.8" stroke-linecap="round"/>` },
+  invierno: { front: `${bScarf('#dc2626')}<path d="M38 50Q38 25 60 25Q82 25 82 50Z" fill="#2563eb"/><path d="M48 30Q46 40 48 48M60 26V48M72 30Q74 40 72 48" stroke="#1d4ed8" stroke-width="2"/><rect x="36" y="44" width="48" height="9" rx="4" fill="#1e40af"/><circle cx="60" cy="23" r="6.5" fill="#fff" stroke="#e5e7eb"/>${flake(16, 40, 5, '#60a5fa', 0.9)}${flake(106, 30, 6, '#60a5fa', 0.9)}${flake(108, 92, 4, '#60a5fa', 0.9)}` },
+};
+// Personajes disponibles: cada uno con su dibujo base y sus accesorios por tema
+export const MASCOTS = {
+  capibara: { name: 'Capibara', draw: (o) => capy(o), acc: MASCOT_CAPIBARA },
+  bolsita: { name: 'Bolsita de mandado', draw: (o) => bolsita(o), acc: MASCOT_BOLSITA },
+};
+export function mascotSVG(key, cls = '', who = 'capibara') {
+  const ch = MASCOTS[who] || MASCOTS.capibara;
+  const m = ch.acc[key] || {};
+  return `<svg class="${cls}" viewBox="0 0 120 112" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${m.back || ''}${ch.draw(m)}${m.front || ''}</svg>`;
 }
 
 // ---------- los temas ----------

@@ -2,7 +2,7 @@ import * as db from './db.js';
 import * as sync from './sync.js';
 import * as imp from './importer.js';
 import { VAPID_PUBLIC_KEY } from './config.js';
-import { THEMES, THEME_VAR_NAMES, seasonTheme, themeVars, mascotSVG } from './themes.js';
+import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG } from './themes.js';
 
 // ---------- utilidades ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -3595,22 +3595,24 @@ function exportSalesCSV() {
 // Los temas y dibujos viven en themes.js. El administrador elige en Ajustes: automático, uno fijo o ninguno;
 // se guarda en app_settings 'theme' para que todos los dispositivos se vean igual.
 const themeMode = () => S.appSettings.get('theme')?.value?.mode || 'auto';
+const themeMascot = () => { const w = S.appSettings.get('theme')?.value?.mascot; return MASCOTS[w] ? w : 'capibara'; };
 const currentTheme = () => { const m = themeMode(); return m === 'auto' ? seasonTheme() : m === 'none' ? '' : (THEMES[m] ? m : ''); };
 function applyTheme() {
   const t = currentTheme();
+  const who = themeMascot();
   const top = $('#mascotTop');
-  if ((document.body.dataset.theme || '') === t && (!top || top.dataset.t === t)) return;
+  if ((document.body.dataset.theme || '') === t && (!top || top.dataset.t === `${t}|${who}`)) return;
   const st = document.body.style;
   THEME_VAR_NAMES.forEach((v) => st.removeProperty(v));
   if (t) {
     document.body.dataset.theme = t;
     Object.entries(themeVars(t)).forEach(([k, v]) => st.setProperty(k, v));
   } else delete document.body.dataset.theme;
-  if (top) { top.innerHTML = t ? mascotSVG(t, 'mascot') : ''; top.dataset.t = t; }
+  if (top) { top.innerHTML = t ? mascotSVG(t, 'mascot', who) : ''; top.dataset.t = `${t}|${who}`; }
   $('meta[name="theme-color"]')?.setAttribute('content', THEMES[t]?.c[1] || '#0f766e');
 }
 // Personaje con su saludo, para la venta vacía
-const themeHello = () => { const t = currentTheme(); return t ? `<div class="cart-hello">${mascotSVG(t, 'mascot mascot-big')}<span class="bubble">${esc(THEMES[t].hello)}</span></div>` : ''; };
+const themeHello = () => { const t = currentTheme(); return t ? `<div class="cart-hello">${mascotSVG(t, 'mascot mascot-big', themeMascot())}<span class="bubble">${esc(THEMES[t].hello)}</span></div>` : ''; };
 function viewThemeSection() {
   if (!isAdmin()) return '';
   const m = themeMode();
@@ -3618,25 +3620,30 @@ function viewThemeSection() {
   const opt = (v, l) => `<option value="${v}" ${m === v ? 'selected' : ''}>${l}</option>`;
   const group = (kind, label) => `<optgroup label="${label}">${Object.entries(THEMES).filter(([, t]) => t.kind === kind).map(([k, t]) => opt(k, `${t.name} (siempre)`)).join('')}</optgroup>`;
   const cur = currentTheme();
+  const who = themeMascot();
   return `<section class="card"><h3>Tema de la app</h3>
-    <div class="theme-now">${cur ? mascotSVG(cur, 'mascot') : ''}<div><b>${cur ? esc(THEMES[cur].name) : 'Sin tema'}</b><br><small class="muted">${cur ? esc(THEMES[cur].hello) : 'Colores normales de la app'}</small></div></div>
+    <div class="theme-now">${cur ? mascotSVG(cur, 'mascot', who) : ''}<div><b>${cur ? esc(THEMES[cur].name) : 'Sin tema'}</b><br><small class="muted">${cur ? esc(THEMES[cur].hello) : 'Colores normales de la app'}</small></div></div>
     <label>Colores, adornos y personaje<select id="themeSel">
       ${opt('auto', `Automático según la fecha (ahora: ${season ? THEMES[season].name : 'normal'})`)}
       ${opt('none', 'Normal, sin tema')}
       ${group('fiesta', 'Fiestas')}${group('estacion', 'Estaciones del año')}
     </select></label>
+    <div class="mascot-pick"><span class="mascot-pick-l">Personaje</span>
+      ${Object.entries(MASCOTS).map(([k, c]) => `<button type="button" class="mascot-opt ${k === who ? 'on' : ''}" data-mascot="${k}" aria-pressed="${k === who}">${mascotSVG(cur || 'primavera', 'mascot', k)}<span>${esc(c.name)}</span></button>`).join('')}
+    </div>
     <details class="theme-cal"><summary>Ver el calendario de temas (${Object.keys(THEMES).length})</summary>
       <p class="muted"><small>En automático, las fiestas tienen prioridad; el resto del año se usa la estación.</small></p>
-      <div class="theme-grid">${Object.entries(THEMES).map(([k, t]) => `<div class="theme-card ${k === cur ? 'on' : ''}">${mascotSVG(k, 'mascot')}<div><b>${esc(t.name)}</b><br><small class="muted">${esc(t.when)}</small></div></div>`).join('')}</div>
+      <div class="theme-grid">${Object.entries(THEMES).map(([k, t]) => `<div class="theme-card ${k === cur ? 'on' : ''}">${mascotSVG(k, 'mascot', who)}<div><b>${esc(t.name)}</b><br><small class="muted">${esc(t.when)}</small></div></div>`).join('')}</div>
     </details>
     <p class="muted"><small>Se aplica en todos los dispositivos.</small></p>
   </section>`;
 }
-async function saveTheme(mode) {
+async function saveTheme(patch) {
   const prev = S.appSettings.get('theme');
-  await saveMany([['app_settings', { ...(prev || {}), id: 'theme', value: { mode }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }]]);
+  const value = { mode: themeMode(), mascot: themeMascot(), ...patch };
+  await saveMany([['app_settings', { ...(prev || {}), id: 'theme', value, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }]]);
   applyTheme();
-  toast('Tema guardado', 'ok');
+  toast(patch.mascot ? `Personaje: ${MASCOTS[value.mascot].name}` : 'Tema guardado', 'ok');
 }
 
 // Sugeridos del Conteo rápido, desde Ajustes (solo administrador)
@@ -3796,7 +3803,8 @@ afterRender.settings = (main) => {
     toast(`${p.name} agregado a sugeridos`, 'ok');
     fillQuickCountSettings();
   });
-  $('#themeSel', main)?.addEventListener('change', (e) => saveTheme(e.target.value));
+  $('#themeSel', main)?.addEventListener('change', (e) => saveTheme({ mode: e.target.value }));
+  $$('[data-mascot]', main).forEach((b) => b.addEventListener('click', () => { if (b.dataset.mascot !== themeMascot()) saveTheme({ mascot: b.dataset.mascot }); }));
   $('#restoreFile', main)?.addEventListener('change', async (e) => {
     const f = e.target.files[0];
     if (!f || !isAdmin() || !confirm('¿Restaurar este respaldo? Se combinará con los datos actuales.')) return;
