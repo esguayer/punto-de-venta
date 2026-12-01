@@ -1164,9 +1164,10 @@ async function saveQuickCountIds(ids) {
 const qtyFmt = (n, unit) => `${r2(n).toLocaleString('es-MX')} ${unit || 'pz'}`;
 const diffHtml = (d, unit) => (d === 0 ? '<span class="pos">Cuadra</span>' : `<b class="${d < 0 ? 'neg' : 'pos'}">${d > 0 ? '+' : '−'}${qtyFmt(Math.abs(d), unit)}</b>`);
 
-function quickCountModal(extra = [], values = {}) {
+// hidden: sugeridos que se quitaron solo de este conteo (la próxima vez vuelven a aparecer)
+function quickCountModal(extra = [], values = {}, hidden = []) {
   const sug = quickCountIds();
-  const ids = [...sug, ...extra.filter((id) => !sug.includes(id) && product(id))];
+  const ids = [...sug.filter((id) => !hidden.includes(id)), ...extra.filter((id) => !sug.includes(id) && product(id))];
   const admin = isAdmin();
   openModal(`<h2><i class="ic ic-clipboard"></i> Conteo rápido</h2>
     <p class="muted"><small>Cuenta lo que hay físicamente y escribe la cantidad. Al guardar, la existencia se ajusta a lo contado y la diferencia queda registrada. Deja vacío lo que no contaste.</small></p>
@@ -1179,12 +1180,11 @@ function quickCountModal(extra = [], values = {}) {
           <br><small class="muted">Sistema: <b>${qtyFmt(stockOf(id), p.unit)}</b>${last ? ` · último conteo ${sameDay(last.created_at) ? `hoy ${timeOf(last.created_at)}` : dateTime(last.created_at)}` : ''}</small></div>
         <label class="qc-count">Contado<input class="num qc-in" data-id="${id}" inputmode="decimal" value="${esc(values[id] ?? '')}" placeholder="—"></label>
         <span class="qc-diff" data-diff="${id}"></span>
-        <span class="qc-act">${admin ? (isSug ? `<button type="button" class="btn sm ghost" data-qc-unsug="${id}">Quitar de sugeridos</button>` : `<button type="button" class="btn sm" data-qc-sug="${id}">Agregar a sugeridos</button>`)
-          : (isSug ? '' : `<button type="button" class="btn sm ghost" data-qc-drop="${id}" title="Quitar de este conteo"><i class="ic ic-x"></i></button>`)}</span>
+        <span class="qc-act">${admin && !isSug ? `<button type="button" class="btn sm" data-qc-sug="${id}">Agregar a sugeridos</button>` : ''}<button type="button" class="btn sm ghost" data-qc-drop="${id}" title="Quitar de este conteo" aria-label="Quitar de este conteo"><i class="ic ic-x"></i></button></span>
       </div>`;
-    }).join('')}</div>` : `<p class="muted">No hay productos sugeridos.${admin ? ' Busca uno abajo y presiona <b>Agregar a sugeridos</b>.' : ' El administrador los elige.'}</p>`}
+    }).join('')}</div>` : `<p class="muted">${hidden.length ? 'Quitaste los sugeridos de este conteo; volverán a aparecer la próxima vez.' : `No hay productos sugeridos.${admin ? ' Busca uno abajo y presiona <b>Agregar a sugeridos</b>.' : ' El administrador los elige.'}`}</p>`}
     ${catalogSearchBox(0, 'qcSearch', 'Contar otro producto: nombre, código de barras o SKU…')}
-    ${admin ? '<p class="muted"><small>Los <b>sugeridos</b> aparecen siempre para todos los cajeros; solo el administrador los cambia.</small></p>' : ''}
+    <p class="muted"><small>La <b>✕</b> quita el producto solo de este conteo: la próxima vez vuelve a aparecer.${admin ? ' Los <b>sugeridos</b> aparecen siempre para todos los cajeros; para quitarlos de forma permanente ve a <b>Ajustes → Conteo rápido</b>.' : ''}</small></p>
     <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar ${sc('Esc')}</button><button class="btn primary" id="qcSave">Guardar conteo</button></div>`, { wide: true });
   const m = $('#modal');
   const vals = () => Object.fromEntries($$('.qc-in', m).map((i) => [i.dataset.id, i.value]));
@@ -1207,22 +1207,22 @@ function quickCountModal(extra = [], values = {}) {
   if (matchMedia('(pointer:fine)').matches) (inputs.find((x) => x.value === '') || inputs[0])?.focus();
   bindCatalogSearch(m, 'qcSearch', (_i, p) => {
     const v = vals();
-    quickCountModal(ids.includes(p.id) ? extra : [...extra, p.id], v);
+    if (hidden.includes(p.id)) quickCountModal(extra, v, hidden.filter((x) => x !== p.id)); // un sugerido quitado vuelve
+    else quickCountModal(ids.includes(p.id) ? extra : [...extra, p.id], v, hidden);
     const inp = $(`.qc-in[data-id="${p.id}"]`);
     inp?.focus(); inp?.select();
   });
-  $$('[data-qc-drop]', m).forEach((b) => b.addEventListener('click', () => quickCountModal(extra.filter((x) => x !== b.dataset.qcDrop), vals())));
-  $$('[data-qc-unsug]', m).forEach((b) => b.addEventListener('click', async () => {
-    const v = vals(); const id = b.dataset.qcUnsug;
-    await saveQuickCountIds(sug.filter((x) => x !== id));
-    toast(`${product(id)?.name} ya no es sugerido`, 'ok');
-    quickCountModal([...extra, id], v); // sigue en este conteo como extra
+  $$('[data-qc-drop]', m).forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.qcDrop;
+    const v = vals(); delete v[id];
+    if (sug.includes(id)) quickCountModal(extra, v, [...hidden, id]);
+    else quickCountModal(extra.filter((x) => x !== id), v, hidden);
   }));
   $$('[data-qc-sug]', m).forEach((b) => b.addEventListener('click', async () => {
     const v = vals(); const id = b.dataset.qcSug;
     await saveQuickCountIds([...sug, id]);
     toast(`${product(id)?.name} agregado a sugeridos`, 'ok');
-    quickCountModal(extra.filter((x) => x !== id), v);
+    quickCountModal(extra.filter((x) => x !== id), v, hidden);
   }));
   $('#qcSave').addEventListener('click', async () => {
     const filled = $$('.qc-in', m).filter((i) => i.value.trim() !== '');
