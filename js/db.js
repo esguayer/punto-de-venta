@@ -7,7 +7,7 @@ const DB_VERSION = 10;
 
 // Columnas de cada tabla (deben coincidir con supabase/schema.sql).
 export const COLUMNS = {
-  products: ['id', 'name', 'sku', 'ext_code', 'barcode', 'category', 'price', 'cost', 'unit', 'min_stock', 'is_favorite', 'active', 'image_path', 'created_at', 'updated_at', 'deleted'],
+  products: ['id', 'name', 'sku', 'ext_code', 'barcode', 'category', 'price', 'cost', 'unit', 'min_stock', 'is_favorite', 'active', 'perishable', 'image_path', 'created_at', 'updated_at', 'deleted'],
   suppliers: ['id', 'name', 'contact', 'phone', 'email', 'notes', 'created_at', 'updated_at', 'deleted'],
   sales: ['id', 'folio', 'device_id', 'session_id', 'items', 'subtotal', 'total', 'payment_method', 'cash_received', 'change_given', 'mp_order_id', 'status', 'seller', 'customer_id', 'customer_name', 'created_at', 'updated_at', 'deleted'],
   purchase_orders: ['id', 'folio', 'supplier_id', 'supplier_name', 'status', 'items', 'subtotal', 'discount_type', 'discount_value', 'discount_amount', 'discount_prorate', 'total', 'cash_paid', 'cash_session_id', 'notes', 'expected_date', 'received_at', 'source', 'ticket_ref', 'created_at', 'updated_at', 'deleted'],

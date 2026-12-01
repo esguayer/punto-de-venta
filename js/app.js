@@ -129,8 +129,9 @@ async function loadAll() {
   const open = S.cashSessions.filter((x) => x.status === 'open').sort((a, b) => String(b.opened_at).localeCompare(String(a.opened_at)));
   S.session = open[0] || null;
   S.otherOpen = open.slice(1);
-  S.tracked = new Set();
-  for (const m of S.movements) { S.stock.set(m.product_id, r2((S.stock.get(m.product_id) || 0) + Number(m.qty))); S.tracked.add(m.product_id); }
+  for (const m of S.movements) S.stock.set(m.product_id, r2((S.stock.get(m.product_id) || 0) + Number(m.qty)));
+  // Llevan existencia todos menos los perecederos; los que nunca tuvieron movimientos empiezan en 0
+  S.tracked = new Set(S.products.filter((p) => !isPerishable(p)).map((p) => p.id));
 }
 const stockOf = (id) => S.stock.get(id) || 0;
 // Existencia baja: solo productos con control de existencia (algún movimiento) que estén en su mínimo o por debajo.
@@ -573,7 +574,7 @@ function viewSell() {
       </div>
       <div class="sell-extras">
         ${fxCard()}
-        <button class="per-btn" data-action="perishables" title="Perecederos (Ctrl+G)"><span class="per-ico"><i class="ic ic-leaf"></i></span><span><b>Perecederos</b><br><small>${bulkProducts().length} producto(s) por kilo</small></span>${sc('Ctrl+G')}</button>
+        <button class="per-btn" data-action="perishables" title="Perecederos (Ctrl+G)"><span class="per-ico"><i class="ic ic-leaf"></i></span><span><b>Perecederos</b><br><small>${perishables().length} producto(s)</small></span>${sc('Ctrl+G')}</button>
         <button class="per-btn tort-btn" data-action="tortilla" title="Tortilla recibida (Ctrl+I)"><span class="per-ico"><i class="ic ic-tortilla"></i></span><span><b>Tortilla</b><br><small>${tortillaLine()}</small></span>${sc('Ctrl+I')}</button>
         <button class="per-btn qc-btn" data-action="quick-count" title="Conteo rápido (Ctrl+Y)"><span class="per-ico"><i class="ic ic-clipboard"></i></span><span><b>Conteo rápido</b><br><small>${quickCountLine()}</small></span>${sc('Ctrl+Y')}</button>
         <button class="per-btn debt-btn" data-action="debts" title="Deudas y envases (Ctrl+D)"><span class="per-ico"><i class="ic ic-notebook"></i></span><span><b>Deudas y Envases</b><br><small>${debtSummaryLine()}</small></span>${sc('Ctrl+D')}</button>
@@ -885,6 +886,11 @@ async function scanCamera(onCode) {
 // ---------- productos a granel (por kilo), dólar y báscula ----------
 const isBulk = (p) => /^(kg|kgs|kilo|kilos|kilogramos?|g|gr|grs|gramos?)$/i.test(String(p?.unit || '').trim());
 const bulkProducts = () => S.products.filter((p) => isBulk(p) && p.active !== false);
+// Perecederos: lo que se vende por kilo y lo que el administrador marcó como perecedero aunque se venda
+// por pieza (un chile, un elote, una rebanada de queso: al tocarlo se agrega 1 pieza sin pesar).
+// Los perecederos no llevan existencia.
+const isPerishable = (p) => isBulk(p) || p?.perishable === true;
+const perishables = () => S.products.filter((p) => isPerishable(p) && p.active !== false);
 const kgFmt = (n) => `${(Math.round(Number(n) * 1000) / 1000).toLocaleString('es-MX', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} kg`;
 const qtyLabel = (i) => (i.unit === 'kg' ? kgFmt(i.qty) : String(i.qty));
 
@@ -922,19 +928,19 @@ function fxModal() {
 
 // Menú de perecederos (productos por kilo). Quien puede editar productos cambia el precio ahí mismo.
 function perishablesModal() {
-  const list = bulkProducts().sort(byName);
+  const list = perishables().sort(byName);
   const edit = can('products_edit');
-  openModal(`<h2>Perecederos <small class="muted">· venta por kilo</small></h2>
+  openModal(`<h2>Perecederos <small class="muted">· por kilo y por pieza</small></h2>
     ${list.length ? `<input type="search" id="perSearch" placeholder="Buscar…${isDesktop() ? ' (Enter abre el primero · Tab para moverse)' : ''}">` : ''}
     <div class="tiles per-grid">${list.map((p) => { const src = imgSrc(p); return `<div class="per-cell" data-name="${esc(norm(p.name))}">
       <button class="tile" data-action="bulk-add" data-id="${p.id}" title="${esc(p.name)}">
         <span class="tile-media ${src ? 'has-photo' : ''}" style="--h:${hueOf(p.name)}"><span class="tile-initials">${esc(initials(p.name))}</span>
           ${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" data-onerr="tile">` : ''}</span>
         <span class="tile-body"><span class="tile-name">${esc(p.name)}</span>
-          <span class="tile-foot"><span class="tile-price">${fmt(p.price)}<small>/kg</small></span>${S.tracked.has(p.id) ? `<span class="tile-stock ${isLow(p) ? 'low' : ''}">${kgFmt(stockOf(p.id))}</span>` : ''}</span></span>
+          <span class="tile-foot"><span class="tile-price">${fmt(p.price)}<small>${isBulk(p) ? '/kg' : ' c/u'}</small></span>${S.tracked.has(p.id) ? `<span class="tile-stock ${isLow(p) ? 'low' : ''}">${isBulk(p) ? kgFmt(stockOf(p.id)) : qtyFmt(stockOf(p.id), p.unit)}</span>` : ''}</span></span>
       </button>
-      ${edit ? `<label class="per-price">Precio por kilo<input class="num perPrice" data-id="${p.id}" inputmode="decimal" value="${Number(p.price).toFixed(2)}"></label>` : ''}
-    </div>`; }).join('') || '<p class="muted">Aún no hay productos por kilo. Créalos con la unidad <b>kg</b> (o cambia la unidad de uno existente en <b>Productos → Editar</b>).</p>'}</div>
+      ${edit ? `<label class="per-price">${isBulk(p) ? 'Precio por kilo' : 'Precio por pieza'}<input class="num perPrice" data-id="${p.id}" inputmode="decimal" value="${Number(p.price).toFixed(2)}"></label>` : ''}
+    </div>`; }).join('') || '<p class="muted">Aún no hay perecederos. Créalos con la unidad <b>kg</b>, o márcalos como <b>Perecedero</b> en <b>Productos → Editar</b> (administrador).</p>'}</div>
     ${edit ? '<p class="muted"><small>Los precios se guardan al salir de cada casilla y quedan en el historial de precios.</small></p>' : ''}
     <div class="row gap end wrap">${edit ? '<button class="btn" data-action="bulk-new">+ Nuevo producto por kilo</button>' : ''}<span class="grow"></span><button class="btn ghost" data-action="close">Cerrar</button></div>`, { wide: true });
   $('#perSearch')?.addEventListener('keydown', (e) => { if (e.key !== 'Enter') return; e.preventDefault(); $$('.per-cell').find((r) => r.style.display !== 'none')?.querySelector('.tile')?.click(); });
@@ -946,7 +952,7 @@ function perishablesModal() {
     if (price === Number(p.price)) return;
     await saveMany([['products', { ...p, price }]], { source: 'manual', note: 'Cambio desde Perecederos' });
     el.value = price.toFixed(2);
-    toast(`${p.name}: ${fmt(price)}/kg`, 'ok');
+    toast(`${p.name}: ${fmt(price)}${isBulk(p) ? '/kg' : ' c/u'}`, 'ok');
   }));
 }
 
@@ -956,17 +962,17 @@ function perishablesModal() {
 const NOTICE_MAX = 10;
 const priceSnapshot = () => ({
   ready: S.products.length > 0,
-  bulk: new Map(bulkProducts().map((p) => [p.id, Number(p.price)])),
+  bulk: new Map(perishables().map((p) => [p.id, Number(p.price)])),
   usd: Number(usdRate()?.value?.rate) || 0,
 });
-const noticeLine = (l) => `<div><i class="ic ic-${l.kind === 'usd' ? 'dollar' : 'leaf'}"></i> <b>${esc(l.name)}</b>: ${fmt(l.old)} → <b>${fmt(l.price)}</b>${l.kind === 'usd' ? '' : '/kg'}</div>`;
+const noticeLine = (l) => `<div><i class="ic ic-${l.kind === 'usd' ? 'dollar' : 'leaf'}"></i> <b>${esc(l.name)}</b>: ${fmt(l.old)} → <b>${fmt(l.price)}</b>${l.kind === 'bulk' ? '/kg' : l.kind === 'pz' ? ' c/u' : ''}</div>`;
 async function priceNotices(before) {
   if (!before.ready || !isDesktop()) return;
   const lines = [];
-  for (const p of bulkProducts()) {
+  for (const p of perishables()) {
     const old = before.bulk.get(p.id);
     if (old === undefined || old === Number(p.price)) continue;
-    lines.push({ kind: 'bulk', name: p.name, old, price: Number(p.price) });
+    lines.push({ kind: isBulk(p) ? 'bulk' : 'pz', name: p.name, old, price: Number(p.price) });
   }
   const rate = Number(usdRate()?.value?.rate) || 0;
   if (before.usd && rate && rate !== before.usd) lines.push({ kind: 'usd', name: 'Dólar', old: before.usd, price: rate });
@@ -1861,15 +1867,28 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
       <label>SKU / clave<input name="sku" value="${esc(p.sku)}"></label>
       <label>Código de barras<input name="barcode" value="${esc(p.barcode)}"></label>
       <label>Categoría<input name="category" list="catList" value="${esc(p.category)}"><datalist id="catList">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
-      <label>Unidad<input name="unit" value="${esc(p.unit || 'pz')}" placeholder="pz, kg, lt…"></label>
-      <label>Existencia mínima<input name="min_stock" inputmode="decimal" value="${p.min_stock || 0}"></label>
-      ${isNew ? '<label>Existencia inicial<input name="initial" inputmode="decimal" value="0"></label>' : ''}
+      <label>Unidad<select name="unit" id="pUnit">${[...new Set(['pz', 'kg', p.unit || 'pz'])].map((u) => `<option value="${esc(u)}" ${u === (p.unit || 'pz') ? 'selected' : ''}>${u === 'pz' ? 'pz (pieza)' : u === 'kg' ? 'kg (kilo)' : esc(u)}</option>`).join('')}</select></label>
+      <label class="stock-f">Existencia mínima<input name="min_stock" inputmode="decimal" value="${p.min_stock || 0}"></label>
+      ${isNew ? '<label class="stock-f">Existencia inicial<input name="initial" inputmode="decimal" value="0"></label>' : ''}
+      ${isAdmin() ? `<label class="check span2"><input type="checkbox" name="perishable" id="pPerish" ${isPerishable(p) ? 'checked' : ''}> <i class="ic ic-leaf"></i> Perecedero <small class="muted" id="pPerishNote"></small></label>` : ''}
       <label class="check"><input type="checkbox" name="is_favorite" ${p.is_favorite ? 'checked' : ''}> <i class="ic ic-star-fill"></i> Favorito (acceso rápido)</label>
       <label class="check"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> Activo</label>
     </form>
     <div class="row gap end">
       ${!isNew ? '<button class="btn danger ghost" id="pDel">Eliminar</button><span class="grow"></span>' : ''}
       <button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="pSave">Guardar</button></div>`, { onClose: () => onCancel?.() });
+  // Perecedero: aparece en Perecederos y no lleva existencia. Los productos por kilo siempre lo son.
+  const syncPerish = () => {
+    const kg = isBulk({ unit: $('#pUnit').value });
+    const chk = $('#pPerish');
+    if (chk) { if (kg) chk.checked = true; chk.disabled = kg; }
+    const per = kg || (chk ? chk.checked : isPerishable(p));
+    if ($('#pPerishNote')) $('#pPerishNote').textContent = kg ? '· los productos por kilo siempre son perecederos' : '· aparece en Perecederos y no lleva existencia';
+    $$('.stock-f').forEach((el) => el.classList.toggle('hidden', per));
+  };
+  $('#pUnit').addEventListener('change', syncPerish);
+  $('#pPerish')?.addEventListener('change', syncPerish);
+  syncPerish();
   let newImg = null;
   let removeImg = false;
   $('#pImg').addEventListener('change', async (e) => {
@@ -1914,10 +1933,11 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
     const bc = String(f.get('barcode') || '').trim();
     if (bc && S.products.some((x) => x.barcode === bc && x.id !== p.id)) return toast('Ese código de barras ya existe', 'err');
     const rec = { ...p, name, price: r2(num(f.get('price'))), cost: r2(num(f.get('cost'))), sku: String(f.get('sku') || '').trim(), barcode: bc, category: String(f.get('category') || '').trim(), unit: String(f.get('unit') || 'pz').trim(), min_stock: num(f.get('min_stock')), is_favorite: f.get('is_favorite') === 'on', active: f.get('active') === 'on' };
+    rec.perishable = isBulk(rec) || (isAdmin() ? f.get('perishable') === 'on' : p.perishable === true);;
     if (newImg) await attachImage(rec, newImg);
     else if (removeImg && rec.image_path) { await db.queueImage({ op: 'delete', path: rec.image_path }); rec.image_path = ''; }
     const pairs = [['products', rec]];
-    const ini = num(f.get('initial'));
+    const ini = rec.perishable ? 0 : num(f.get('initial'));
     if (isNew && ini) pairs.push(movement(rec.id, ini, 'initial', null, 'Existencia inicial'));
     modalClose = null; // guardar no es cancelar: no se llama onCancel
     closeModal();
@@ -4194,7 +4214,7 @@ const actions = {
   'debt-print': (el) => { const c = customer(el.dataset.id); if (c) printHtml(accountStatementHtml(c)); },
   'customer-new': () => { S.acctFrom = 'view'; customerModal(null); },
   'customer-edit': (el) => { if (el.dataset.from === 'table') S.acctFrom = 'view'; customerModal(customer(el.dataset.id), { fromTable: el.dataset.from === 'table' }); },
-  'bulk-add': (el) => bulkModal(product(el.dataset.id)),
+  'bulk-add': (el) => { const p = product(el.dataset.id); if (!p) return; if (isBulk(p)) bulkModal(p); else { closeModal(); addToCart(p); render(); toast(`${p.name} agregado`, 'ok'); } },
   'bulk-new': guard('products_edit', () => productModal(null, { preset: { unit: 'kg' }, onSaved: () => perishablesModal() })),
   'fx-edit': () => fxModal(),
   'scale-test': async () => {
