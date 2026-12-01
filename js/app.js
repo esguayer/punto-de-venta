@@ -479,6 +479,7 @@ function renderPreviewBar() {
   bar.innerHTML = `<span>Vista previa como <b>${esc(p.name || p.email)}</b> · no se guarda nada</span><button class="btn sm" data-action="preview-exit">Volver a administrador</button>`;
 }
 function render() {
+  applyTheme();
   renderPreviewBar();
   $('#brand').textContent = S.settings.business_name || DEFAULT_NAME;
   const mode = accessMode();
@@ -696,16 +697,27 @@ function choosePay(method, total) {
   $$('.pay').forEach((b) => b.classList.toggle('active', b.dataset.method === method));
   if (method === 'cash') {
     const quick = [...new Set([total, Math.ceil(total / 50) * 50, Math.ceil(total / 100) * 100, Math.ceil(total / 500) * 500])].filter((v) => v >= total).slice(0, 4);
-    box.innerHTML = `<label>Recibido<input id="cashIn" inputmode="decimal" value="${total}"></label>
-      <div class="row gap wrap">${quick.map((v) => `<button class="btn sm" data-cash="${v}">${fmt(v)}</button>`).join('')}</div>
-      <p class="change">Cambio: <b id="chg">${fmt(0)}</b></p>
+    box.innerHTML = `<div class="cash-pay">
+        <label class="cash-label" for="cashIn">Recibido</label>
+        <div class="cash-input"><span class="cash-cur">$</span><input id="cashIn" inputmode="decimal" autocomplete="off" value="${total}"></div>
+        <div class="cash-quick">${quick.map((v) => `<button type="button" class="cash-chip" data-cash="${v}">${v === total ? '<small>Exacto</small>' : ''}${fmt(v)}</button>`).join('')}</div>
+        <div class="change-box" id="chgBox"><span>Cambio</span><b id="chg">${fmt(0)}</b></div>
+      </div>
       <button class="btn primary big full" id="payOk">Confirmar venta ${sc('Enter')}</button>`;
     const inp = $('#cashIn');
-    const upd = () => { $('#chg').textContent = fmt(Math.max(0, num(inp.value) - total)); };
+    const upd = () => {
+      const v = num(inp.value);
+      $('#chg').textContent = fmt(Math.max(0, v - total));
+      $('#chgBox').classList.toggle('short', v < total);
+      $('#chgBox span').textContent = v < total ? 'Falta' : 'Cambio';
+      if (v < total) $('#chg').textContent = fmt(total - v);
+      $$('[data-cash]', box).forEach((b) => b.classList.toggle('on', num(b.dataset.cash) === v));
+    };
     inp.addEventListener('input', upd);
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#payOk').click(); } });
     inp.select();
-    $$('[data-cash]', box).forEach((b) => b.addEventListener('click', () => { inp.value = b.dataset.cash; upd(); }));
+    upd();
+    $$('[data-cash]', box).forEach((b) => b.addEventListener('click', () => { inp.value = b.dataset.cash; upd(); inp.focus(); inp.select(); }));
     $('#payOk').addEventListener('click', () => {
       const rec = num(inp.value);
       if (rec < total) return toast('El monto recibido es menor al total', 'err');
@@ -939,34 +951,54 @@ function perishablesModal() {
 
 // Aviso en la parte de abajo (solo en escritorio) cuando llega de otro dispositivo un cambio
 // en el precio de un perecedero o en el valor del dólar. Se queda hasta que lo cierren.
+// Las últimas 10 se guardan en este dispositivo y se consultan con la campana de arriba.
+const NOTICE_MAX = 10;
 const priceSnapshot = () => ({
   ready: S.products.length > 0,
   bulk: new Map(bulkProducts().map((p) => [p.id, Number(p.price)])),
   usd: Number(usdRate()?.value?.rate) || 0,
 });
-function priceNotices(before) {
+const noticeLine = (l) => `<div><i class="ic ic-${l.kind === 'usd' ? 'dollar' : 'leaf'}"></i> <b>${esc(l.name)}</b>: ${fmt(l.old)} → <b>${fmt(l.price)}</b>${l.kind === 'usd' ? '' : '/kg'}</div>`;
+async function priceNotices(before) {
   if (!before.ready || !isDesktop()) return;
   const lines = [];
   for (const p of bulkProducts()) {
     const old = before.bulk.get(p.id);
     if (old === undefined || old === Number(p.price)) continue;
-    const who = S.changes.filter((c) => c.product_id === p.id && c.field === 'price').sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0]?.user_name;
-    lines.push({ ico: 'leaf', text: `<b>${esc(p.name)}</b>: ${fmt(old)} → <b>${fmt(p.price)}</b>/kg`, who });
+    lines.push({ kind: 'bulk', name: p.name, old, price: Number(p.price) });
   }
-  const fx = usdRate();
-  const rate = Number(fx?.value?.rate) || 0;
-  if (before.usd && rate && rate !== before.usd) lines.push({ ico: 'dollar', text: `<b>Dólar</b>: ${fmt(before.usd)} → <b>${fmt(rate)}</b>`, who: fx.user_name });
+  const rate = Number(usdRate()?.value?.rate) || 0;
+  if (before.usd && rate && rate !== before.usd) lines.push({ kind: 'usd', name: 'Dólar', old: before.usd, price: rate });
   if (!lines.length) return;
+  const at = new Date().toISOString();
   let box = $('#priceNotices');
   if (!box) { box = document.createElement('div'); box.id = 'priceNotices'; document.body.append(box); }
   const el = document.createElement('div');
   el.className = 'price-notice';
-  el.innerHTML = `<div class="grow"><small class="muted">Cambio de precio · ${timeOf(new Date().toISOString())}</small>
-    ${lines.map((l) => `<div><i class="ic ic-${l.ico}"></i> ${l.text}${l.who ? ` <small class="muted">· ${esc(l.who)}</small>` : ''}</div>`).join('')}</div>
+  el.innerHTML = `<div class="grow"><small class="muted">Cambio de precio · ${timeOf(at)}</small>${lines.map(noticeLine).join('')}</div>
     <button class="pn-x" title="Cerrar" aria-label="Cerrar"><i class="ic ic-x"></i></button>`;
   $('button', el).addEventListener('click', () => el.remove());
   box.append(el);
   while (box.children.length > 4) box.firstElementChild.remove();
+  const list = [{ at, lines }, ...((await db.getMeta('price_notices')) || [])].slice(0, NOTICE_MAX);
+  await db.setMeta('price_notices', list);
+  await db.setMeta('price_notices_unread', Math.min(NOTICE_MAX, ((await db.getMeta('price_notices_unread')) || 0) + 1));
+  noticeBadge();
+}
+async function noticeBadge() {
+  const n = (await db.getMeta('price_notices_unread')) || 0;
+  const b = $('#noticeCount');
+  if (b) { b.textContent = n; b.hidden = !n; }
+}
+async function noticesModal() {
+  const list = (await db.getMeta('price_notices')) || [];
+  await db.setMeta('price_notices_unread', 0);
+  noticeBadge();
+  $$('.price-notice').forEach((el) => el.remove());
+  openModal(`<h2>Cambios de precio <small class="muted">· últimos ${NOTICE_MAX}</small></h2>
+    <p class="muted"><small>Perecederos y dólar cambiados desde otro dispositivo. Se guardan solo en esta computadora.</small></p>
+    ${list.length ? `<div class="notice-list">${list.map((n) => `<div class="notice-item"><small class="muted">${dateTime(n.at)}</small>${n.lines.map(noticeLine).join('')}</div>`).join('')}</div>` : '<p class="muted">Todavía no hay cambios de precio.</p>'}
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cerrar</button></div>`);
 }
 
 // ---------- TORTILLA ----------
@@ -3557,6 +3589,83 @@ function exportSalesCSV() {
   download(`ventas-${S.range}.csv`, `﻿${csv}`, 'text/csv');
 }
 
+// ---------- TEMAS DE TEMPORADA ----------
+// Cambian colores y adornos de toda la app. El administrador elige en Ajustes: automático (según la fecha),
+// uno fijo o ninguno. Se guarda en app_settings 'theme' para que todos los dispositivos se vean igual.
+// Fechas: [mes, día] de inicio y fin (el de Navidad cruza el año).
+const THEMES = {
+  navidad: { name: 'Navidad', from: [12, 1], to: [1, 6], color: '#991b1b' },
+  muertos: { name: 'Día de Muertos', from: [10, 25], to: [11, 2], color: '#9a3412' },
+  patrias: { name: 'Fiestas Patrias', from: [9, 1], to: [9, 16], color: '#166534' },
+  amor: { name: 'San Valentín', from: [2, 1], to: [2, 14], color: '#9d174d' },
+};
+const seasonTheme = (d = new Date()) => {
+  const md = (d.getMonth() + 1) * 100 + d.getDate();
+  return Object.keys(THEMES).find((k) => {
+    const { from: [fm, fd], to: [tm, td] } = THEMES[k];
+    const a = fm * 100 + fd; const b = tm * 100 + td;
+    return a <= b ? md >= a && md <= b : md >= a || md <= b;
+  }) || '';
+};
+const themeMode = () => S.appSettings.get('theme')?.value?.mode || 'auto';
+const currentTheme = () => { const m = themeMode(); return m === 'auto' ? seasonTheme() : m === 'none' ? '' : (THEMES[m] ? m : ''); };
+function applyTheme() {
+  const t = currentTheme();
+  if ((document.body.dataset.theme || '') === t) return;
+  if (t) document.body.dataset.theme = t; else delete document.body.dataset.theme;
+  $('meta[name="theme-color"]')?.setAttribute('content', THEMES[t]?.color || '#0f766e');
+}
+function viewThemeSection() {
+  if (!isAdmin()) return '';
+  const m = themeMode();
+  const season = seasonTheme();
+  const opt = (v, l) => `<option value="${v}" ${m === v ? 'selected' : ''}>${l}</option>`;
+  return `<section class="card"><h3>Tema de la app</h3>
+    <label>Colores y adornos<select id="themeSel">
+      ${opt('auto', `Automático según la temporada${season ? ` (ahora: ${THEMES[season].name})` : ' (ahora: normal)'}`)}
+      ${opt('none', 'Normal, sin tema')}
+      ${Object.entries(THEMES).map(([k, t]) => opt(k, `${t.name} (siempre)`)).join('')}
+    </select></label>
+    <p class="muted"><small>Se aplica en todos los dispositivos. En automático: Navidad del 1 de diciembre al 6 de enero, San Valentín del 1 al 14 de febrero, Fiestas Patrias del 1 al 16 de septiembre y Día de Muertos del 25 de octubre al 2 de noviembre.</small></p>
+  </section>`;
+}
+async function saveTheme(mode) {
+  const prev = S.appSettings.get('theme');
+  await saveMany([['app_settings', { ...(prev || {}), id: 'theme', value: { mode }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }]]);
+  applyTheme();
+  toast('Tema guardado', 'ok');
+}
+
+// Sugeridos del Conteo rápido, desde Ajustes (solo administrador)
+function viewQuickCountSection() {
+  if (!isAdmin()) return '';
+  return `<section class="card"><h3>Conteo rápido · productos sugeridos</h3>
+    <p class="muted"><small>Estos productos aparecen siempre en el <b>Conteo rápido</b> para todos los cajeros.</small></p>
+    <div id="qcSetList"></div>
+    ${catalogSearchBox(0, 'qcSetSearch', 'Agregar producto: nombre, código de barras o SKU…')}
+  </section>`;
+}
+function fillQuickCountSettings() {
+  const box = $('#qcSetList');
+  if (!box) return;
+  const ids = quickCountIds();
+  box.innerHTML = ids.length ? `<div class="qc-set">${ids.map((id, i) => {
+    const p = product(id);
+    return `<div class="qc-set-row"><span class="grow"><b>${esc(p.name)}</b><br><small class="muted">${[p.barcode, p.sku].filter(Boolean).map(esc).join(' · ') || '&nbsp;'}</small></span>
+      <button class="btn sm ghost" data-qcs-up="${i}" title="Subir" aria-label="Subir" ${i ? '' : 'disabled'}><i class="ic ic-arrow-up"></i></button>
+      <button class="btn sm ghost" data-qcs-down="${i}" title="Bajar" aria-label="Bajar" ${i < ids.length - 1 ? '' : 'disabled'}><i class="ic ic-arrow-down"></i></button>
+      <button class="btn sm danger ghost" data-qcs-del="${id}" title="Quitar de sugeridos" aria-label="Quitar"><i class="ic ic-x"></i></button></div>`;
+  }).join('')}</div>` : '<p class="muted">No hay productos sugeridos. Búscalos abajo para agregarlos.</p>';
+  const save = async (list, msg) => {
+    try { await saveQuickCountIds(list); toast(msg, 'ok'); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo guardar: ${e.message}`, 'err'); }
+    fillQuickCountSettings();
+  };
+  $$('[data-qcs-del]', box).forEach((b) => b.addEventListener('click', () => save(ids.filter((x) => x !== b.dataset.qcsDel), `${product(b.dataset.qcsDel)?.name} ya no es sugerido`)));
+  const move = (i, d) => { const l = [...ids]; [l[i], l[i + d]] = [l[i + d], l[i]]; save(l, 'Orden guardado'); };
+  $$('[data-qcs-up]', box).forEach((b) => b.addEventListener('click', () => move(Number(b.dataset.qcsUp), -1)));
+  $$('[data-qcs-down]', box).forEach((b) => b.addEventListener('click', () => move(Number(b.dataset.qcsDown), 1)));
+}
+
 // ---------- AJUSTES ----------
 function viewSettings() {
   const st = sync.status;
@@ -3569,6 +3678,8 @@ function viewSettings() {
       <p class="muted">Este dispositivo: prefijo de folios <b>${esc(S.device.prefix)}</b></p>
       <button class="btn primary" data-action="save-settings">Guardar</button></section>` : ''}
 
+    ${viewThemeSection()}
+    ${viewQuickCountSection()}
     ${viewAppSection()}
 
     ${viewScaleSection()}
@@ -3604,7 +3715,18 @@ function viewSettings() {
 }
 afterRender.settings = (main) => {
   fillPush();
-  fillWhatsApp();
+  fillTelegram();
+  fillQuickCountSettings();
+  bindCatalogSearch(main, 'qcSetSearch', async (_i, p) => {
+    const inp = $('.qcSetSearch', main);
+    inp.value = ''; inp.nextElementSibling.classList.add('hidden');
+    const ids = quickCountIds();
+    if (ids.includes(p.id)) return toast(`${p.name} ya está en los sugeridos`);
+    await saveQuickCountIds([...ids, p.id]);
+    toast(`${p.name} agregado a sugeridos`, 'ok');
+    fillQuickCountSettings();
+  });
+  $('#themeSel', main)?.addEventListener('change', (e) => saveTheme(e.target.value));
   $('#restoreFile', main)?.addEventListener('change', async (e) => {
     const f = e.target.files[0];
     if (!f || !isAdmin() || !confirm('¿Restaurar este respaldo? Se combinará con los datos actuales.')) return;
@@ -3979,6 +4101,7 @@ const actions = {
   'cart-inc': (el) => { S.cart[el.dataset.idx].qty += 1; render(); },
   'cart-del': (el) => { S.cart.splice(el.dataset.idx, 1); render(); },
   'perishables': () => perishablesModal(),
+  'price-notices': () => noticesModal(),
   'tortilla': () => tortillaModal(),
   'quick-count': () => quickCountModal(),
   'day-go': () => { closeModal(); S.view = 'day'; render(); window.scrollTo(0, 0); },
@@ -4285,7 +4408,7 @@ function viewAppSection() {
       : ios ? '<p>En iPhone/iPad: abre esta página en <b>Safari</b> → botón <b>Compartir</b> (cuadro con flecha) → <b>Agregar a inicio</b>. Luego ábrela desde el ícono.</p>'
         : '<p>En el menú del navegador (⋮) elige <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>. Luego ábrela desde el ícono.</p>';
   return `<section class="card"><h3>App en este dispositivo</h3>${install}
-    ${canNotify() ? '<h3>Notificaciones</h3><div id="pushBody"><span class="spinner"></span></div><h3>WhatsApp</h3><div id="waBody"><span class="spinner"></span></div>' : ''}</section>`;
+    ${canNotify() ? '<h3>Notificaciones</h3><div id="pushBody"><span class="spinner"></span></div><h3>Telegram</h3><div id="tgBody"><span class="spinner"></span></div>' : ''}</section>`;
 }
 async function fillPush() {
   const box = $('#pushBody');
@@ -4309,62 +4432,71 @@ async function fillPush() {
   }));
 }
 
-// ---------- avisos por WhatsApp (CallMeBot) ----------
-// Cada persona activa SU número (servicio gratuito de uso personal): agrega el contacto de CallMeBot, le manda el
-// mensaje de autorización y recibe una clave. El número y la clave se guardan en el servidor (la app no puede leer la clave).
-const WA_BOT = '+34 666 38 75 36';
-const waPhone = (v) => {
-  let d = String(v || '').replace(/[^\d+]/g, '');
-  if (/^\d{10}$/.test(d)) d = `+52${d}`; // 10 dígitos: número de México
-  if (/^\d{11,15}$/.test(d)) d = `+${d}`;
-  return /^\+\d{10,15}$/.test(d) ? d : '';
-};
-async function fillWhatsApp() {
-  const box = $('#waBody');
+// ---------- avisos por Telegram ----------
+// El negocio tiene un bot de Telegram (su clave vive solo en Supabase). Cada persona lo vincula una vez:
+// la app le da un enlace al bot con un código de un solo uso; al tocar "Iniciar" en Telegram, el servidor
+// encuentra ese código y guarda su chat. Desde ahí le llegan los mismos avisos que en la app.
+let tgWait = null;
+async function fillTelegram() {
+  const box = $('#tgBody');
+  clearInterval(tgWait);
   if (!box) return;
-  if (!sync.status.loggedIn) { box.innerHTML = '<p class="muted">Inicia sesión para configurar WhatsApp.</p>'; return; }
-  if (!navigator.onLine) { box.innerHTML = '<p class="muted">Necesitas internet para configurar WhatsApp.</p>'; return; }
+  if (!sync.status.loggedIn) { box.innerHTML = '<p class="muted">Inicia sesión para configurar Telegram.</p>'; return; }
+  if (!navigator.onLine) { box.innerHTML = '<p class="muted">Necesitas internet para configurar Telegram.</p>'; return; }
   let cur = null;
-  try { cur = await sync.rpc('pos_whatsapp_get'); } catch (e) { box.innerHTML = `<p class="warn">No se pudo leer la configuración: ${esc(e.message)}</p>`; return; }
-  const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, ...(cur?.events || {}) };
-  box.innerHTML = `${cur ? `<p><i class="ic ic-check"></i> <b>Activado</b> para <b>${esc(cur.phone)}</b>. Avisar de:</p>`
-    : `<p class="muted">Recibe los mismos avisos en <b>tu WhatsApp</b>. Para activarlo (una sola vez):</p>
-      <ol class="wa-steps"><li>Agrega a tus contactos el número <b>${WA_BOT}</b> (CallMeBot).</li>
-        <li>Mándale por WhatsApp este mensaje: <b>I allow callmebot to send me messages</b></li>
-        <li>Te responde con tu <b>APIKEY</b>: escríbela abajo junto con tu número. Si no llega en 2 minutos, inténtalo de nuevo al día siguiente.</li></ol>
-      <p class="muted"><small>Es un servicio gratuito para uso personal: cada persona activa su propio número y recibe los avisos en su WhatsApp. A veces puede tardar o fallar; las notificaciones de la app siguen llegando igual.</small></p>`}
-    <div class="form-grid">
-      <label>Tu número de WhatsApp<input id="waPhone" inputmode="tel" autocomplete="tel" value="${esc(cur?.phone || '')}" placeholder="+52 662 123 4567"></label>
-      <label>APIKEY de CallMeBot<input id="waKey" autocomplete="off" spellcheck="false" placeholder="${cur ? 'Guardada · escribe solo para cambiarla' : 'La que te mandó CallMeBot'}"></label>
-    </div>
-    ${PUSH_EVENTS.map(([k, l]) => `<label class="check"><input type="checkbox" class="waEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}
-    <div class="row gap wrap"><button class="btn primary" id="waSave">${cur ? 'Guardar cambios' : 'Activar WhatsApp'}</button>
-      ${cur ? '<button class="btn" id="waTest">Enviar prueba</button><button class="btn ghost" id="waOff">Desactivar</button>' : ''}</div>`;
-  const events = () => Object.fromEntries($$('.waEv', box).map((el) => [el.dataset.k, el.checked]));
-  $('#waSave').addEventListener('click', async () => {
-    const phone = waPhone($('#waPhone').value);
-    const key = $('#waKey').value.trim();
-    if (!phone) return toast('Escribe tu número con lada de país, por ejemplo +52 662 123 4567', 'err');
-    if (!cur && !key) return toast('Escribe la APIKEY que te mandó CallMeBot', 'err');
+  try { cur = await sync.rpc('pos_telegram_get'); } catch (e) { box.innerHTML = `<p class="warn">No se pudo leer la configuración: ${esc(e.message)}</p>`; return; }
+  if (!cur?.linked) {
+    box.innerHTML = `<p class="muted">Recibe los mismos avisos en <b>tu Telegram</b> (gratis). Necesitas la app de Telegram en tu celular o computadora.</p>
+      <div class="row gap wrap"><button class="btn primary" id="tgLink">Activar Telegram</button></div>`;
+    $('#tgLink').addEventListener('click', async () => {
+      const b = $('#tgLink'); b.disabled = true; b.textContent = 'Preparando…';
+      let r;
+      try { blockInPreview(); r = await sync.callFunction('push-notify', { telegram: 'link' }); } catch (e) {
+        b.disabled = false; b.textContent = 'Activar Telegram';
+        if (!(e instanceof PreviewBlocked)) toast(`No se pudo: ${e.message}`, 'err');
+        return;
+      }
+      box.innerHTML = `<ol class="tg-steps"><li>Abre el bot del negocio: <a class="btn sm primary" href="${esc(r.url)}" target="_blank" rel="noopener">Abrir Telegram</a></li>
+          <li>En Telegram toca <b>Iniciar</b> (o <b>Start</b>).</li>
+          <li>Regresa aquí: se activa solo en unos segundos.</li></ol>
+        <p class="muted" id="tgState"><span class="spinner"></span> Esperando a que toques Iniciar…</p>
+        <div class="row gap wrap"><button class="btn" id="tgCheck">Ya lo toqué</button><button class="btn ghost" id="tgCancel">Cancelar</button></div>`;
+      let tries = 0;
+      const check = async () => {
+        tries++;
+        try {
+          const c = await sync.callFunction('push-notify', { telegram: 'check' });
+          if (c.linked) { clearInterval(tgWait); toast('Telegram activado ✓', 'ok'); fillTelegram(); return true; }
+        } catch (e) { const st = $('#tgState'); if (st) st.textContent = `No se pudo revisar: ${e.message}`; }
+        if (tries >= 40) { clearInterval(tgWait); const st = $('#tgState'); if (st) st.textContent = 'No llegó la confirmación. Abre el bot, toca Iniciar y luego "Ya lo toqué".'; }
+        return false;
+      };
+      tgWait = setInterval(() => { if (!$('#tgBody')) clearInterval(tgWait); else check(); }, 4000);
+      $('#tgCheck').addEventListener('click', async () => { if (!(await check())) toast('Todavía no llega: en Telegram toca Iniciar en el bot', 'err'); });
+      $('#tgCancel').addEventListener('click', () => fillTelegram());
+    });
+    return;
+  }
+  const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, ...(cur.events || {}) };
+  box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${cur.chat_name ? ` para <b>${esc(cur.chat_name)}</b>` : ''}. Avisar de:</p>
+    ${PUSH_EVENTS.map(([k, l]) => `<label class="check"><input type="checkbox" class="tgEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}
+    <div class="row gap wrap"><button class="btn" id="tgTest">Enviar prueba</button><button class="btn ghost" id="tgOff">Desactivar</button></div>`;
+  $$('.tgEv', box).forEach((el) => el.addEventListener('change', async () => {
+    const events = Object.fromEntries($$('.tgEv', box).map((x) => [x.dataset.k, x.checked]));
+    try { blockInPreview(); await sync.rpc('pos_telegram_set_events', { p_events: events }); toast('Guardado', 'ok'); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo guardar: ${e.message}`, 'err'); }
+  }));
+  $('#tgTest').addEventListener('click', async () => {
+    const b = $('#tgTest'); b.disabled = true; b.textContent = 'Enviando…';
     try {
-      blockInPreview();
-      await sync.rpc('pos_whatsapp_set', { p_phone: phone, p_apikey: key || null, p_events: events() });
-      toast(cur ? 'WhatsApp actualizado' : 'WhatsApp activado: envía una prueba para confirmar', 'ok');
-      fillWhatsApp();
-    } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo guardar: ${e.message}`, 'err'); }
-  });
-  $('#waTest')?.addEventListener('click', async () => {
-    const b = $('#waTest'); b.disabled = true; b.textContent = 'Enviando…';
-    try {
-      const r = await sync.callFunction('push-notify', { test: true, channel: 'whatsapp' });
-      if (r.wa_sent) toast('Prueba enviada a tu WhatsApp: debe llegar en unos segundos', 'ok');
-      else toast(`No se pudo enviar por WhatsApp${r.errors?.length ? `: ${r.errors[0]}` : ''}. Revisa el número y la APIKEY.`, 'err');
+      const r = await sync.callFunction('push-notify', { test: true, channel: 'telegram' });
+      if (r.tg_sent) toast('Prueba enviada a tu Telegram: debe llegar en unos segundos', 'ok');
+      else { toast(`No se pudo enviar por Telegram${r.errors?.length ? `: ${r.errors[0]}` : ''}`, 'err'); fillTelegram(); }
     } catch (e) { toast(`No se pudo enviar: ${e.message}`, 'err'); }
     b.disabled = false; b.textContent = 'Enviar prueba';
   });
-  $('#waOff')?.addEventListener('click', async () => {
-    if (!confirm('¿Dejar de recibir avisos por WhatsApp?')) return;
-    try { blockInPreview(); await sync.rpc('pos_whatsapp_clear'); toast('WhatsApp desactivado', 'ok'); fillWhatsApp(); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo: ${e.message}`, 'err'); }
+  $('#tgOff').addEventListener('click', async () => {
+    if (!confirm('¿Dejar de recibir avisos por Telegram?')) return;
+    try { blockInPreview(); await sync.rpc('pos_telegram_clear'); toast('Telegram desactivado', 'ok'); fillTelegram(); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo: ${e.message}`, 'err'); }
   });
 }
 
@@ -4443,5 +4575,6 @@ document.addEventListener('error', (e) => {
     priceNotices(before);
   });
   renderSyncBadge(sync.status);
+  noticeBadge();
   setupUpdates();
 })();
