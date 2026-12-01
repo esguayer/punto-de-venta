@@ -937,6 +937,38 @@ function perishablesModal() {
   }));
 }
 
+// Aviso en la parte de abajo (solo en escritorio) cuando llega de otro dispositivo un cambio
+// en el precio de un perecedero o en el valor del dólar. Se queda hasta que lo cierren.
+const priceSnapshot = () => ({
+  ready: S.products.length > 0,
+  bulk: new Map(bulkProducts().map((p) => [p.id, Number(p.price)])),
+  usd: Number(usdRate()?.value?.rate) || 0,
+});
+function priceNotices(before) {
+  if (!before.ready || !isDesktop()) return;
+  const lines = [];
+  for (const p of bulkProducts()) {
+    const old = before.bulk.get(p.id);
+    if (old === undefined || old === Number(p.price)) continue;
+    const who = S.changes.filter((c) => c.product_id === p.id && c.field === 'price').sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0]?.user_name;
+    lines.push({ ico: 'leaf', text: `<b>${esc(p.name)}</b>: ${fmt(old)} → <b>${fmt(p.price)}</b>/kg`, who });
+  }
+  const fx = usdRate();
+  const rate = Number(fx?.value?.rate) || 0;
+  if (before.usd && rate && rate !== before.usd) lines.push({ ico: 'dollar', text: `<b>Dólar</b>: ${fmt(before.usd)} → <b>${fmt(rate)}</b>`, who: fx.user_name });
+  if (!lines.length) return;
+  let box = $('#priceNotices');
+  if (!box) { box = document.createElement('div'); box.id = 'priceNotices'; document.body.append(box); }
+  const el = document.createElement('div');
+  el.className = 'price-notice';
+  el.innerHTML = `<div class="grow"><small class="muted">Cambio de precio · ${timeOf(new Date().toISOString())}</small>
+    ${lines.map((l) => `<div><i class="ic ic-${l.ico}"></i> ${l.text}${l.who ? ` <small class="muted">· ${esc(l.who)}</small>` : ''}</div>`).join('')}</div>
+    <button class="pn-x" title="Cerrar" aria-label="Cerrar"><i class="ic ic-x"></i></button>`;
+  $('button', el).addEventListener('click', () => el.remove());
+  box.append(el);
+  while (box.children.length > 4) box.firstElementChild.remove();
+}
+
 // ---------- TORTILLA ----------
 // La tortilla llega en varias entregas durante el día: cada una se anota con sus kilos y su precio por kilo
 // (tortilla_receipts). "Pagar toda la tortilla" junta las entregas pendientes en una orden de compra recibida
@@ -2447,7 +2479,7 @@ function poModal(order, opts = {}) {
       <div class="row gap end wrap">
         ${opts.back ? '<button class="btn ghost" id="poBack"><i class="ic ic-arrow-left"></i> Volver a la ficha</button>' : ''}
         <button class="btn ghost" data-action="close">Cerrar</button>
-        ${!locked ? '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>' + (isNew ? '<button class="btn danger ghost" id="poCancel">Descartar</button>' : '<button class="btn danger ghost" id="poCancel">Cancelar orden</button>') + '<button class="btn" id="poSave">Guardar borrador</button><button class="btn" id="poSend">Marcar enviada</button><button class="btn primary" id="poReceive">Recibir mercancía</button>' : '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>'}
+        ${!locked ? '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>' + (isNew ? '<button class="btn danger ghost" id="poCancel">Descartar</button>' : '<button class="btn danger ghost" id="poCancel">Cancelar orden</button>') + '<button class="btn" id="poSave">Guardar borrador</button><button class="btn primary" id="poReceive">Recibir mercancía</button>' : '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>'}
       </div>`, { wide: true });
     $('#poBack', m)?.addEventListener('click', () => opts.back());
     $('#poTicketDisc', m)?.addEventListener('click', () => {
@@ -2576,7 +2608,6 @@ function poModal(order, opts = {}) {
       if (status === 'received' && isAdmin()) { const low = lowMarginLines(o); if (low.length) lowMarginModal(o, low); }
     };
     $('#poSave', m)?.addEventListener('click', () => { sync2(); persist('draft'); });
-    $('#poSend', m)?.addEventListener('click', () => { sync2(); persist('sent'); });
     $('#poCancel', m)?.addEventListener('click', () => {
       if (confirm(isNew ? '¿Descartar esta orden? No se guardará nada.' : '¿Cancelar esta orden? No afecta existencias ni costos.')) persist('cancelled');
     });
@@ -4405,7 +4436,12 @@ document.addEventListener('error', (e) => {
     }
     if (m === 'ok') pushRefresh();
   });
-  sync.onData(async () => { if ($('#modal').classList.contains('hidden')) await refresh(); else await loadAll(); lastMode = accessMode(); });
+  sync.onData(async () => {
+    const before = priceSnapshot();
+    if ($('#modal').classList.contains('hidden')) await refresh(); else await loadAll();
+    lastMode = accessMode();
+    priceNotices(before);
+  });
   renderSyncBadge(sync.status);
   setupUpdates();
 })();
