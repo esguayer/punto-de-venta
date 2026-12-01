@@ -3666,6 +3666,72 @@ function fillQuickCountSettings() {
   $$('[data-qcs-down]', box).forEach((b) => b.addEventListener('click', () => move(Number(b.dataset.qcsDown), 1)));
 }
 
+// Productos sin uso: nunca se han vendido ni han tenido movimientos de inventario (existencia inicial, compras,
+// ajustes o conteos). Desde Ajustes el administrador elige cuáles eliminar; se marcan como eliminados igual que
+// el botón Eliminar del producto (se pueden recuperar en la base de datos) y sus fotos se conservan.
+function unusedProducts() {
+  const used = new Set(S.movements.map((m) => m.product_id));
+  for (const s of S.sales) for (const i of s.items || []) if (i.product_id) used.add(i.product_id);
+  return S.products.filter((p) => !used.has(p.id)).sort(byName);
+}
+function viewUnusedSection() {
+  if (!isAdmin()) return '';
+  const n = unusedProducts().length;
+  return `<section class="card"><h3>Productos sin uso</h3>
+    <p class="muted"><small>Productos que nunca se han vendido ni han tenido movimientos de inventario (existencia inicial, compras, ajustes o conteos). Revisa la lista y elimina los que ya no manejas.</small></p>
+    <button class="btn" data-action="unused-products" ${n ? '' : 'disabled'}>${n ? `Ver ${n} producto(s) sin uso` : 'Todos los productos se han usado'}</button>
+  </section>`;
+}
+function unusedModal(sel = new Set(), q = '') {
+  const all = unusedProducts();
+  sel = new Set([...sel].filter((id) => all.some((p) => p.id === id)));
+  openModal(`<h2>Productos sin uso <small class="muted">· ${all.length}</small></h2>
+    <p class="muted"><small>Nunca se han vendido ni han tenido movimientos de inventario. Marca los que ya no manejas y elimínalos.</small></p>
+    <div class="row gap wrap un-tools"><input type="search" id="unQ" placeholder="Buscar por nombre, categoría o código…" value="${esc(q)}" autocomplete="off">
+      <button class="btn sm" id="unAll">Marcar los que se ven</button><button class="btn sm ghost" id="unNone">Desmarcar los que se ven</button></div>
+    <div class="un-list">${all.map((p) => `<label class="un-row" data-name="${esc(norm(`${p.name} ${p.category || ''} ${p.barcode || ''} ${p.sku || ''}`))}">
+        <input type="checkbox" class="unChk" data-id="${p.id}" ${sel.has(p.id) ? 'checked' : ''}>
+        <span class="un-ph">${imgTag(p, 'un-img') || '<i class="ic ic-box"></i>'}</span>
+        <span class="grow"><b>${esc(p.name)}</b><br><small class="muted">${esc(p.category || 'Sin categoría')} · ${fmt(p.price)}${p.unit === 'kg' ? '/kg' : ''}${p.barcode ? ` · ${esc(p.barcode)}` : ''}${p.created_at ? ` · creado ${dateTime(p.created_at)}` : ''}</small></span>
+      </label>`).join('')}</div>
+    <p class="muted" id="unEmpty" hidden>Ningún producto coincide con la búsqueda.</p>
+    <div class="row gap end wrap"><span class="grow muted" id="unCount"></span><button class="btn ghost" data-action="close">Cerrar</button>
+      <button class="btn danger" id="unDel" disabled>Eliminar seleccionados</button></div>`, { wide: true });
+  const m = $('#modal');
+  const rows = $$('.un-row', m);
+  const upd = () => {
+    const n = $$('.unChk', m).filter((c) => c.checked).length;
+    $('#unCount').textContent = n ? `${n} seleccionado(s)` : '';
+    $('#unDel').disabled = !n;
+    $('#unDel').textContent = n ? `Eliminar ${n} producto(s)` : 'Eliminar seleccionados';
+    rows.forEach((r) => r.classList.toggle('on', $('input', r).checked));
+  };
+  const filter = () => {
+    const t = norm($('#unQ').value.trim());
+    rows.forEach((r) => { r.hidden = !!t && !r.dataset.name.includes(t); });
+    $('#unEmpty').hidden = rows.some((r) => !r.hidden);
+  };
+  const shown = () => rows.filter((r) => !r.hidden).map((r) => $('input', r));
+  $('#unQ').addEventListener('input', filter);
+  $('#unAll').addEventListener('click', () => { shown().forEach((c) => { c.checked = true; }); upd(); });
+  $('#unNone').addEventListener('click', () => { shown().forEach((c) => { c.checked = false; }); upd(); });
+  $('.un-list', m).addEventListener('change', upd);
+  $('#unDel').addEventListener('click', async () => {
+    const ids = $$('.unChk', m).filter((c) => c.checked).map((c) => c.dataset.id);
+    const list = ids.map(product).filter(Boolean);
+    if (!list.length) return;
+    const names = list.slice(0, 8).map((p) => `• ${p.name}`).join('\n') + (list.length > 8 ? `\n… y ${list.length - 8} más` : '');
+    if (!confirm(`¿Eliminar ${list.length} producto(s)?\n\n${names}\n\nDejarán de aparecer en todos los dispositivos.`)) return;
+    const q = $('#unQ').value;
+    try {
+      await saveMany(list.map((p) => ['products', { ...p, deleted: true }]));
+      toast(`${list.length} producto(s) eliminados`, 'ok');
+      if (unusedProducts().length) unusedModal(new Set(), q); else closeModal();
+    } catch (e) { if (!(e instanceof PreviewBlocked)) toast(`No se pudo eliminar: ${e.message}`, 'err'); }
+  });
+  filter(); upd();
+}
+
 // ---------- AJUSTES ----------
 function viewSettings() {
   const st = sync.status;
@@ -3680,6 +3746,7 @@ function viewSettings() {
 
     ${viewThemeSection()}
     ${viewQuickCountSection()}
+    ${viewUnusedSection()}
     ${viewAppSection()}
 
     ${viewScaleSection()}
@@ -4104,6 +4171,7 @@ const actions = {
   'price-notices': () => noticesModal(),
   'tortilla': () => tortillaModal(),
   'quick-count': () => quickCountModal(),
+  'unused-products': () => (isAdmin() ? unusedModal() : toast('Solo el administrador puede hacer esto', 'err')),
   'day-go': () => { closeModal(); S.view = 'day'; render(); window.scrollTo(0, 0); },
   'shortcuts': () => shortcutsModal(),
   'debts': () => debtsModal(),
