@@ -2,7 +2,7 @@ import * as db from './db.js';
 import * as sync from './sync.js';
 import * as imp from './importer.js';
 import { VAPID_PUBLIC_KEY } from './config.js';
-import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG } from './themes.js';
+import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG, saleDoneSVG } from './themes.js';
 import qrcode from './qrcode.js';
 
 // ---------- utilidades ----------
@@ -840,7 +840,7 @@ function ticketHtml(sale) {
   </div>`;
 }
 function ticketModal(sale) {
-  openModal(`<div class="center"><div class="big-icon ok"><i class="ic ic-check"></i></div><h2>Venta registrada</h2>
+  openModal(`<div class="center"><div class="sale-done">${saleDoneSVG('sale-done-art')}</div><h2>Venta registrada</h2>
     ${sale.change_given ? `<p class="change">Cambio: <b>${fmt(sale.change_given)}</b></p>` : ''}</div>
     ${ticketHtml(sale)}
     <div class="row gap end" id="ticketDone"><button class="btn" data-action="print-ticket" data-id="${sale.id}"><i class="ic ic-printer"></i> Imprimir ${sc('Ctrl+P')}</button><button class="btn primary" data-action="close" id="tkNew">Nueva venta ${sc('Enter')}</button></div>`);

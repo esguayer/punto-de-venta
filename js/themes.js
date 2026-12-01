@@ -190,3 +190,41 @@ export function themeVars(key) {
   return { '--primary': p, '--primary-d': d, '--primary-l': l, '--primary-xl': xl, '--primary-ring': ring, '--top-bg': t.top, '--band': bandCache[key], '--band-size': t.bandSize || '240px 48px', '--strip': strip };
 }
 export const THEME_VAR_NAMES = ['--primary', '--primary-d', '--primary-l', '--primary-xl', '--primary-ring', '--top-bg', '--band', '--band-size', '--strip'];
+
+// Capibara feliz en su caja registradora, con palomita: se muestra al registrar una venta
+export function saleDoneSVG(cls = '') {
+  return `<svg class="${cls}" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <ellipse cx="256" cy="470" rx="190" ry="16" fill="#000" fill-opacity=".12"/>
+  <g class="sd-capy">
+    <ellipse cx="160" cy="104" rx="28" ry="21" fill="${FUR_D}" stroke="${INK}" stroke-width="9"/>
+    <ellipse cx="352" cy="104" rx="28" ry="21" fill="${FUR_D}" stroke="${INK}" stroke-width="9"/>
+    <path d="M176 92H336Q386 92 386 150V300H126V150Q126 92 176 92Z" fill="${FUR}" stroke="${INK}" stroke-width="10" stroke-linejoin="round"/>
+    <path d="M150 118Q256 100 362 118" stroke="${FUR_D}" stroke-width="9" fill="none" stroke-linecap="round" stroke-opacity=".55"/>
+    <ellipse cx="160" cy="222" rx="24" ry="14" fill="#f08a7a" fill-opacity=".85"/>
+    <ellipse cx="352" cy="222" rx="24" ry="14" fill="#f08a7a" fill-opacity=".85"/>
+    <path d="M186 184Q206 162 226 184M286 184Q306 162 326 184" stroke="#2b1a0d" stroke-width="10" fill="none" stroke-linecap="round"/>
+    <rect x="180" y="200" width="152" height="104" rx="46" fill="${SNOUT}"/>
+    <path d="M216 212Q256 198 296 212Q296 232 256 234Q216 232 216 212Z" fill="#2b1a0d"/>
+    <path d="M238 214V224M274 214V224" stroke="#8a5a3a" stroke-width="6" stroke-linecap="round"/>
+    <path d="M222 252Q256 296 290 252Z" fill="#7f1d1d" stroke="#2b1a0d" stroke-width="7" stroke-linejoin="round"/>
+    <path d="M238 266Q256 282 274 266" fill="#fb7185"/>
+  </g>
+  <path d="M104 296H408L436 446Q438 458 426 458H86Q74 458 76 446Z" fill="#fbbf24" stroke="#92400e" stroke-width="10" stroke-linejoin="round"/>
+  <rect x="80" y="414" width="352" height="44" rx="10" fill="#f59e0b" stroke="#92400e" stroke-width="10"/>
+  <rect x="226" y="430" width="60" height="12" rx="6" fill="#92400e"/>
+  <g fill="#fff7ed" stroke="#b45309" stroke-width="4">
+    <rect x="236" y="320" width="34" height="24" rx="6"/><rect x="280" y="320" width="34" height="24" rx="6"/><rect x="324" y="320" width="34" height="24" rx="6"/>
+    <rect x="240" y="354" width="34" height="24" rx="6"/><rect x="284" y="354" width="34" height="24" rx="6"/><rect x="328" y="354" width="34" height="24" rx="6"/>
+  </g>
+  <rect x="368" y="320" width="34" height="58" rx="6" fill="#16a34a" stroke="#14532d" stroke-width="4"/>
+  <rect x="112" y="314" width="108" height="62" rx="10" fill="#1f2937" stroke="#92400e" stroke-width="8"/>
+  <path d="M168 326v40M178 334q-10-8-20 0q-6 8 4 12l12 4q10 4 4 12q-10 8-20 0" stroke="#4ade80" stroke-width="6" fill="none" stroke-linecap="round"/>
+  <ellipse cx="196" cy="298" rx="34" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
+  <ellipse cx="316" cy="298" rx="34" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
+  <path d="M184 292v10M196 290v12M208 292v10M304 292v10M316 290v12M328 292v10" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>
+  <g class="sd-check">
+    <circle cx="420" cy="108" r="78" fill="#16a34a" stroke="#fff" stroke-width="12"/>
+    <path d="M382 110L408 136L460 84" stroke="#fff" stroke-width="20" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>`;
+}

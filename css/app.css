@@ -171,6 +171,14 @@ details ul { max-height: 220px; overflow: auto; font-size: .85rem; }
 .change { font-size: 1.2rem; }
 .big-icon { color: var(--primary); margin: 4px 0 8px; }
 .big-icon .ic { width: 56px; height: 56px; }
+/* Venta registrada: el capibara feliz en su caja, con palomita */
+.sale-done { display: inline-block; margin: 0 0 4px; }
+.sale-done-art { width: 132px; height: 132px; display: block; overflow: visible; }
+.sale-done-art .sd-capy { transform-box: fill-box; transform-origin: 50% 100%; animation: sd-hop .5s ease-out .05s both; }
+.sale-done-art .sd-check { transform-box: fill-box; transform-origin: 50% 50%; animation: sd-pop .45s cubic-bezier(.3, 1.6, .5, 1) .25s both; }
+@keyframes sd-hop { 0% { transform: translateY(14px); } 60% { transform: translateY(-8px); } 100% { transform: translateY(0); } }
+@keyframes sd-pop { 0% { transform: scale(0); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .sale-done-art .sd-capy, .sale-done-art .sd-check { animation: none; } }
 .big-icon.ok { color: var(--ok); } .big-icon.err { color: var(--danger); } .big-icon.muted { color: var(--muted); }
 .btn .ic { width: 1.15em; height: 1.15em; }
 .btn.icon .ic { width: 22px; height: 22px; }
