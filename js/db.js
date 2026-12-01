@@ -71,10 +71,31 @@ async function run(stores, mode, fn) {
   });
 }
 
+// Columnas "not null" con valor por defecto en schema.sql: si un registro viejo no las trae
+// se manda el valor por defecto (un null hace que Supabase rechace el lote y se trabe la cola).
+const DEFAULTS = {
+  products: { perishable: false },
+  customers: { frequent: false, active: true },
+  sales: { items: [] },
+  purchase_orders: { items: [] },
+  sale_returns: { items: [], amount: 0 },
+  cash_sessions: { status: 'open' },
+  cash_movements: { kind: 'manual' },
+  debt_moves: { kind: 'money' },
+  tortilla_receipts: { price: 0, amount: 0 },
+  stock_counts: { expected: 0, difference: 0 },
+  purchase_inbox: { source: 'telegram', status: 'new' },
+};
+
 export function normalize(table, rec) {
   const out = {};
+  const defs = DEFAULTS[table] || {};
   // Vacíos en fechas/ids se mandan como null (Postgres no acepta '' en uuid/timestamptz)
-  for (const c of COLUMNS[table]) out[c] = rec[c] === undefined || (rec[c] === '' && /_date$|_at$|_id$/.test(c)) ? null : rec[c];
+  for (const c of COLUMNS[table]) {
+    out[c] = rec[c] === undefined || (rec[c] === '' && /_date$|_at$|_id$/.test(c)) ? null : rec[c];
+    if (out[c] === null && c in defs) out[c] = Array.isArray(defs[c]) ? [] : defs[c];
+  }
+  if (out.deleted === null) out.deleted = false;
   return out;
 }
 
