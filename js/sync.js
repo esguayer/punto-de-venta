@@ -50,6 +50,16 @@ export async function privateFile(bucket, path) {
   if (!r.ok) throw new Error(r.status === 404 || r.status === 400 ? 'La foto ya no existe (se borró por antigüedad)' : `No se pudo descargar la foto (${r.status})`);
   return r.blob();
 }
+// Sube un archivo a un bucket privado (p. ej. la foto de un ticket tomada en la app). No reemplaza uno existente.
+export async function uploadPrivateFile(bucket, path, blob, timeoutMs = 20000) {
+  if (!navigator.onLine) throw new Error('Sin conexión a internet');
+  return api(`/storage/v1/object/${bucket}/${path.split('/').map(encodeURIComponent).join('/')}`, {
+    method: 'POST',
+    headers: { 'Content-Type': blob.type || 'image/jpeg', 'x-upsert': 'false' },
+    body: blob,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
 export const userId = () => status.userId;
 
 function jwtSub(token) {

@@ -546,6 +546,8 @@ h3 kbd.sc { font-weight: 500; }
 /* Productos pendientes de alta (tickets con IA) */
 .badge.pend { background: #fef3c7; color: #92400e; font-weight: 600; }
 .po-pend { margin-bottom: 4px; }
+/* Líneas del ticket ignoradas: se ven tachadas y no cuentan en el total */
+.po-ign td { color: var(--muted, #6b7280); }
 .nav button { position: relative; }
 .nav-count { position: absolute; top: 4px; right: calc(50% - 22px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #fff; font-size: .68rem; font-weight: 700; line-height: 18px; text-align: center; }
 

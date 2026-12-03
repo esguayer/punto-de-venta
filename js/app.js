@@ -2545,7 +2545,7 @@ function productOptions(selected, { allowNew = false, allowIgnore = false } = {}
 // Subtotal, descuento global (porcentaje o monto) y total de una orden de compra.
 // factor: proporción que se paga de cada peso del subtotal (para repartir el descuento en los costos).
 function poTotals(o) {
-  const subtotal = r2((o.items || []).reduce((t, i) => t + num(i.qty) * num(i.cost), 0));
+  const subtotal = r2((o.items || []).reduce((t, i) => (isIgnoredLine(i) ? t : t + num(i.qty) * num(i.cost)), 0));
   const v = Math.max(0, num(o.discount_value));
   const discount = o.discount_type === 'amount' ? r2(Math.min(subtotal, v)) : r2((subtotal * Math.min(100, v)) / 100);
   const total = r2(subtotal - discount);
@@ -2634,25 +2634,25 @@ function poModal(order, opts = {}) {
       ${opts.fromTicket && !locked ? `<div class="info"><i class="ic ic-sparkles"></i> <span>Orden creada desde el ticket. Si el proveedor dio <b>descuento</b>, aplícalo abajo; después usa <b>Recibir mercancía</b> para sumar al inventario${pendingLines(o).length ? ' (cuando ya no haya pendientes)' : ''}, o <b>Guardar</b> para recibirla más tarde.</span>
         ${opts.fromTicket.total > 0 && !tt.discount && tt.subtotal - opts.fromTicket.total > 0.5 ? `<button type="button" class="btn sm" id="poTicketDisc">Aplicar la diferencia con el ticket como descuento: ${fmt(r2(tt.subtotal - opts.fromTicket.total))}</button>` : ''}</div>` : ''}
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th><th></th></tr></thead>
-      <tbody>${o.items.map((i, idx) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}">
-        <td>${(i.product_id && !changing.has(idx)) || locked ? `${esc(i.name)}${isPendingLine(i) ? ' <span class="badge pend">Pendiente</span>' : ''}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}${i.ticket_name && i.ticket_name !== i.name ? `<br><small class="muted">ticket: ${esc(i.ticket_name)}</small>` : ''}
-            ${!locked && i.product_id ? `<button type="button" class="btn sm ghost poChange" data-idx="${idx}" title="Elegir otro producto para este renglón">Cambiar</button>` : ''}`
-          : `${isPendingLine(i) ? `<div class="po-pend"><span class="badge pend">Pendiente de alta</span> <b>${esc(i.name)}</b> <small class="muted">(así venía en el ticket)</small></div>` : ''}
+      <tbody>${o.items.map((i, idx) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}${isIgnoredLine(i) ? ' po-ign' : ''}">
+        <td>${((i.product_id || isPerishLine(i) || isIgnoredLine(i)) && !changing.has(idx)) || locked ? `${isIgnoredLine(i) ? `<s>${esc(i.name)}</s> <span class="badge">Ignorado</span>` : esc(i.name)}${isPendingLine(i) ? ' <span class="badge pend">Pendiente</span>' : ''}${isPerishLine(i) ? ' <span class="badge"><i class="ic ic-leaf"></i> Perecederos · no suma inventario</span>' : ''}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}${i.ticket_name && i.ticket_name !== i.name ? `<br><small class="muted">ticket: ${esc(i.ticket_name)}</small>` : ''}
+            ${!locked && (i.product_id || isPerishLine(i) || isIgnoredLine(i)) ? `<button type="button" class="btn sm ghost poChange" data-idx="${idx}" title="Elegir otro producto para este renglón">Cambiar</button>` : ''}`
+          : `${isPendingLine(i) ? `<div class="po-pend"><span class="badge pend">Pendiente de alta</span> <b>${esc(i.name)}</b> <small class="muted">(así venía en el ticket)</small>${o.source === 'ai_ticket' ? `<button type="button" class="btn sm ghost poToLine" data-line="perishable" data-idx="${idx}"><i class="ic ic-leaf"></i> Perecederos</button><button type="button" class="btn sm ghost poToLine" data-line="ignored" data-idx="${idx}">Ignorar</button>` : ''}</div>` : ''}
             ${changing.has(idx) ? `<div class="po-pend"><span class="badge">Cambiando</span> <b>${esc(i.name)}</b>${i.ticket_name && i.ticket_name !== i.name ? ` <small class="muted">(ticket: ${esc(i.ticket_name)})</small>` : ''}
-              <button type="button" class="btn sm ghost poChangeNo" data-idx="${idx}">Cancelar</button>${o.source === 'ai_ticket' || i.ticket_name ? `<button type="button" class="btn sm ghost poToPending" data-idx="${idx}">⏳ Dejar pendiente</button>` : ''}</div>` : ''}
+              <button type="button" class="btn sm ghost poChangeNo" data-idx="${idx}">Cancelar</button>${o.source === 'ai_ticket' || i.ticket_name ? `<button type="button" class="btn sm ghost poToPending" data-idx="${idx}">⏳ Dejar pendiente</button><button type="button" class="btn sm ghost poToLine" data-line="perishable" data-idx="${idx}"><i class="ic ic-leaf"></i> Perecederos</button><button type="button" class="btn sm ghost poToLine" data-line="ignored" data-idx="${idx}">Ignorar</button>` : ''}</div>` : ''}
             ${catalogSearchBox(idx, 'poFind', isPendingLine(i) || changing.has(idx) ? 'Busca el producto correcto: nombre, código de barras o SKU…' : 'Buscar por nombre, SKU o código de barras…')}
             ${isPendingLine(i) || changing.has(idx) ? `<div class="rv-sugg">${matchProducts(i.ticket_name || i.name, 4).filter((x) => x.score >= 0.35 && x.p.id !== i.product_id).slice(0, 3).map((x) => `<button type="button" class="chip poPick" data-idx="${idx}" data-pick="${x.p.id}">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}
               ${isPendingLine(i) && can('products_edit') ? `<button type="button" class="btn sm poCreate" data-idx="${idx}"><i class="ic ic-plus-circle"></i> Crear producto</button>` : ''}</div>` : ''}`}</td>
-        <td class="r"><input class="poQty num" data-idx="${idx}" value="${i.qty}" inputmode="decimal" ${locked ? 'disabled' : ''}></td>
-        <td class="r"><input class="poCost num" data-idx="${idx}" value="${i.cost}" inputmode="decimal" ${locked ? 'disabled' : ''}></td>
-        ${showNet ? `<td class="r"><small class="muted poNet" data-idx="${idx}">${fmt(num(i.cost) * tt.factor)}</small></td>` : ''}
-        <td class="r poImp" data-idx="${idx}">${fmt(num(i.qty) * num(i.cost))}</td>
+        <td class="r"><input class="poQty num" data-idx="${idx}" value="${i.qty}" inputmode="decimal" ${locked || isIgnoredLine(i) ? 'disabled' : ''}></td>
+        <td class="r"><input class="poCost num" data-idx="${idx}" value="${i.cost}" inputmode="decimal" ${locked || isIgnoredLine(i) ? 'disabled' : ''}></td>
+        ${showNet ? `<td class="r"><small class="muted poNet" data-idx="${idx}">${isIgnoredLine(i) ? '' : fmt(num(i.cost) * tt.factor)}</small></td>` : ''}
+        <td class="r poImp" data-idx="${idx}">${isIgnoredLine(i) ? `<s class="muted">${fmt(num(i.qty) * num(i.cost))}</s>` : fmt(num(i.qty) * num(i.cost))}</td>
         <td>${locked ? '' : `<button class="btn sm ghost poDel" data-idx="${idx}"><i class="ic ic-x"></i></button>`}</td></tr>`).join('')}</tbody></table></div>
       ${locked ? '' : `<button class="btn sm" id="poAdd">+ Agregar producto</button>
 `}
       <div class="po-totals">
         ${pendingLines(o).length && !locked ? `<p class="warn"><i class="ic ic-alert"></i> ${pendingLines(o).length} producto(s) pendiente(s) de dar de alta. ${can('products_edit') ? 'Elige una sugerencia, búscalo o usa <b>Crear producto</b>; luego guarda o recibe la orden.' : 'El administrador ya fue avisado; la orden se podrá recibir cuando estén dados de alta.'}</p>` : ''}
-        <div class="po-line"><span>Subtotal <small class="muted">(${o.source === 'tortilla' ? `${o.items.length} entrega(s) de tortilla` : `${o.items.filter((i) => i.product_id).length} productos`}${pendingLines(o).length ? ` + ${pendingLines(o).length} pendiente(s)` : ''})</small></span><b id="poSub">${fmt(tt.subtotal)}</b></div>
+        <div class="po-line"><span>Subtotal <small class="muted">(${o.source === 'tortilla' ? `${o.items.length} entrega(s) de tortilla` : `${o.items.filter((i) => i.product_id).length} productos`}${pendingLines(o).length ? ` + ${pendingLines(o).length} pendiente(s)` : ''}${o.items.filter(isPerishLine).length ? ` + ${o.items.filter(isPerishLine).length} perecedero(s)` : ''}${o.items.filter(isIgnoredLine).length ? ` · ${o.items.filter(isIgnoredLine).length} ignorada(s), no cuentan` : ''})</small></span><b id="poSub">${fmt(tt.subtotal)}</b></div>
         ${locked && !tt.discount ? '' : `<div class="po-line"><span class="row gap">Descuento global
           <select id="poDiscType" ${locked ? 'disabled' : ''}><option value="pct" ${o.discount_type === 'pct' ? 'selected' : ''}>%</option><option value="amount" ${o.discount_type === 'amount' ? 'selected' : ''}>$</option></select>
           <input id="poDiscVal" class="num" inputmode="decimal" value="${num(o.discount_value) || ''}" placeholder="0" ${locked ? 'disabled' : ''}></span>
@@ -2692,7 +2692,8 @@ function poModal(order, opts = {}) {
       else {
         if (it.pending && !it.ticket_name) it.ticket_name = it.name;
         const prev = it.product_id ? it.name : '';
-        it.product_id = p.id; it.name = p.name; it.pending = false;
+        if (it.line && !it.ticket_name) it.ticket_name = it.name;
+        it.product_id = p.id; it.name = p.name; it.pending = false; delete it.line;
         if (!num(it.cost)) it.cost = p.cost || 0;
         if (prev && prev !== p.name) toast(`Cambiado: ${prev} → ${p.name}`, 'ok');
       }
@@ -2706,8 +2707,15 @@ function poModal(order, opts = {}) {
     $$('.poToPending', m).forEach((el) => el.addEventListener('click', () => {
       const it = o.items[el.dataset.idx];
       sync2(); changing.clear();
-      it.name = it.ticket_name || it.name; it.product_id = ''; it.pending = true;
+      it.name = it.ticket_name || it.name; it.product_id = ''; it.pending = true; delete it.line;
       toast('El renglón quedó pendiente; al guardar se avisa al administrador', 'ok');
+      draw();
+    }));
+    // Ticket: el renglón pasa a perecederos (cuenta en el gasto, no en el inventario) o a ignorado (tachado, no cuenta)
+    $$('.poToLine', m).forEach((el) => el.addEventListener('click', () => {
+      const it = o.items[el.dataset.idx];
+      sync2(); changing.clear();
+      it.name = it.ticket_name || it.name; it.product_id = ''; it.pending = false; it.line = el.dataset.line;
       draw();
     }));
     $$('.poPick', m).forEach((el) => el.addEventListener('click', () => { const p = product(el.dataset.pick); if (p) assign(Number(el.dataset.idx), p); }));
@@ -2736,15 +2744,15 @@ function poModal(order, opts = {}) {
     $$('.poDel', m).forEach((el) => el.addEventListener('click', () => { o.items.splice(el.dataset.idx, 1); sync2(); draw(); }));
     $('#poAdd', m)?.addEventListener('click', () => {
       sync2();
-      if (!o.items.some((i) => !i.product_id)) o.items.push({ product_id: '', name: '', qty: 1, cost: 0 });
+      if (!o.items.some((i) => !i.product_id && !isPendingLine(i) && !i.line)) o.items.push({ product_id: '', name: '', qty: 1, cost: 0 });
       draw();
       $('.poFind:not([data-done])')?.focus();
     });
     $('#poPrint', m)?.addEventListener('click', () => { sync2(); printPO(o); });
     // Revisa la orden antes de guardarla (no aplica al cancelar)
     const validate = (forReceive = false) => {
-      o.items = o.items.filter((i) => (i.product_id || isPendingLine(i)) && num(i.qty) > 0);
-      if (!o.items.length) return 'Agrega al menos un producto';
+      o.items = o.items.filter((i) => (i.product_id || isPendingLine(i) || isPerishLine(i) || isIgnoredLine(i)) && num(i.qty) > 0);
+      if (!o.items.some((i) => !isIgnoredLine(i))) return 'Agrega al menos un producto';
       const nPend = pendingLines(o).length;
       if (forReceive && nPend) return `Hay ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'} de dar de alta: búscalo${nPend === 1 ? '' : 's'} o créalo${nPend === 1 ? '' : 's'} antes de recibir`;
       const t = poTotals(o);
@@ -2771,7 +2779,7 @@ function poModal(order, opts = {}) {
       o.subtotal = t.subtotal;
       o.discount_amount = t.discount;
       o.total = t.total;
-      for (const i of o.items) i.net_cost = Math.round(num(i.cost) * t.factor * 10000) / 10000;
+      for (const i of o.items) { if (isIgnoredLine(i)) delete i.net_cost; else i.net_cost = Math.round(num(i.cost) * t.factor * 10000) / 10000; }
       const pairs = [['purchase_orders', o]];
       if (status === 'received') {
         o.received_at = new Date().toISOString();
@@ -2779,7 +2787,9 @@ function poModal(order, opts = {}) {
         o.cash_session_id = cashPaid ? S.session.id : null;
         if (cashPaid) pairs.push(purchasePayment(o, cashPaid));
         const updateCost = $('#poUpdCost')?.checked ?? true;
+        // Solo los productos del catálogo suman inventario (los perecederos e ignorados del ticket no)
         for (const i of o.items) {
+          if (!i.product_id) continue;
           pairs.push(movement(i.product_id, num(i.qty), 'purchase', o.id, `Compra ${o.folio}`));
           const p = product(i.product_id);
           const c = r2(netCost(o, i));
@@ -2807,7 +2817,7 @@ function poModal(order, opts = {}) {
     const receiveModal = () => {
     const total = poTotals(o).total;
     openModal(`<h2>Recibir mercancía</h2>
-      <p>${o.items.length} producto(s) · total <b>${fmt(total)}</b>. Se sumarán al inventario${o.discount_prorate !== false && poTotals(o).discount ? ' y se actualizará su costo con el descuento repartido' : ' y se actualizará su costo'}.</p>
+      <p>${o.items.filter((i) => i.product_id).length} producto(s)${o.items.some(isPerishLine) ? ` + ${o.items.filter(isPerishLine).length} perecedero(s) que no suman inventario` : ''} · total <b>${fmt(total)}</b>. Se sumarán al inventario${o.discount_prorate !== false && poTotals(o).discount ? ' y se actualizará su costo con el descuento repartido' : ' y se actualizará su costo'}.</p>
       <label class="check"><input type="checkbox" id="poUpdCost" checked> Actualizar el costo de los productos con el de esta compra</label>
       ${cashPayHtml(total)}
       <div class="row gap end wrap"><button class="btn ghost" id="rcBack"><i class="ic ic-arrow-left"></i> Volver a la orden</button>
@@ -2873,7 +2883,7 @@ function printPO(o) {
   const sup = S.suppliers.find((s) => s.id === o.supplier_id);
   $('#printArea').innerHTML = `<div class="ticket po"><h3>${esc(S.settings.business_name)}</h3><h4>Orden de compra ${esc(o.folio || '(borrador)')}</h4>
     <p>Proveedor: ${esc(sup?.name || o.supplier_name || '—')}${o.expected_date ? ` · Entrega: ${esc(o.expected_date)}` : ''}</p>
-    <table><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo</th><th class="r">Importe</th></tr>${o.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="r">${i.qty}</td><td class="r">${fmt(i.cost)}</td><td class="r">${fmt(num(i.qty) * num(i.cost))}</td></tr>`).join('')}</table>
+    <table><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo</th><th class="r">Importe</th></tr>${o.items.map((i) => { const x = (v) => (isIgnoredLine(i) ? `<s>${v}</s>` : v); return `<tr><td>${x(esc(i.name))}${isIgnoredLine(i) ? ' (ignorado)' : isPerishLine(i) ? ' (perecederos)' : ''}</td><td class="r">${x(i.qty)}</td><td class="r">${x(fmt(i.cost))}</td><td class="r">${x(fmt(num(i.qty) * num(i.cost)))}</td></tr>`; }).join('')}</table>
     ${(() => { const t = poTotals(o); return t.discount ? `<p class="r">Subtotal ${fmt(t.subtotal)}<br>Descuento ${o.discount_type === 'pct' ? `${num(o.discount_value)}% ` : ''}−${fmt(t.discount)}</p>` : ''; })()}
     <p class="r"><b>Total ${fmt(poTotals(o).total)}</b></p><p>${esc(o.notes || '')}</p></div>`;
   window.print();
@@ -2966,7 +2976,8 @@ function ticketAIModal(ctx = {}) {
       const catalog = S.products.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', barcode: p.barcode || '' }));
       const suppliers = S.suppliers.map((s) => s.name);
       const res = await sync.callFunction('analyze-ticket', { image_base64: b64, media_type: 'image/jpeg', products: catalog, suppliers });
-      ticketReviewModal(res, ctx);
+      // Foto tomada aquí: se guarda con la orden (al continuar) igual que las que llegan por Telegram
+      ticketReviewModal(res, ctx.inbox ? ctx : { ...ctx, photoB64: b64 });
     } catch (e) {
       $('#tkStatus').innerHTML = `<p class="warn">No se pudo analizar: ${esc(e.message)}</p>`;
       $('#tkGo').disabled = false;
@@ -3114,22 +3125,30 @@ function bindCatalogSearch(scope, cls, onPick) {
 const MATCH_BADGE = {
   ai: ['ok', 'Elegido por la IA'],
   manual: ['ok', 'Elegido por ti'],
-  ignore: ['muted', 'Se ignorará esta línea'],
+  ignore: ['muted', 'Se ignora: su importe se resta del total del ticket y en la orden aparece tachada'],
+  perishable: ['ok', 'Perecedero: el gasto cuenta en la orden, pero no se suma nada al inventario'],
   pending: ['warn', 'Pendiente: no se eligió del catálogo. Elige una sugerencia o búscalo; si no existe, se avisa al administrador para que lo dé de alta'],
 };
 // Renglones de una orden que quedaron pendientes: el producto no está en el catálogo y lo da de alta el administrador
 const isPendingLine = (i) => i.pending && !i.product_id;
+// Renglones sin producto que vienen del ticket: perecederos (cuentan en el gasto, no en el inventario)
+// e ignorados (se ven tachados y no cuentan en el total)
+const isPerishLine = (i) => i.line === 'perishable' && !i.product_id;
+const isIgnoredLine = (i) => i.line === 'ignored' && !i.product_id;
 const pendingLines = (o) => (o.items || []).filter(isPendingLine);
 const pendingOrders = () => S.pos.filter((o) => (o.status === 'draft' || o.status === 'sent') && pendingLines(o).length);
 const pendingCount = () => pendingOrders().reduce((t, o) => t + pendingLines(o).length, 0);
 // Quién debe enterarse y resolverlos: el administrador y quien puede crear productos y manejar compras
 const seesPending = () => isAdmin() || (can('products_edit') && can('purchases'));
-function ticketLineOptions(selected, sugg) {
-  const ids = new Set(sugg.map((x) => x.p.id));
-  return `<option value="__ignore" ${selected === '__ignore' ? 'selected' : ''}>— Ignorar esta línea —</option>
-    <option value="__pending" ${selected === '__pending' ? 'selected' : ''}>⏳ Pendiente (sin elegir del catálogo)</option>
-    ${sugg.length ? `<optgroup label="Sugerencias por coincidencia">${sugg.map((x) => `<option value="${x.p.id}" ${x.p.id === selected ? 'selected' : ''}>${esc(x.p.name)} · ${Math.round(x.score * 100)}%</option>`).join('')}</optgroup>` : ''}
-    <optgroup label="Todo el catálogo">${S.products.filter((p) => !ids.has(p.id)).map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}</optgroup>`;
+// Menú de cada línea del ticket: el producto elegido (con las sugerencias o el buscador), pendiente, ignorar o perecederos.
+// Sin la lista de todo el catálogo: para eso están las sugerencias y el buscador.
+function ticketLineOptions(selected) {
+  const p = product(selected);
+  const opt = (v, label) => `<option value="${v}" ${selected === v ? 'selected' : ''}>${label}</option>`;
+  return `${p ? `<option value="${p.id}" selected>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>` : ''}
+    ${opt('__pending', '⏳ Pendiente (sin elegir del catálogo)')}
+    ${opt('__ignore', '— Ignorar esta línea —')}
+    ${opt('__perishable', '🌿 Perecederos (no suma inventario)')}`;
 }
 function ticketReviewModal(res, ctx = {}) {
   // Cada línea: lo que eligió la IA (si es un producto válido) queda elegido. Todo lo demás queda PENDIENTE hasta que
@@ -3142,7 +3161,6 @@ function ticketReviewModal(res, ctx = {}) {
     return { ...i, sugg, best, choice: ai ? ai.id : '__pending', how: ai ? 'ai' : 'pending' };
   });
   const supMatch = S.suppliers.find((s) => norm(s.name) === norm(res.supplier_name)) || S.suppliers.find((s) => res.supplier_name && (norm(s.name).includes(norm(res.supplier_name)) || norm(res.supplier_name).includes(norm(s.name))));
-  const sumLines = r2(lines.reduce((s, l) => s + num(l.quantity) * num(l.unit_cost), 0));
   openModal(`<h2>Revisa lo que leyó la IA</h2>
     <div class="form-grid">
       <label>Proveedor<select id="rvSup">${supMatch ? supplierOptions(supMatch.id) : `<option value="__newsup" selected>+ Crear "${esc(res.supplier_name || 'Proveedor')}"</option>${supplierOptions('')}`}</select></label>
@@ -3152,7 +3170,7 @@ function ticketReviewModal(res, ctx = {}) {
     <div class="table-wrap"><table class="table compact"><thead><tr><th>En el ticket</th><th>Producto en tu catálogo</th><th class="r">Cant.</th><th class="r">Costo unit.</th></tr></thead>
     <tbody>${lines.map((l, idx) => `<tr>
       <td><small>${esc(l.description)}</small></td>
-      <td class="rv-cell"><select class="rvProd" data-idx="${idx}">${ticketLineOptions(l.choice, l.sugg)}</select>
+      <td class="rv-cell"><select class="rvProd" data-idx="${idx}">${ticketLineOptions(l.choice)}</select>
         <div class="rv-how" data-idx="${idx}"></div>
         ${catalogSearchBox(idx, 'rvSearch')}
         ${l.sugg.length ? `<div class="rv-sugg" data-idx="${idx}"><small class="muted">Sugerencias:</small>${l.sugg.map((x) => `<button type="button" class="chip ${l.best && x.p.id === l.best.id ? 'best' : ''}" data-pick="${x.p.id}" title="${Math.round(x.score * 100)}% de parecido">${l.best && x.p.id === l.best.id ? '¿Es este? ' : ''}${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}</div>` : ''}</td>
@@ -3160,7 +3178,7 @@ function ticketReviewModal(res, ctx = {}) {
       <td class="r"><div class="rv-costcell"><input class="rvCost num" data-idx="${idx}" value="${l.unit_cost}" inputmode="decimal"><button type="button" class="btn sm ghost rvDiv" data-idx="${idx}" title="Precio por caja o paquete: dividir el costo entre los artículos que trae" aria-label="Precio por caja o paquete"><i class="ic ic-box"></i></button></div>
         <small class="muted rv-divnote" data-idx="${idx}"></small></td></tr>
       <tr class="rv-divrow hidden" data-idx="${idx}"><td colspan="4"><div class="rv-div" data-idx="${idx}"></div></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No se detectaron productos.</td></tr>'}</tbody></table></div>
-    <p class="muted" id="rvSums">Total en el ticket: <b>${fmt(res.total)}</b> · Suma de líneas: <b>${fmt(sumLines)}</b>${Math.abs(sumLines - num(res.total)) > 1 ? ' <span class="low"><i class="ic ic-alert"></i> no coinciden, revisa cantidades/costos (puede haber impuestos o descuentos)</span>' : ''}</p>
+    <p class="muted" id="rvSums"></p>
     <p class="muted"><small>Al continuar se crea la orden de compra: ahí puedes aplicar el <b>descuento</b> del proveedor y después <b>recibir la mercancía</b> (o dejarla guardada).</small></p>
     <p class="warn hidden" id="rvPendNote"></p>
     <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="rvContinue">Continuar a la orden de compra <i class="ic ic-arrow-left flip"></i></button></div>`, { wide: true });
@@ -3168,7 +3186,7 @@ function ticketReviewModal(res, ctx = {}) {
   const showHow = (idx) => {
     const l = lines[idx];
     const v = $(`.rvProd[data-idx="${idx}"]`).value;
-    const how = v === '__ignore' ? 'ignore' : v === '__pending' || !product(v) ? 'pending' : l.how;
+    const how = v === '__ignore' ? 'ignore' : v === '__perishable' ? 'perishable' : v === '__pending' || !product(v) ? 'pending' : l.how;
     let [cls, txt] = MATCH_BADGE[how];
     if (how === 'pending' && l.best) txt = `Pendiente: ¿es «${l.best.name}»? Confírmalo tocando la sugerencia resaltada`;
     const box = $(`.rv-how[data-idx="${idx}"]`);
@@ -3180,20 +3198,30 @@ function ticketReviewModal(res, ctx = {}) {
     $('#rvPendNote').classList.toggle('hidden', !nPend);
     $('#rvPendNote').innerHTML = `<i class="ic ic-alert"></i> ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'}: la orden se guarda como borrador y se avisa al administrador. Se podrá recibir cuando estén dados de alta.`;
   };
+  // Elegir un producto con las sugerencias o el buscador: el menú solo muestra el producto elegido
+  const setChoice = (idx, id) => {
+    $(`.rvProd[data-idx="${idx}"]`).innerHTML = ticketLineOptions(id);
+    lines[idx].how = 'manual';
+    showHow(idx);
+    updSums();
+  };
   $$('.rvProd').forEach((el) => el.addEventListener('change', () => { lines[el.dataset.idx].how = 'manual'; showHow(el.dataset.idx); }));
   $$('.rv-sugg').forEach((box) => box.addEventListener('click', (e) => {
     const b = e.target.closest('[data-pick]');
     if (!b) return;
-    const sel = $(`.rvProd[data-idx="${box.dataset.idx}"]`);
-    sel.value = b.dataset.pick;
-    lines[box.dataset.idx].how = 'manual';
-    showHow(box.dataset.idx);
+    setChoice(box.dataset.idx, b.dataset.pick);
   }));
-  // Suma de líneas en vivo (las que no se ignoran), para ver si ya cuadra con el total del ticket
+  // Suma de líneas en vivo, para ver si ya cuadra con el total del ticket. Lo ignorado se resta del total del ticket
+  // (no se paga en esta compra); los perecederos sí cuentan en la suma.
+  const lineAmt = (idx) => num($(`.rvQty[data-idx="${idx}"]`).value) * num($(`.rvCost[data-idx="${idx}"]`).value);
+  const isIgn = (idx) => $(`.rvProd[data-idx="${idx}"]`).value === '__ignore';
+  const ticketTarget = () => r2(num(res.total) - lines.reduce((t, l, idx) => (isIgn(idx) ? t + lineAmt(idx) : t), 0));
   const updSums = () => {
-    const sum = r2(lines.reduce((t, l, idx) => ($(`.rvProd[data-idx="${idx}"]`).value === '__ignore' ? t : t + num($(`.rvQty[data-idx="${idx}"]`).value) * num($(`.rvCost[data-idx="${idx}"]`).value)), 0));
-    const off = Math.abs(sum - num(res.total)) > 1;
-    $('#rvSums').innerHTML = `Total en el ticket: <b>${fmt(res.total)}</b> · Suma de líneas: <b>${fmt(sum)}</b>${off ? ' <span class="low"><i class="ic ic-alert"></i> no coinciden, revisa cantidades/costos (puede haber impuestos o descuentos)</span>' : ' <span class="pos"><i class="ic ic-check"></i> cuadra</span>'}`;
+    const sum = r2(lines.reduce((t, l, idx) => (isIgn(idx) ? t : t + lineAmt(idx)), 0));
+    const target = ticketTarget();
+    const ign = r2(num(res.total) - target);
+    const off = Math.abs(sum - target) > 1;
+    $('#rvSums').innerHTML = `Total en el ticket: <b>${fmt(res.total)}</b>${ign ? ` − ignorado <b>${fmt(ign)}</b> = <b>${fmt(target)}</b>` : ''} · Suma de líneas: <b>${fmt(sum)}</b>${off ? ' <span class="low"><i class="ic ic-alert"></i> no coinciden, revisa cantidades/costos (puede haber impuestos o descuentos)</span>' : ' <span class="pos"><i class="ic ic-check"></i> cuadra</span>'}`;
   };
   $$('.rvQty, .rvCost').forEach((el) => el.addEventListener('input', () => { $(`.rv-divnote[data-idx="${el.dataset.idx}"]`).textContent = ''; updSums(); }));
   $$('.rvProd').forEach((el) => el.addEventListener('change', updSums));
@@ -3252,14 +3280,13 @@ function ticketReviewModal(res, ctx = {}) {
     nIn.select();
   }));
   bindCatalogSearch($('#modal'), 'rvSearch', (idx, p) => {
-    $(`.rvProd[data-idx="${idx}"]`).value = p.id;
-    lines[idx].how = 'manual';
-    showHow(idx);
+    setChoice(idx, p.id);
     const s = $(`.rvSearch[data-idx="${idx}"]`);
     s.value = '';
     s.nextElementSibling.classList.add('hidden');
   });
   lines.forEach((l, idx) => showHow(idx));
+  updSums();
   // Al terminar se guarda la orden (borrador) y se abre el formulario de orden de compra para descuentos y recepción
   const finish = async () => {
     const pairs = [];
@@ -3270,27 +3297,46 @@ function ticketReviewModal(res, ctx = {}) {
       pairs.push(['suppliers', s]); supId = s.id; S.suppliers.push(s);
     }
     const items = [];
+    const ticketAfterIgnored = ticketTarget();
     for (const [idx, l] of lines.entries()) {
       const choice = $(`.rvProd[data-idx="${idx}"]`).value;
       const qty = num($(`.rvQty[data-idx="${idx}"]`).value);
       const cost = r2(num($(`.rvCost[data-idx="${idx}"]`).value));
-      if (choice === '__ignore' || qty <= 0) continue;
+      if (qty <= 0) continue;
+      // Ignorado: se guarda para verlo tachado en la orden, pero no cuenta en el total ni en el inventario
+      if (choice === '__ignore') { items.push({ product_id: '', line: 'ignored', name: l.description, qty, cost }); continue; }
+      // Perecederos: el gasto cuenta en la orden, pero no se suma nada al inventario
+      if (choice === '__perishable') { items.push({ product_id: '', line: 'perishable', name: l.description, qty, cost }); continue; }
       // Todo lo que no se eligió del catálogo (o cuyo producto ya no existe) queda pendiente
       const p = product(choice);
       if (!p) { items.push({ product_id: '', pending: true, name: l.description, qty, cost }); continue; }
       items.push({ product_id: p.id, name: p.name, ticket_name: l.description, qty, cost }); // se guarda cómo venía en el ticket
     }
-    if (!items.length) return toast('No hay líneas para registrar', 'err');
+    if (!items.some((i) => !isIgnoredLine(i))) return toast('No hay líneas para registrar', 'err');
     const nPend = items.filter(isPendingLine).length;
-    const subtotal = r2(items.reduce((s, i) => s + i.qty * i.cost, 0));
+    const subtotal = poTotals({ items }).subtotal;
     const o = { id: uuid(), folio: await nextFolio('OC'), supplier_id: supId, supplier_name: S.suppliers.find((s) => s.id === supId)?.name || res.supplier_name || '', status: 'draft', items, subtotal, total: subtotal, notes: res.date ? `Ticket del ${res.date}` : '', expected_date: '', source: 'ai_ticket', ticket_ref: $('#rvRef').value };
+    // Foto tomada en la app: se sube ANTES de guardar la orden (el aviso de Telegram sale al guardarla y lleva la foto).
+    // Si no se puede subir, la orden se guarda igual, sin foto.
+    if (!ctx.inbox && ctx.photoB64) {
+      const btn = $('#rvContinue');
+      btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Guardando la foto del ticket…';
+      const path = `app/${new Date().toISOString().slice(0, 7)}/${o.id}.jpg`;
+      try {
+        const blob = new Blob([Uint8Array.from(atob(ctx.photoB64), (c) => c.charCodeAt(0))], { type: 'image/jpeg' });
+        await sync.uploadPrivateFile(TICKET_BUCKET, path, blob);
+        o.ticket_photo = path;
+      } catch (e) {
+        toast(`La orden se guardó sin la foto del ticket (${e.name === 'TimeoutError' ? 'la subida tardó demasiado' : e.message})`, 'err');
+      }
+    }
     // Ticket de Telegram: la orden guarda su foto y el ticket sale de la bandeja
     if (ctx.inbox) { o.ticket_photo = ctx.inbox.photo_path; pairs.push(['purchase_inbox', { ...ctx.inbox, status: 'used', po_id: o.id }]); }
     pairs.push(['purchase_orders', o]);
     closeModal();
     await saveMany(pairs, { source: 'ai_ticket', ref_id: o.id, note: `Compra ${o.folio} (ticket IA)` });
     if (nPend) toast(`Orden ${o.folio} guardada. Se avisó al administrador de ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'} de dar de alta.`, 'ok');
-    poModal(S.pos.find((x) => x.id === o.id) || o, { fromTicket: { total: num(res.total) } });
+    poModal(S.pos.find((x) => x.id === o.id) || o, { fromTicket: { total: ticketAfterIgnored } });
   };
   $('#rvContinue').addEventListener('click', () => finish());
 }
