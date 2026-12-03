@@ -316,6 +316,8 @@ img.thumb, img.card-img, .img-box img { mix-blend-mode: multiply; }
 .ticket table { width: 100%; border-collapse: collapse; }
 .ticket td, .ticket th { padding: 2px 0; text-align: left; }
 .ticket .r { text-align: right; }
+.ticket tr.cut-sub td { font-size: .9em; padding: 0; }
+tr.cut-group td { background: var(--bg); }
 #printArea { display: none; }
 
 /* Móvil */

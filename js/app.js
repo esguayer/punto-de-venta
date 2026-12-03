@@ -2209,10 +2209,6 @@ function stockAdjustModal(p, onDone) {
 // Cada dispositivo es una caja: se abre con un fondo, se registran entradas y salidas de
 // efectivo y al cerrar se cuenta el dinero contra lo que el sistema espera.
 const DENOMS = [1000, 500, 200, 100, 50, 20, 10, 5, 2, 1, 0.5];
-const MOVE_REASONS = {
-  in: ['Fondo adicional / cambio', 'Préstamo del dueño', 'Otro ingreso'],
-  out: ['Pago a proveedor', 'Retiro de efectivo', 'Gastos del negocio', 'Otro egreso'],
-};
 
 function sessionSummary(sess) {
   const sales = S.sales.filter((s) => s.session_id === sess.id);
@@ -2243,8 +2239,23 @@ function sessionSummary(sess) {
   return { by, moves, ins, debtIns, outs, refunds, cashSales, expected, totalSales, returnsAmt, returnsOther, returnsN: rets.length, count: sales.filter((s) => s.status === 'completed').length, cancelled };
 }
 
+// Ingresos/egresos de una caja agrupados como en el corte, para desglosarlos renglón por renglón
+function cutGroups(sum) {
+  const of = (f) => sum.moves.filter(f);
+  return {
+    in: of((m) => m.type === 'in' && m.kind !== 'debt'),
+    debt: of((m) => m.type === 'in' && m.kind === 'debt'),
+    out: of((m) => m.type === 'out' && m.kind !== 'refund'),
+    refund: of((m) => m.type === 'out' && m.kind === 'refund'),
+  };
+}
+const moveText = (m) => m.reason || '(sin motivo)';
+
 function corteHtml(sess, sum, { partial = false } = {}) {
   const line = (l, v, cls = '') => `<tr class="${cls}"><td>${l}</td><td class="r">${v}</td></tr>`;
+  // Cada ingreso/egreso debajo de su total, con quién lo registró
+  const items = (list) => list.map((m) => `<tr class="cut-sub"><td>&nbsp;&nbsp;· ${esc(moveText(m))} <small>(${esc(m.user_name || '')})</small></td><td class="r">${fmt(m.amount)}</td></tr>`).join('');
+  const g = cutGroups(sum);
   const closed = sess.status === 'closed';
   return `<div class="ticket">
     <h3>${esc(S.settings.business_name)}</h3>
@@ -2253,10 +2264,10 @@ function corteHtml(sess, sum, { partial = false } = {}) {
     <table>
       ${line('Fondo inicial', fmt(sess.opening_amount))}
       ${line(`+ Ventas en efectivo (${sum.by.cash?.n || 0})`, fmt(sum.cashSales))}
-      ${line('+ Ingresos', fmt(sum.ins))}
-      ${sum.debtIns ? line('+ Abonos de deudas', fmt(sum.debtIns)) : ''}
-      ${line('− Egresos', fmt(sum.outs))}
-      ${sum.refunds ? line('− Devoluciones', fmt(sum.refunds)) : ''}
+      ${line(`+ Ingresos (${g.in.length})`, fmt(sum.ins))}${items(g.in)}
+      ${g.debt.length ? line(`+ Abonos de deudas (${g.debt.length})`, fmt(sum.debtIns)) + items(g.debt) : ''}
+      ${line(`− Egresos (${g.out.length})`, fmt(sum.outs))}${items(g.out)}
+      ${g.refund.length ? line(`− Devoluciones (${g.refund.length})`, fmt(sum.refunds)) + items(g.refund) : ''}
       ${line('<b>= Efectivo esperado</b>', `<b>${fmt(sum.expected)}</b>`)}
       ${closed ? line('Efectivo contado', fmt(sess.counted_amount)) + line(`<b>${sess.difference < 0 ? 'Faltante' : sess.difference > 0 ? 'Sobrante' : 'Diferencia'}</b>`, `<b>${fmt(Math.abs(sess.difference))}</b>`) : ''}
     </table>
@@ -2265,7 +2276,6 @@ function corteHtml(sess, sum, { partial = false } = {}) {
       ${sum.by.credit ? line(`${PAY.credit} (${sum.by.credit.n})`, fmt(sum.by.credit.total)) : ''}
       ${sum.returnsOther ? line('− Devoluciones con tarjeta/transferencia', fmt(sum.returnsOther)) : ''}</table>
     <p class="r"><b>Total vendido ${fmt(sum.totalSales)}</b> · ${sum.count} ventas${sum.returnsN ? ` · ${sum.returnsN} devoluciones (${fmt(sum.returnsAmt)})` : ''}${sum.cancelled ? ` · ${sum.cancelled} canceladas` : ''}</p>
-    ${sum.moves.length ? `<p><b>Movimientos de efectivo</b></p><table>${sum.moves.map((m) => line(`${m.type === 'in' ? '+' : '−'} ${esc(m.reason)} <small>(${esc(m.user_name || '')})</small>`, fmt(m.amount))).join('')}</table>` : ''}
     ${sess.notes ? `<p>Notas: ${esc(sess.notes)}</p>` : ''}
   </div>`;
 }
@@ -2309,12 +2319,9 @@ function cashMoveModal(type) {
   if (!S.session) return toast('Primero abre la caja', 'err');
   openModal(`<h2>${type === 'in' ? '<i class="ic ic-plus-circle"></i> Ingreso de efectivo' : '<i class="ic ic-minus-circle"></i> Egreso de efectivo'}</h2>
     <label>Monto<input id="mvAmt" inputmode="decimal" placeholder="0.00"></label>
-    <label>Motivo<input id="mvReason" list="mvReasons" placeholder="${type === 'in' ? 'Ej. fondo adicional' : 'Ej. pago a proveedor de refrescos'}">
-      <datalist id="mvReasons">${MOVE_REASONS[type].map((r) => `<option value="${esc(r)}">`).join('')}</datalist></label>
-    <div class="row gap wrap">${MOVE_REASONS[type].map((r) => `<button class="btn sm" data-reason="${esc(r)}">${esc(r)}</button>`).join('')}</div>
+    <label>Motivo<input id="mvReason" autocomplete="off" placeholder="${type === 'in' ? 'Escribe de dónde viene el dinero' : 'Escribe en qué se usó el dinero'}"></label>
     <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="mvOk">Registrar</button></div>`);
   $('#mvAmt').focus();
-  $$('[data-reason]').forEach((b) => b.addEventListener('click', () => { $('#mvReason').value = b.dataset.reason; }));
   $('#mvOk').addEventListener('click', async () => {
     const amount = r2(num($('#mvAmt').value));
     const reason = $('#mvReason').value.trim();
@@ -2358,6 +2365,17 @@ function cashDetailHtml(sess, sum, key) {
       <tbody>${rows.map((r) => `<tr><td><small>${dateTime(r.at)}</small></td><td>${esc(r.what)}${r.detail ? `<br><small class="muted">${esc(r.detail)}</small>` : ''}</td><td><small>${esc(r.who || '')}</small></td><td class="r ${d.sign === '+' ? 'pos' : 'neg'}">${d.sign}${fmt(r.amount)}</td></tr>`).join('')}</tbody></table></div>`
     : '<p class="muted">No hay movimientos.</p>'}`;
 }
+// Desglose de ingresos y egresos (uno por renglón) para la ventana de cierre
+function cutBreakdownHtml(sum) {
+  const g = cutGroups(sum);
+  const groups = [['in', 'Ingresos', '+', sum.ins], ['debt', 'Abonos de deudas', '+', sum.debtIns], ['out', 'Egresos', '−', sum.outs], ['refund', 'Devoluciones', '−', sum.refunds]]
+    .filter(([k]) => g[k].length || k === 'in' || k === 'out');
+  return `<h3>Desglose de ingresos y egresos</h3>
+    <div class="table-wrap"><table class="table compact"><thead><tr><th>Hora</th><th>Motivo</th><th>Usuario</th><th class="r">Monto</th></tr></thead>
+    <tbody>${groups.map(([k, title, sign, total]) => `<tr class="cut-group"><td colspan="3"><b>${sign} ${title} (${g[k].length})</b></td><td class="r ${sign === '+' ? 'pos' : 'neg'}"><b>${sign}${fmt(total)}</b></td></tr>
+      ${g[k].map((m) => `<tr><td><small>${dateTime(m.created_at)}</small></td><td>${esc(moveText(m))}</td><td><small>${esc(m.user_name || '')}</small></td><td class="r ${sign === '+' ? 'pos' : 'neg'}">${sign}${fmt(m.amount)}</td></tr>`).join('')
+        || `<tr><td></td><td colspan="3" class="muted">Sin ${title.toLowerCase()}.</td></tr>`}`).join('')}</tbody></table></div>`;
+}
 // Renglones del corte que se pueden abrir para ver el detalle
 function cutFact(key, label, amount, extra = '') {
   return `<button type="button" class="fact fact-link" data-cut="${key}" aria-expanded="false"><span>${label}</span><b>${fmt(amount)}</b><small class="muted">${extra || 'Ver detalle'} <i class="ic ic-arrow-down"></i></small></button>`;
@@ -2391,6 +2409,7 @@ function closeCashModal(sess = S.session) {
     </div>
     <div class="cut-detail hidden" data-cut-panel></div>
     <p class="muted"><small>Haz clic en ventas, ingresos o egresos para ver de qué se forman.</small></p>
+    ${cutBreakdownHtml(sum)}
     <details open><summary><b>Contar billetes y monedas</b> <small class="muted">(opcional)</small></summary>
       <div class="denoms">${DENOMS.map((d) => `<label><span class="row gap">${d >= 20 ? '<i class="ic ic-banknote"></i>' : '<i class="ic ic-coins"></i>'} ${fmt(d).replace('.00', '')}</span><input class="den num" data-d="${d}" inputmode="numeric" placeholder="0"></label>`).join('')}</div>
     </details>
