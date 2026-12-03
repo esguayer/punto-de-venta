@@ -1905,6 +1905,7 @@ function viewProducts() {
       <div class="row gap wrap">
         ${can('import_products') ? '<button class="btn" data-action="import-products"><i class="ic ic-import"></i> Importar desde Excel</button>' : ''}
         ${can('products_edit') && S.products.some((p) => !p.image_path && p.active !== false) ? '<button class="btn" data-action="bulk-images"><i class="ic ic-camera"></i> Fotos desde internet</button>' : ''}
+        ${isAdmin() ? '<button class="btn" data-action="categories"><i class="ic ic-tag"></i> Categorías</button>' : ''}
         ${can('products_edit') ? '<button class="btn primary" data-action="product-new">+ Nuevo producto</button>' : ''}</div></div>
     ${low ? `<p class="warn"><i class="ic ic-alert"></i> ${low} producto(s) con existencia baja.${can('purchases') ? ' Puedes crear una orden de compra sugerida en <b>Compras</b>.' : ''}</p>` : ''}
     ${!S.products.length && can('import_products') ? '<p class="warn">¿Ya tienes tu inventario en Excel (por ejemplo, exportado de Mercado Pago)? Usa <b><i class="ic ic-import"></i> Importar desde Excel</b>.</p>' : ''}
@@ -1934,10 +1935,91 @@ afterRender.products = (main) => {
   $('#prodStock', main).addEventListener('change', (e) => { S.prodStock = e.target.value; render(); });
 };
 
+// ---------- CATEGORÍAS ----------
+// El administrador mantiene la lista (app_settings 'categories'). En la lista siempre aparecen también las que ya usa
+// algún producto (de importaciones o de versiones anteriores de la app), para que ninguna se pierda al editar.
+const savedCategories = () => { const v = S.appSettings.get('categories')?.value?.names; return Array.isArray(v) ? v.map((c) => String(c).trim()).filter(Boolean) : []; };
+const usedCategories = () => S.products.map((p) => String(p.category || '').trim()).filter(Boolean);
+const categoryList = () => [...new Set([...savedCategories(), ...usedCategories()])].sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
+const catCount = (c) => S.products.filter((p) => String(p.category || '').trim() === c).length;
+async function saveCategories(names, extra = []) {
+  const prev = S.appSettings.get('categories');
+  const list = [...new Set(names.map((c) => String(c).trim()).filter(Boolean))];
+  await saveMany([...extra, ['app_settings', { ...(prev || {}), id: 'categories', value: { names: list }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }]]);
+}
+// Cambia la categoría de varios productos (renombrar, juntar o quitar una categoría)
+const recategorize = (from, to) => S.products.filter((p) => String(p.category || '').trim() === from).map((p) => ['products', { ...p, category: to }]);
+function categoriesModal() {
+  if (!isAdmin()) return toast('Solo el administrador cambia las categorías', 'err');
+  const list = categoryList();
+  const none = S.products.filter((p) => !String(p.category || '').trim()).length;
+  openModal(`<h2>Categorías de productos</h2>
+    <p class="muted"><small>Al crear o editar un producto solo se elige una de estas. Renombrar o eliminar una categoría cambia también sus productos.</small></p>
+    <div class="row gap"><input id="catNew" class="grow" placeholder="Nueva categoría" autocomplete="off" maxlength="60"><button class="btn primary" id="catAdd">Agregar</button></div>
+    <div class="list cat-list">${list.map((c) => `<div class="list-row"><div><b>${esc(c)}</b><br><small class="muted">${catCount(c)} producto(s)</small></div>
+      <div class="row gap"><button class="btn sm" data-cat-ren="${esc(c)}">Renombrar</button><button class="btn sm danger ghost" data-cat-del="${esc(c)}">Eliminar</button></div></div>`).join('') || '<p class="muted">Aún no hay categorías.</p>'}</div>
+    ${none ? `<p class="muted"><small>${none} producto(s) sin categoría.</small></p>` : ''}
+    <div class="row end"><button class="btn ghost" data-action="close">Cerrar</button></div>`);
+  const add = async () => {
+    const name = $('#catNew').value.trim().replace(/\s+/g, ' ');
+    if (!name) return toast('Escribe el nombre de la categoría', 'err');
+    const same = list.find((c) => norm(c) === norm(name));
+    if (same) return toast(`Ya existe la categoría «${same}»`, 'err');
+    await saveCategories([...list, name]);
+    toast(`Categoría «${name}» agregada`, 'ok');
+    categoriesModal();
+  };
+  $('#catAdd').addEventListener('click', add);
+  $('#catNew').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); add(); } });
+  $('#catNew').focus();
+  $$('[data-cat-ren]').forEach((b) => b.addEventListener('click', () => categoryRenameModal(b.dataset.catRen)));
+  $$('[data-cat-del]').forEach((b) => b.addEventListener('click', () => categoryDeleteModal(b.dataset.catDel)));
+}
+function categoryRenameModal(c) {
+  openModal(`<h2>Renombrar categoría</h2>
+    <label>Nombre<input id="catName" value="${esc(c)}" maxlength="60" autocomplete="off"></label>
+    <p class="muted"><small>${catCount(c)} producto(s) cambiarán a la categoría nueva.</small></p>
+    <div class="row gap end"><button class="btn ghost" id="catBack">Cancelar</button><button class="btn primary" id="catOk">Guardar</button></div>`);
+  const ok = async () => {
+    const name = $('#catName').value.trim().replace(/\s+/g, ' ');
+    if (!name) return toast('Escribe el nombre de la categoría', 'err');
+    if (name === c) return categoriesModal();
+    // Si ya existe otra con ese nombre, se juntan
+    const other = categoryList().find((x) => x !== c && norm(x) === norm(name));
+    if (other && !await ask(`Ya existe la categoría «${other}». ¿Juntar los ${catCount(c)} producto(s) de «${c}» en «${other}»?`, { yes: 'Juntar' })) return;
+    const to = other || name;
+    await saveCategories(categoryList().filter((x) => x !== c).concat(to), recategorize(c, to));
+    toast(other ? `«${c}» se juntó con «${to}»` : `Categoría renombrada: ${to}`, 'ok');
+    categoriesModal();
+  };
+  $('#catOk').addEventListener('click', ok);
+  $('#catName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); ok(); } });
+  $('#catBack').addEventListener('click', categoriesModal);
+  $('#catName').focus(); $('#catName').select();
+}
+function categoryDeleteModal(c) {
+  const n = catCount(c);
+  const others = categoryList().filter((x) => x !== c);
+  openModal(`<h2>Eliminar categoría «${esc(c)}»</h2>
+    ${n ? `<p>${n} producto(s) usan esta categoría. Pásalos a:</p>
+      <label><select id="catTo"><option value="">— Sin categoría —</option>${others.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>` : '<p>Ningún producto la usa.</p>'}
+    <div class="row gap end"><button class="btn ghost" id="catBack">Cancelar</button><button class="btn danger" id="catOk">Eliminar</button></div>`);
+  $('#catBack').addEventListener('click', categoriesModal);
+  $('#catOk').addEventListener('click', async () => {
+    const to = n ? $('#catTo').value : '';
+    await saveCategories(categoryList().filter((x) => x !== c), n ? recategorize(c, to) : []);
+    toast(`Categoría «${c}» eliminada${n ? ` · ${n} producto(s) ${to ? `pasaron a «${to}»` : 'quedaron sin categoría'}` : ''}`, 'ok');
+    categoriesModal();
+  });
+}
+
 function productModal(p, { onSaved, preset, onCancel } = {}) {
   const isNew = !p;
   p = p || { id: uuid(), name: '', sku: '', barcode: '', category: '', price: 0, cost: 0, unit: 'pz', min_stock: 0, is_favorite: false, active: true, ...(preset || {}) };
-  const cats = [...new Set(S.products.map((x) => x.category).filter(Boolean))];
+  // Solo se elige una categoría ya creada (las crea el administrador en Productos → Categorías).
+  // Si el producto trae una que no está en la lista (p. ej. de un ticket), se conserva como opción.
+  const curCat = String(p.category || '').trim();
+  const cats = [...new Set([...categoryList(), curCat].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
   openModal(`<h2>${isNew ? 'Nuevo producto' : 'Editar producto'}</h2>
     <div class="img-edit">
       <div class="img-box" id="imgBox">${imgTag(p, '') || '<i class="ic ic-camera"></i>'}</div>
@@ -1954,7 +2036,7 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
       <label>SKU / clave<input name="sku" value="${esc(p.sku)}"></label>
       <label>Código de barras<input name="barcode" value="${esc(p.barcode)}"></label>
       <label class="span2">Otros códigos de barras <small class="muted">(p. ej. de la caja o de otra presentación; sepáralos con coma)</small><input name="alt_barcodes" id="pAltCodes" value="${esc(altCodes(p).join(', '))}" placeholder="Escanea o escribe; con el lector se agregan solos" autocomplete="off"></label>
-      <label>Categoría<input name="category" list="catList" value="${esc(p.category)}"><datalist id="catList">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+      <label>Categoría<select name="category"><option value="">— Sin categoría —</option>${cats.map((c) => `<option value="${esc(c)}" ${c === curCat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>${isAdmin() ? '<small class="muted">Se crean en Productos → Categorías</small>' : ''}</label>
       <label>Unidad<select name="unit" id="pUnit">${[...new Set(['pz', 'kg', p.unit || 'pz'])].map((u) => `<option value="${esc(u)}" ${u === (p.unit || 'pz') ? 'selected' : ''}>${u === 'pz' ? 'pz (pieza)' : u === 'kg' ? 'kg (kilo)' : esc(u)}</option>`).join('')}</select></label>
       <label class="stock-f">Existencia mínima<input name="min_stock" inputmode="decimal" value="${p.min_stock || 0}"></label>
       ${isNew ? '<label class="stock-f">Existencia inicial<input name="initial" inputmode="decimal" value="0"></label>' : ''}
@@ -4493,6 +4575,7 @@ const actions = {
   'bulk-add': (el) => { const p = product(el.dataset.id); if (!p) return; if (isBulk(p)) bulkModal(p); else { closeModal(); addToCart(p); render(); toast(`${p.name} agregado`, 'ok'); } },
   'bulk-new': guard('products_edit', () => productModal(null, { preset: { unit: 'kg' }, onSaved: () => perishablesModal() })),
   'fx-edit': () => fxModal(),
+  'categories': () => categoriesModal(),
   'scale-test': async () => {
     const box = $('#scRead');
     const prev = S.settings.scale;
