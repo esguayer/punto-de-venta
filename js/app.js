@@ -1959,7 +1959,7 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
       <label class="stock-f">Existencia mínima<input name="min_stock" inputmode="decimal" value="${p.min_stock || 0}"></label>
       ${isNew ? '<label class="stock-f">Existencia inicial<input name="initial" inputmode="decimal" value="0"></label>' : ''}
       ${isAdmin() ? `<label class="check span2"><input type="checkbox" name="perishable" id="pPerish" ${isPerishable(p) ? 'checked' : ''}> <i class="ic ic-leaf"></i> Perecedero <small class="muted" id="pPerishNote"></small></label>` : ''}
-      ${isAdmin() ? `<label class="check span2"><input type="checkbox" name="priority" ${p.priority === true ? 'checked' : ''}> <i class="ic ic-star-fill"></i> Prioritario <small class="muted">· se resalta en Compras → Existencia baja</small></label>` : ''}
+      ${isAdmin() ? `<label class="check span2"><input type="checkbox" name="priority" ${p.priority === true ? 'checked' : ''}> <i class="ic ic-flag"></i> Prioritario <small class="muted">· se resalta en Compras → Existencia baja</small></label>` : ''}
       <label class="check"><input type="checkbox" name="is_favorite" ${p.is_favorite ? 'checked' : ''}> <i class="ic ic-star-fill"></i> Favorito (acceso rápido)</label>
       <label class="check"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> Activo</label>
     </form>
@@ -2881,7 +2881,7 @@ function suggestModal() {
         <th><input type="checkbox" id="sgAll" ${chosen.length === list.length ? 'checked' : ''}></th><th>Producto</th><th class="r">Exist.</th><th class="r">Mín.</th><th class="r">Vendidos 30 d</th><th class="r">Pedir</th>${can('see_costs') ? '<th class="r">Costo</th>' : ''}</tr></thead>
       <tbody>${list.map((x, i) => `<tr class="${x.on ? '' : 'inactive'}${x.p.priority === true ? ' sg-prio' : ''}">
         <td><input type="checkbox" class="sgOn" data-i="${i}" ${x.on ? 'checked' : ''}></td>
-        <td><span class="sg-name">${esc(x.p.name)}</span>${x.p.priority === true ? ' <span class="badge prio"><i class="ic ic-star-fill"></i> Prioritario</span>' : ''}</td><td class="r low">${x.st}</td><td class="r">${x.p.min_stock || 0}</td><td class="r">${x.s30}</td>
+        <td><span class="sg-name">${esc(x.p.name)}</span>${x.p.priority === true ? ' <span class="badge prio"><i class="ic ic-flag"></i> Prioritario</span>' : ''}</td><td class="r low">${x.st}</td><td class="r">${x.p.min_stock || 0}</td><td class="r">${x.s30}</td>
         <td class="r"><input class="sgQty num" data-i="${i}" value="${x.qty}" inputmode="decimal"></td>
         ${can('see_costs') ? `<td class="r">${fmt(x.p.cost)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
       <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button>
