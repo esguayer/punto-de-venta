@@ -588,7 +588,7 @@ function favoriteList() {
 function searchProducts(q) {
   const t = norm(q);
   if (!t) return [];
-  return S.products.filter((p) => p.active !== false && (norm(p.name).includes(t) || norm(p.sku) === t || p.barcode === q.trim() || norm(p.category).includes(t))).slice(0, 40);
+  return S.products.filter((p) => p.active !== false && (norm(p.name).includes(t) || norm(p.sku) === t || hasCode(p, q.trim()) || norm(p.category).includes(t))).slice(0, 40);
 }
 const cartTotal = () => r2(S.cart.reduce((s, i) => s + i.qty * i.price, 0));
 const cartCount = () => S.cart.reduce((s, i) => s + (i.unit === 'kg' ? 1 : i.qty), 0);
@@ -702,7 +702,7 @@ afterRender.sell = (main) => {
     const times = mult ? Number(mult[1]) : 1;
     if (mult) q = mult[2].trim();
     if (!q) return;
-    const exact = S.products.find((p) => p.barcode && p.barcode === q) || S.products.find((p) => p.sku && norm(p.sku) === norm(q));
+    const exact = S.products.find((p) => p.barcode && p.barcode === q) || S.products.find((p) => hasCode(p, q)) || S.products.find((p) => p.sku && norm(p.sku) === norm(q));
     const res = exact ? [exact] : searchProducts(q);
     if (res.length === 1) {
       if (times > 1 && isBulk(res[0])) toast('Los productos por kilo se capturan por peso', 'err');
@@ -949,7 +949,7 @@ async function scanCamera(onCode, { onCancel } = {}) {
 // Producto por código escaneado: primero código de barras exacto, luego SKU
 const productByScan = (code) => {
   const c = String(code || '').trim();
-  return S.products.find((p) => p.barcode && p.barcode === c) || S.products.find((p) => p.sku && norm(p.sku) === norm(c)) || null;
+  return S.products.find((p) => p.barcode && p.barcode === c) || S.products.find((p) => hasCode(p, c)) || S.products.find((p) => p.sku && norm(p.sku) === norm(c)) || null;
 };
 
 // ---------- productos a granel (por kilo), dólar y báscula ----------
@@ -1896,7 +1896,7 @@ function viewProducts() {
   const cat = S.prodCat || '';
   const sf = S.prodStock || 'all';
   const cats = [...new Set(S.products.map((p) => p.category || ''))].sort((a, b) => (a ? (b ? a.localeCompare(b, 'es') : -1) : 1));
-  const list = S.products.filter((p) => (!t || norm(p.name).includes(t) || norm(p.sku).includes(t) || (p.barcode || '').includes(t) || norm(p.category).includes(t))
+  const list = S.products.filter((p) => (!t || norm(p.name).includes(t) || norm(p.sku).includes(t) || codesOf(p).some((c) => c.includes(t)) || norm(p.category).includes(t))
     && (cat === '' || (cat === '__none' ? !p.category : p.category === cat)) && stockFilter(p, sf));
   const filtered = t || cat || sf !== 'all';
   const low = S.products.filter(isLow).length;
@@ -1920,7 +1920,7 @@ function viewProducts() {
       <tbody>${list.map((p) => { const st = stockOf(p.id); return `<tr class="${p.active === false ? 'inactive' : ''}">
         <td><button class="star ${p.is_favorite ? 'on' : ''}" ${can('products_edit') ? `data-action="toggle-fav" data-id="${p.id}"` : 'disabled'} title="Favorito"><i class="ic ic-star-fill"></i></button></td>
         <td><div class="pcell">${p.image_path ? imgTag(p, 'thumb') : '<span class="thumb empty"></span>'}<div><a href="#" class="plink" data-action="product-card" data-id="${p.id}"><b>${esc(p.name)}</b></a><br><small class="muted">${esc(p.category || '')}</small></div></div></td>
-        <td><small>${esc(p.sku || '')}<br>${esc(p.barcode || '')}</small></td>
+        <td><small>${esc(p.sku || '')}<br>${esc(p.barcode || '')}${altCodes(p).length ? ` <span class="muted" title="${esc(altCodes(p).join(', '))}">+${altCodes(p).length}</span>` : ''}</small></td>
         <td class="r">${fmt(p.price)}</td>${can('see_costs') ? `<td class="r">${fmt(p.cost)}</td>` : ''}
         <td class="r ${isLow(p) ? 'low' : ''}">${S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : '<small class="muted" title="Sin movimientos de existencia">sin control</small>'}</td>
         <td class="r nowrap">${can('stock_adjust') ? `<button class="btn sm" data-action="stock-adjust" data-id="${p.id}">Ajustar</button>` : ''} ${can('products_edit') ? `<button class="btn sm" data-action="product-edit" data-id="${p.id}">Editar</button>` : ''}</td>
@@ -1953,17 +1953,26 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
       <label>Costo<input name="cost" inputmode="decimal" value="${p.cost}"></label>
       <label>SKU / clave<input name="sku" value="${esc(p.sku)}"></label>
       <label>Código de barras<input name="barcode" value="${esc(p.barcode)}"></label>
+      <label class="span2">Otros códigos de barras <small class="muted">(p. ej. de la caja o de otra presentación; sepáralos con coma)</small><input name="alt_barcodes" id="pAltCodes" value="${esc(altCodes(p).join(', '))}" placeholder="Escanea o escribe; con el lector se agregan solos" autocomplete="off"></label>
       <label>Categoría<input name="category" list="catList" value="${esc(p.category)}"><datalist id="catList">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
       <label>Unidad<select name="unit" id="pUnit">${[...new Set(['pz', 'kg', p.unit || 'pz'])].map((u) => `<option value="${esc(u)}" ${u === (p.unit || 'pz') ? 'selected' : ''}>${u === 'pz' ? 'pz (pieza)' : u === 'kg' ? 'kg (kilo)' : esc(u)}</option>`).join('')}</select></label>
       <label class="stock-f">Existencia mínima<input name="min_stock" inputmode="decimal" value="${p.min_stock || 0}"></label>
       ${isNew ? '<label class="stock-f">Existencia inicial<input name="initial" inputmode="decimal" value="0"></label>' : ''}
       ${isAdmin() ? `<label class="check span2"><input type="checkbox" name="perishable" id="pPerish" ${isPerishable(p) ? 'checked' : ''}> <i class="ic ic-leaf"></i> Perecedero <small class="muted" id="pPerishNote"></small></label>` : ''}
+      ${isAdmin() ? `<label class="check span2"><input type="checkbox" name="priority" ${p.priority === true ? 'checked' : ''}> <i class="ic ic-star-fill"></i> Prioritario <small class="muted">· se resalta en Compras → Existencia baja</small></label>` : ''}
       <label class="check"><input type="checkbox" name="is_favorite" ${p.is_favorite ? 'checked' : ''}> <i class="ic ic-star-fill"></i> Favorito (acceso rápido)</label>
       <label class="check"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> Activo</label>
     </form>
     <div class="row gap end">
       ${!isNew ? '<button class="btn danger ghost" id="pDel">Eliminar</button><span class="grow"></span>' : ''}
       <button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="pSave">Guardar</button></div>`, { onClose: () => onCancel?.() });
+  // Otros códigos: el lector teclea el código y Enter; el Enter separa con coma para escanear el siguiente
+  $('#pAltCodes').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const el = e.target;
+    if (el.value.trim() && !/[,;\s]$/.test(el.value)) el.value += ', ';
+  });
   // Perecedero: aparece en Perecederos y no lleva existencia. Los productos por kilo siempre lo son.
   const syncPerish = () => {
     const kg = isBulk({ unit: $('#pUnit').value });
@@ -2018,9 +2027,15 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
     const name = String(f.get('name') || '').trim();
     if (!name) return toast('El nombre es obligatorio', 'err');
     const bc = String(f.get('barcode') || '').trim();
-    if (bc && S.products.some((x) => x.barcode === bc && x.id !== p.id)) return toast('Ese código de barras ya existe', 'err');
-    const rec = { ...p, name, price: r2(num(f.get('price'))), cost: r2(num(f.get('cost'))), sku: String(f.get('sku') || '').trim(), barcode: bc, category: String(f.get('category') || '').trim(), unit: String(f.get('unit') || 'pz').trim(), min_stock: num(f.get('min_stock')), is_favorite: f.get('is_favorite') === 'on', active: f.get('active') === 'on' };
-    rec.perishable = isBulk(rec) || (isAdmin() ? f.get('perishable') === 'on' : p.perishable === true);;
+    // Otros códigos: sin repetir y sin el principal. Ningún código puede ser de otro producto.
+    const alts = [...new Set(String(f.get('alt_barcodes') || '').split(/[\s,;]+/).map((c) => c.trim()).filter((c) => c && c !== bc))];
+    for (const c of [bc, ...alts].filter(Boolean)) {
+      const other = S.products.find((x) => x.id !== p.id && hasCode(x, c));
+      if (other) return toast(`El código de barras ${c} ya es de «${other.name}»`, 'err');
+    }
+    const rec = { ...p, name, price: r2(num(f.get('price'))), cost: r2(num(f.get('cost'))), sku: String(f.get('sku') || '').trim(), barcode: bc, alt_barcodes: alts, category: String(f.get('category') || '').trim(), unit: String(f.get('unit') || 'pz').trim(), min_stock: num(f.get('min_stock')), is_favorite: f.get('is_favorite') === 'on', active: f.get('active') === 'on' };
+    rec.perishable = isBulk(rec) || (isAdmin() ? f.get('perishable') === 'on' : p.perishable === true);
+    rec.priority = isAdmin() ? f.get('priority') === 'on' : p.priority === true; // solo el administrador lo cambia
     if (newImg) await attachImage(rec, newImg);
     else if (removeImg && rec.image_path) { await db.queueImage({ op: 'delete', path: rec.image_path }); rec.image_path = ''; }
     const pairs = [['products', rec]];
@@ -2416,7 +2431,7 @@ function productCard(p, tab = 'stock', limit = 100) {
     ${changes.length > limit ? `<button class="btn sm" id="pcMore">Ver más (${changes.length - limit} restantes)</button>` : ''}`;
 
   openModal(`<div class="row gap wrap">${imgTag(p, 'card-img')}<h2 class="grow">${esc(p.name)} ${p.is_favorite ? '<span class="pin-inline"><i class="ic ic-star-fill"></i></span>' : ''} ${p.active === false ? '<span class="badge cancelled">Inactivo</span>' : ''}</h2></div>
-    <p class="muted">${[p.category, p.sku && `SKU ${p.sku}`, p.barcode && `Código ${p.barcode}`, p.ext_code && `MP ${p.ext_code}`].filter(Boolean).map(esc).join(' · ') || 'Sin categoría ni códigos'}</p>
+    <p class="muted">${[p.category, p.sku && `SKU ${p.sku}`, p.barcode && `Código ${p.barcode}`, altCodes(p).length && `Otros códigos ${altCodes(p).join(', ')}`, p.ext_code && `MP ${p.ext_code}`].filter(Boolean).map(esc).join(' · ') || 'Sin categoría ni códigos'}</p>
     <div class="facts">
       ${fact('Existencia', S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : 'Sin control', isLow(p) ? 'low' : '')}
       ${fact('Mínimo', `${p.min_stock || 0} ${esc(p.unit || 'pz')}`)}
@@ -2504,7 +2519,7 @@ function viewPurchases() {
       <div class="row gap wrap">
         ${can('purchases') ? '<button class="btn primary" data-action="po-new">+ Nueva orden</button>' : ''}
         ${can('ai_tickets') ? '<button class="btn accent" data-action="ticket-ai"><i class="ic ic-sparkles"></i> Analizar ticket con IA</button>' : ''}
-        ${can('purchases') ? '<button class="btn" data-action="po-suggest">Sugerir pedido (existencia baja)</button><button class="btn" data-action="suppliers">Proveedores</button>' : ''}
+        ${can('purchases') ? '<button class="btn" data-action="po-suggest">Existencia baja</button><button class="btn" data-action="suppliers">Proveedores</button>' : ''}
       </div></div>
     ${viewInbox()}
     ${pendingCount() && seesPending() ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> <b>${pendingCount()} producto(s) pendiente(s) de dar de alta</b> en ${pendingOrders().length} orden(es) creada(s) desde tickets: ${pendingOrders().map((o) => esc(o.folio)).join(', ')}.</span>${pendingOrders().length === 1 ? `<button class="btn sm primary" data-action="po-open" data-id="${pendingOrders()[0].id}">Resolver</button>` : ''}</div>` : ''}
@@ -2529,11 +2544,15 @@ function supplierOptions(selected, fallbackName = '') {
   const gone = selected && !S.suppliers.some((s) => s.id === selected) ? `<option value="${esc(selected)}" selected>${esc(fallbackName || 'Proveedor')} (eliminado)</option>` : '';
   return `<option value="">— Sin proveedor —</option>${gone}${S.suppliers.map((s) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<option value="__new">+ Nuevo proveedor…</option>`;
 }
+// Códigos de barras de un producto: el principal y los otros (p. ej. pieza y caja). Los productos viejos no traen alt_barcodes.
+const altCodes = (p) => (Array.isArray(p?.alt_barcodes) ? p.alt_barcodes.map((c) => String(c).trim()).filter(Boolean) : []);
+const codesOf = (p) => [p?.barcode, ...altCodes(p)].filter(Boolean);
+const hasCode = (p, c) => !!c && codesOf(p).includes(c);
 const productLabel = (p) => `${p.name}${p.sku ? ` · ${p.sku}` : ''}${p.barcode ? ` · ${p.barcode}` : ''}`;
 function findProduct(text) {
   const t = String(text || '').trim();
   if (!t) return null;
-  return S.products.find((p) => productLabel(p) === t) || S.products.find((p) => p.barcode && p.barcode === t)
+  return S.products.find((p) => productLabel(p) === t) || S.products.find((p) => p.barcode && p.barcode === t) || S.products.find((p) => hasCode(p, t))
     || S.products.find((p) => p.sku && norm(p.sku) === norm(t)) || S.products.find((p) => norm(p.name) === norm(t)) || null;
 }
 function productOptions(selected, { allowNew = false, allowIgnore = false } = {}) {
@@ -2850,19 +2869,19 @@ function suggestModal() {
   }).sort((a, b) => (a.st - (a.p.min_stock || 0)) - (b.st - (b.p.min_stock || 0)) || b.s30 - a.s30);
   const untracked = S.products.filter((p) => p.active !== false && !S.tracked.has(p.id)).length;
   if (!list.length) {
-    return openModal(`<h2>Sugerir pedido</h2><p class="row gap"><span class="pos"><i class="ic ic-check"></i></span> No hay productos con existencia baja.</p>
+    return openModal(`<h2>Existencia baja</h2><p class="row gap"><span class="pos"><i class="ic ic-check"></i></span> No hay productos con existencia baja.</p>
       <p class="muted">Se sugieren los productos que llevan control de existencia y están en su <b>existencia mínima</b> o por debajo. Para que un producto se sugiera, ponle su mínimo en <b>Productos → Editar</b>.${untracked ? ` Hay ${untracked} productos sin control de existencia (nunca han tenido entradas ni salidas); esos no se sugieren.` : ''}</p>
       <div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>`);
   }
   const draw = () => {
     const chosen = list.filter((x) => x.on);
-    openModal(`<h2>Sugerir pedido</h2>
-      <p class="muted">${list.length} producto(s) en su mínimo o por debajo. La cantidad sugerida cubre ~30 días de venta (o el doble del mínimo). Ajusta lo que quieras y crea la orden.</p>
+    openModal(`<h2>Existencia baja</h2>
+      <p class="muted">${list.length} producto(s) en su mínimo o por debajo. La cantidad sugerida cubre ~30 días de venta (o el doble del mínimo). Ajusta lo que quieras y crea la orden.${list.some((x) => x.p.priority === true) ? ' Los <b>prioritarios</b> van resaltados.' : ''}</p>
       <div class="table-wrap"><table class="table compact"><thead><tr>
         <th><input type="checkbox" id="sgAll" ${chosen.length === list.length ? 'checked' : ''}></th><th>Producto</th><th class="r">Exist.</th><th class="r">Mín.</th><th class="r">Vendidos 30 d</th><th class="r">Pedir</th>${can('see_costs') ? '<th class="r">Costo</th>' : ''}</tr></thead>
-      <tbody>${list.map((x, i) => `<tr class="${x.on ? '' : 'inactive'}">
+      <tbody>${list.map((x, i) => `<tr class="${x.on ? '' : 'inactive'}${x.p.priority === true ? ' sg-prio' : ''}">
         <td><input type="checkbox" class="sgOn" data-i="${i}" ${x.on ? 'checked' : ''}></td>
-        <td>${esc(x.p.name)}</td><td class="r low">${x.st}</td><td class="r">${x.p.min_stock || 0}</td><td class="r">${x.s30}</td>
+        <td><span class="sg-name">${esc(x.p.name)}</span>${x.p.priority === true ? ' <span class="badge prio"><i class="ic ic-star-fill"></i> Prioritario</span>' : ''}</td><td class="r low">${x.st}</td><td class="r">${x.p.min_stock || 0}</td><td class="r">${x.s30}</td>
         <td class="r"><input class="sgQty num" data-i="${i}" value="${x.qty}" inputmode="decimal"></td>
         ${can('see_costs') ? `<td class="r">${fmt(x.p.cost)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
       <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar</button>
@@ -2873,7 +2892,7 @@ function suggestModal() {
     $('#sgGo').addEventListener('click', () => {
       const items = list.filter((x) => x.on && x.qty > 0).map((x) => ({ product_id: x.p.id, name: x.p.name, qty: x.qty, cost: x.p.cost || 0 }));
       if (!items.length) return toast('Elige al menos un producto con cantidad', 'err');
-      poModal({ id: uuid(), folio: '', supplier_id: '', status: 'draft', source: 'manual', expected_date: '', notes: 'Pedido sugerido por existencia baja', total: 0, items });
+      poModal({ id: uuid(), folio: '', supplier_id: '', status: 'draft', source: 'manual', expected_date: '', notes: 'Pedido por existencia baja', total: 0, items });
     });
   };
   draw();
@@ -2973,7 +2992,7 @@ function ticketAIModal(ctx = {}) {
     $('#tkGo').disabled = true;
     $('#tkStatus').innerHTML = '<p class="center"><span class="spinner"></span> Leyendo el ticket… (puede tardar unos segundos)</p>';
     try {
-      const catalog = S.products.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', barcode: p.barcode || '' }));
+      const catalog = S.products.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', barcode: codesOf(p).join(' / ') }));
       const suppliers = S.suppliers.map((s) => s.name);
       const res = await sync.callFunction('analyze-ticket', { image_base64: b64, media_type: 'image/jpeg', products: catalog, suppliers });
       // Foto tomada aquí: se guarda con la orden (al continuar) igual que las que llegan por Telegram
@@ -3053,7 +3072,7 @@ function matchProducts(text, limit = 5) {
   const out = [];
   for (const it of items) {
     // Código de barras o SKU dentro de la descripción: coincidencia segura
-    if ((it.p.barcode && it.p.barcode.length >= 6 && raw.includes(it.p.barcode)) || (it.p.sku && it.p.sku.length >= 4 && raw.includes(norm(it.p.sku).replace(/\s+/g, '')))) { out.push({ p: it.p, score: 1 }); continue; }
+    if (codesOf(it.p).some((c) => c.length >= 6 && raw.includes(c)) || (it.p.sku && it.p.sku.length >= 4 && raw.includes(norm(it.p.sku).replace(/\s+/g, '')))) { out.push({ p: it.p, score: 1 }); continue; }
     if (!q.words.length || !it.words.length) continue;
     let got = 0, total = 0;
     const usedP = new Set();
@@ -3087,7 +3106,7 @@ function confidentMatch(list) {
 function catalogSearch(text, limit = 6) {
   const t = String(text || '').trim();
   if (t.length < 2) return [];
-  const exact = S.products.filter((p) => p.active !== false && ((p.barcode && p.barcode === t) || (p.sku && norm(p.sku) === norm(t))));
+  const exact = S.products.filter((p) => p.active !== false && (hasCode(p, t) || (p.sku && norm(p.sku) === norm(t))));
   const seen = new Set(exact.map((p) => p.id));
   const byName = matchProducts(t, limit + exact.length).filter((x) => x.score >= 0.25 && !seen.has(x.p.id)).map((x) => x.p);
   // Si escribió parte de una palabra (menos de 3 letras por palabra), también se busca el texto tal cual dentro del nombre
@@ -3925,7 +3944,7 @@ function unusedModal(sel = new Set(), q = '') {
     <p class="muted"><small>Nunca se han vendido ni han tenido movimientos de inventario. Marca los que ya no manejas y elimínalos.</small></p>
     <div class="row gap wrap un-tools"><input type="search" id="unQ" placeholder="Buscar por nombre, categoría o código…" value="${esc(q)}" autocomplete="off">
       <button class="btn sm" id="unAll">Marcar los que se ven</button><button class="btn sm ghost" id="unNone">Desmarcar los que se ven</button></div>
-    <div class="un-list">${all.map((p) => `<label class="un-row" data-name="${esc(norm(`${p.name} ${p.category || ''} ${p.barcode || ''} ${p.sku || ''}`))}">
+    <div class="un-list">${all.map((p) => `<label class="un-row" data-name="${esc(norm(`${p.name} ${p.category || ''} ${codesOf(p).join(' ')} ${p.sku || ''}`))}">
         <input type="checkbox" class="unChk" data-id="${p.id}" ${sel.has(p.id) ? 'checked' : ''}>
         <span class="un-ph">${imgTag(p, 'un-img') || '<i class="ic ic-box"></i>'}</span>
         <span class="grow"><b>${esc(p.name)}</b><br><small class="muted">${esc(p.category || 'Sin categoría')} · ${fmt(p.price)}${p.unit === 'kg' ? '/kg' : ''}${p.barcode ? ` · ${esc(p.barcode)}` : ''}${p.created_at ? ` · creado ${dateTime(p.created_at)}` : ''}</small></span>
@@ -4399,7 +4418,7 @@ function updatedRecord(u, map) {
   if (u.price !== null) rec.price = r2(u.price);
   if (u.cost !== null) rec.cost = r2(u.cost);
   if (u.sku) rec.sku = u.sku;
-  if (u.barcode) rec.barcode = u.barcode;
+  if (u.barcode && !altCodes(e).includes(u.barcode)) rec.barcode = u.barcode; // si coincidió por otro código, el principal no cambia
   if (u.category) rec.category = u.category;
   if (u.unit && map.unit !== undefined) rec.unit = u.unit;
   if (u.min_stock !== null) rec.min_stock = u.min_stock;
@@ -4499,7 +4518,7 @@ const actions = {
   'checkout': checkoutModal,
   'quick-item': guard('free_amount', quickItemModal),
   'scan-camera': () => scanCamera(async (code) => {
-    const p = S.products.find((x) => x.barcode === code);
+    const p = S.products.find((x) => x.barcode === code) || S.products.find((x) => hasCode(x, code));
     if (p) { addToCart(p); render(); toast(`${p.name} agregado`, 'ok'); }
     else if (await ask(`El código ${code} no existe. ¿Crear producto?`)) productModal(null, { preset: { barcode: code } });
   }),
@@ -4526,7 +4545,7 @@ const actions = {
   // Productos: escanear filtra la lista a ese producto (sin otros filtros que lo puedan esconder)
   'prod-scan': () => scanCamera(async (code) => {
     const p = productByScan(code);
-    if (p) { S.prodSearch = p.barcode === code.trim() ? code.trim() : (p.sku || code.trim()); S.prodCat = ''; S.prodStock = 'all'; render(); return toast(p.name, 'ok'); }
+    if (p) { S.prodSearch = hasCode(p, code.trim()) ? code.trim() : (p.sku || code.trim()); S.prodCat = ''; S.prodStock = 'all'; render(); return toast(p.name, 'ok'); }
     if (can('products_edit') && await ask(`El código ${code} no existe. ¿Crear producto?`)) productModal(null, { preset: { barcode: code } });
     else if (!can('products_edit')) toast(`No hay ningún producto con el código ${code}`, 'err');
   }),

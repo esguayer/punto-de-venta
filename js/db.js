@@ -7,7 +7,7 @@ const DB_VERSION = 11;
 
 // Columnas de cada tabla (deben coincidir con supabase/schema.sql).
 export const COLUMNS = {
-  products: ['id', 'name', 'sku', 'ext_code', 'barcode', 'category', 'price', 'cost', 'unit', 'min_stock', 'is_favorite', 'active', 'perishable', 'image_path', 'created_at', 'updated_at', 'deleted'],
+  products: ['id', 'name', 'sku', 'ext_code', 'barcode', 'category', 'price', 'cost', 'unit', 'min_stock', 'is_favorite', 'active', 'perishable', 'image_path', 'alt_barcodes', 'priority', 'created_at', 'updated_at', 'deleted'],
   suppliers: ['id', 'name', 'contact', 'phone', 'email', 'notes', 'created_at', 'updated_at', 'deleted'],
   sales: ['id', 'folio', 'device_id', 'session_id', 'items', 'subtotal', 'total', 'payment_method', 'cash_received', 'change_given', 'mp_order_id', 'status', 'seller', 'customer_id', 'customer_name', 'created_at', 'updated_at', 'deleted'],
   purchase_orders: ['id', 'folio', 'supplier_id', 'supplier_name', 'status', 'items', 'subtotal', 'discount_type', 'discount_value', 'discount_amount', 'discount_prorate', 'total', 'cash_paid', 'cash_session_id', 'notes', 'expected_date', 'received_at', 'source', 'ticket_ref', 'ticket_photo', 'created_at', 'updated_at', 'deleted'],
@@ -74,7 +74,7 @@ async function run(stores, mode, fn) {
 // Columnas "not null" con valor por defecto en schema.sql: si un registro viejo no las trae
 // se manda el valor por defecto (un null hace que Supabase rechace el lote y se trabe la cola).
 const DEFAULTS = {
-  products: { perishable: false },
+  products: { perishable: false, alt_barcodes: [], priority: false }, // los productos viejos no traen alt_barcodes ni priority
   customers: { frequent: false, active: true },
   sales: { items: [] },
   purchase_orders: { items: [] },

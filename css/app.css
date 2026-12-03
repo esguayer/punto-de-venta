@@ -545,6 +545,10 @@ h3 kbd.sc { font-weight: 500; }
 
 /* Productos pendientes de alta (tickets con IA) */
 .badge.pend { background: #fef3c7; color: #92400e; font-weight: 600; }
+/* Productos prioritarios en Existencia baja */
+.table tr.sg-prio td { background: #fff7d6; }
+.table tr.sg-prio .sg-name { font-weight: 700; color: #9a3412; }
+.badge.prio { background: #fed7aa; color: #9a3412; font-weight: 700; }
 .po-pend { margin-bottom: 4px; }
 /* Líneas del ticket ignoradas: se ven tachadas y no cuentan en el total */
 .po-ign td { color: var(--muted, #6b7280); }

@@ -204,6 +204,8 @@ export function buildPlan(rows, header, map, existing) {
   for (const p of existing) {
     if (p.ext_code) byExt.set(p.ext_code, p);
     if (p.barcode) byBc.set(p.barcode, p);
+    // Otros códigos de barras del producto (p. ej. pieza y caja): también lo identifican
+    for (const c of Array.isArray(p.alt_barcodes) ? p.alt_barcodes : []) if (c && !byBc.has(String(c))) byBc.set(String(c), p);
     if (p.sku) bySku.set(norm(p.sku), p);
     byName.set(norm(p.name), p);
   }
