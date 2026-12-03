@@ -1240,7 +1240,7 @@ function tortillaPayModal() {
     const o = {
       id: uuid(), folio: await nextFolio('OC'), supplier_id: sup?.id || null, supplier_name: sup?.name || 'Tortillería', status: 'received',
       items: now.map((t) => ({ product_id: null, name: `Tortilla · ${dateTime(t.created_at)}${t.note ? ` · ${t.note}` : ''}`, qty: Number(t.kg), cost: Number(t.price), net_cost: Number(t.price), tortilla_id: t.id })),
-      subtotal: total, discount_type: 'pct', discount_value: 0, discount_amount: 0, discount_prorate: true, total,
+      subtotal: total, discount_type: 'pct', discount_value: 0, discount_amount: 0, discount_prorate: true, tax_type: 'pct', tax_value: 0, tax_amount: 0, tax_prorate: true, total,
       cash_paid: pay.amount, cash_session_id: pay.amount ? S.session.id : null,
       notes: `Pago de tortilla: ${now.length} entrega(s), ${kgFmt(tortillaKg(now))}`, expected_date: null, received_at: at, source: 'tortilla', ticket_ref: null,
     };
@@ -2557,7 +2557,7 @@ function productCard(p, tab = 'stock', limit = 100) {
     <thead><tr><th>Fecha</th><th>Orden</th><th>Proveedor</th><th>Estado</th><th class="r">Cantidad</th>${showCost ? '<th class="r">Costo unit.</th><th class="r">Importe</th>' : ''}<th></th></tr></thead>
     <tbody>${buys.slice(0, limit).map((b) => `<tr>
       <td><small>${dateTime(b.date)}</small></td>
-      <td>${esc(b.o.folio)}${b.o.source === 'ai_ticket' ? ' <span title="Desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${num(b.o.discount_amount) && b.o.discount_prorate !== false ? ` <small class="badge sent" title="El costo ya incluye el descuento global de la orden">desc. ${esc(discLabel(b.o))}</small>` : ''}</td>
+      <td>${esc(b.o.folio)}${b.o.source === 'ai_ticket' ? ' <span title="Desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${num(b.o.discount_amount) && b.o.discount_prorate !== false ? ` <small class="badge sent" title="El costo ya incluye el descuento global de la orden">desc. ${esc(discLabel(b.o))}</small>` : ''}${num(b.o.tax_amount) && b.o.tax_prorate !== false ? ` <small class="badge sent" title="El costo ya incluye los impuestos de la orden">imp. ${esc(taxLabel(b.o))}</small>` : ''}</td>
       <td>${esc(b.o.supplier_name || '—')}</td>
       <td><span class="badge ${b.o.status}">${PO_STATUS[b.o.status]}</span></td>
       <td class="r">${b.qty}</td>${showCost ? `<td class="r">${fmt(b.cost)}</td><td class="r">${fmt(b.amount)}</td>` : ''}
@@ -2675,7 +2675,7 @@ function viewPurchases() {
         <td>${esc(o.folio)}${o.source === 'ai_ticket' ? ' <span title="Creada desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${pendingLines(o).length && (o.status === 'draft' || o.status === 'sent') ? ` <span class="badge pend">${pendingLines(o).length} pendiente(s)</span>` : ''}</td>
         <td>${esc(o.supplier_name || '—')}</td><td>${dateTime(o.created_at)}</td>
         <td><span class="badge ${o.status}">${PO_STATUS[o.status]}</span>${isAdmin() && o.status === 'received' && lowMarginLines(o).length ? ` <button class="badge pend lm-badge" data-lm="${o.id}" title="Productos con margen menor a ${pctFmt(MIN_MARGIN)}">Margen bajo: ${lowMarginLines(o).length}</button>` : ''}</td>
-        <td class="r">${fmt(o.total)}${num(o.discount_amount) ? `<br><small class="muted">desc. ${esc(discLabel(o))}</small>` : ''}</td>
+        <td class="r">${fmt(o.total)}${num(o.discount_amount) ? `<br><small class="muted">desc. ${esc(discLabel(o))}</small>` : ''}${num(o.tax_amount) ? `<br><small class="muted">imp. ${esc(taxLabel(o))}</small>` : ''}</td>
         <td class="r">${can('purchases') ? `<button class="btn sm" data-action="po-open" data-id="${o.id}">Abrir</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aún no hay órdenes de compra.</td></tr>'}</tbody>
     </table></div></div>`;
 }
@@ -2707,18 +2707,24 @@ function productOptions(selected, { allowNew = false, allowIgnore = false } = {}
     ${S.products.map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>`).join('')}`;
 }
 
-// Subtotal, descuento global (porcentaje o monto) y total de una orden de compra.
-// factor: proporción que se paga de cada peso del subtotal (para repartir el descuento en los costos).
+// Subtotal, descuento global, impuestos (porcentaje o monto, sobre el subtotal ya con descuento) y total de una orden de compra.
+// factor: cuánto cuesta en realidad cada peso del subtotal, con el descuento y los impuestos que se reparten en los costos.
 function poTotals(o) {
   const subtotal = r2((o.items || []).reduce((t, i) => (isIgnoredLine(i) ? t : t + num(i.qty) * num(i.cost)), 0));
   const v = Math.max(0, num(o.discount_value));
   const discount = o.discount_type === 'amount' ? r2(Math.min(subtotal, v)) : r2((subtotal * Math.min(100, v)) / 100);
-  const total = r2(subtotal - discount);
-  return { subtotal, discount, total, factor: subtotal ? total / subtotal : 1 };
+  const tv = Math.max(0, num(o.tax_value));
+  const tax = o.tax_type === 'amount' ? r2(tv) : r2(((subtotal - discount) * tv) / 100);
+  const total = r2(subtotal - discount + tax);
+  const spread = subtotal - (o.discount_prorate !== false ? discount : 0) + (o.tax_prorate !== false ? tax : 0);
+  return { subtotal, discount, tax, total, factor: subtotal ? spread / subtotal : 1 };
 }
 const discLabel = (o) => (num(o.discount_amount ?? o.discount_value) ? (o.discount_type === 'amount' ? fmt(o.discount_value) : `${num(o.discount_value)}%`) : '');
-// Costo real por pieza de un renglón: con el descuento repartido si así se eligió
-const netCost = (o, i) => (o.discount_prorate !== false && i.net_cost != null ? Number(i.net_cost) : num(i.cost));
+const taxLabel = (o) => (num(o.tax_value) ? (o.tax_type === 'amount' ? fmt(o.tax_value) : `${num(o.tax_value)}%`) : '');
+// ¿El costo guardado de los renglones ya trae repartido el descuento o los impuestos?
+const poSpreads = (o, t = poTotals(o)) => (t.discount > 0 && o.discount_prorate !== false) || (t.tax > 0 && o.tax_prorate !== false);
+// Costo real por pieza de un renglón: con el descuento y los impuestos repartidos si así se eligió
+const netCost = (o, i) => ((o.discount_prorate !== false || (num(o.tax_amount) && o.tax_prorate !== false)) && i.net_cost != null ? Number(i.net_cost) : num(i.cost));
 // Margen mínimo esperado sobre el costo: (precio − costo) / costo. Si una compra lo deja más bajo, se avisa al administrador.
 const MIN_MARGIN = 0.35;
 const marginOf = (price, cost) => (Number(price) > 0 && Number(cost) > 0 ? (Number(price) - Number(cost)) / Number(cost) : null);
@@ -2780,7 +2786,7 @@ const purchasePayment = (o, amount) => ['cash_movements', {
 // Orden ya recibida: solo lectura, con el personaje del tema cargando una caja y los datos como texto
 function poReceivedModal(o, opts = {}) {
   const tt = poTotals(o);
-  const showNet = tt.discount > 0 && o.discount_prorate !== false;
+  const showNet = poSpreads(o, tt);
   const count = (f) => o.items.filter(f).length;
   const nProd = count((i) => i.product_id), nPerish = count(isPerishLine), nIgn = count(isIgnoredLine);
   const SOURCE = { ai_ticket: 'Ticket con IA', tortilla: 'Tortilla', manual: 'Captura manual' };
@@ -2789,7 +2795,7 @@ function poReceivedModal(o, opts = {}) {
       <div class="po-art">${boxSVG(currentTheme(), 'po-art-svg')}</div>
       <div class="po-head-text">
         <h2>Orden ${esc(o.folio)} <span class="badge received">${PO_STATUS.received}</span></h2>
-        <p class="po-sup"><i class="ic ic-box"></i> ${esc(o.supplier_name || 'Sin proveedor')}</p>
+        <p class="po-sup"><i class="ic ic-store"></i> ${esc(o.supplier_name || 'Sin proveedor')}</p>
         <p class="muted">${o.source === 'tortilla' ? 'Pago de tortilla registrado' : 'Recibida'} el <b>${dateTime(o.received_at)}</b></p>
       </div>
     </div>
@@ -2798,10 +2804,10 @@ function poReceivedModal(o, opts = {}) {
       ${fact('Total', fmt(o.total ?? tt.total))}
       ${fact('Pago con efectivo de caja', num(o.cash_paid) ? fmt(o.cash_paid) : 'No')}
       ${o.expected_date ? fact('Fecha esperada', esc(o.expected_date.split('-').reverse().join('/'))) : ''}
-      ${fact('Origen', SOURCE[o.source] || SOURCE.manual)}
+      ${o.ticket_photo ? `<button type="button" class="po-fact" id="poPhoto" title="Ver la foto del ticket"><span>Origen</span><b>${SOURCE[o.source] || SOURCE.manual}</b><small><i class="ic ic-camera"></i> Ver foto del ticket</small></button>` : fact('Origen', SOURCE[o.source] || SOURCE.manual)}
     </div>
     <p class="muted"><small>${o.source === 'tortilla' ? 'La existencia se sumó al anotar cada entrega.' : 'El inventario ya se actualizó con esta compra.'}</small></p>
-    ${o.ticket_photo ? '<p><button type="button" class="btn sm" id="poPhoto"><i class="ic ic-camera"></i> Ver foto del ticket</button></p>' : o.ticket_photo === '' ? '<p class="muted"><small>La foto del ticket ya se borró (se guardan 90 días).</small></p>' : ''}
+    ${o.ticket_photo === '' ? '<p class="muted"><small>La foto del ticket ya se borró (se guardan 90 días).</small></p>' : ''}
     <div class="table-wrap"><table class="table compact po-read"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th></tr></thead>
     <tbody>${o.items.map((i) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}${isIgnoredLine(i) ? ' po-ign' : ''}">
       <td>${isIgnoredLine(i) ? `<s>${esc(i.name)}</s> <span class="badge">Ignorado</span>` : esc(i.name)}${isPerishLine(i) ? ' <span class="badge"><i class="ic ic-leaf"></i> Perecederos</span>' : ''}${i.ticket_name && i.ticket_name !== i.name ? `<br><small class="muted">ticket: ${esc(i.ticket_name)}</small>` : ''}</td>
@@ -2811,6 +2817,7 @@ function poReceivedModal(o, opts = {}) {
     <div class="po-totals">
       <div class="po-line"><span>Subtotal${nIgn ? ` <small class="muted">(${nIgn} ignorado${nIgn === 1 ? '' : 's'}, no cuentan)</small>` : ''}</span><b>${fmt(tt.subtotal)}</b></div>
       ${tt.discount ? `<div class="po-line"><span>Descuento ${esc(discLabel(o))}${o.discount_prorate !== false ? ' <small class="muted">(repartido en el costo)</small>' : ''}</span><b class="neg">−${fmt(tt.discount)}</b></div>` : ''}
+      ${tt.tax ? `<div class="po-line"><span>Impuestos ${esc(taxLabel(o))}${o.tax_prorate !== false ? ' <small class="muted">(repartidos en el costo)</small>' : ''}</span><b>+${fmt(tt.tax)}</b></div>` : ''}
       <div class="cart-total"><span>Total</span><b>${fmt(o.total ?? tt.total)}</b></div>
     </div>
     <div class="po-notes"><span><i class="ic ic-file"></i> Notas</span><p>${o.notes ? esc(o.notes) : '<span class="muted">Sin notas.</span>'}</p></div>
@@ -2831,12 +2838,15 @@ function poModal(order, opts = {}) {
   o.discount_type = o.discount_type || 'pct';
   o.discount_value = o.discount_value ?? 0;
   o.discount_prorate = o.discount_prorate !== false;
+  o.tax_type = o.tax_type || 'pct';
+  o.tax_value = o.tax_value ?? 0;
+  o.tax_prorate = o.tax_prorate !== false;
   const locked = o.status === 'received' || o.status === 'cancelled';
   const changing = new Set(); // renglones en los que se está cambiando el producto
   const draw = () => {
     const tt = poTotals(o);
     o.total = tt.total;
-    const showNet = tt.discount > 0 && o.discount_prorate;
+    const showNet = poSpreads(o, tt);
     const m = openModal(`<h2>${isNew ? 'Nueva orden de compra' : `Orden ${esc(o.folio)}`} <span class="badge ${o.status}">${PO_STATUS[o.status]}</span></h2>
       <div class="form-grid">
         <label>Proveedor<select id="poSup" ${locked ? 'disabled' : ''}>${supplierOptions(o.supplier_id, o.supplier_name)}</select></label>
@@ -2845,7 +2855,8 @@ function poModal(order, opts = {}) {
       </div>
       ${o.ticket_photo ? '<p><button type="button" class="btn sm" id="poPhoto"><i class="ic ic-camera"></i> Ver foto del ticket</button></p>' : o.ticket_photo === '' ? '<p class="muted"><small>La foto del ticket ya se borró (se guardan 90 días).</small></p>' : ''}
       ${opts.fromTicket && !locked ? `<div class="info"><i class="ic ic-sparkles"></i> <span>Orden creada desde el ticket. Si el proveedor dio <b>descuento</b>, aplícalo abajo; después usa <b>Recibir mercancía</b> para sumar al inventario${pendingLines(o).length ? ' (cuando ya no haya pendientes)' : ''}, o <b>Guardar</b> para recibirla más tarde.</span>
-        ${opts.fromTicket.total > 0 && !tt.discount && tt.subtotal - opts.fromTicket.total > 0.5 ? `<button type="button" class="btn sm" id="poTicketDisc">Aplicar la diferencia con el ticket como descuento: ${fmt(r2(tt.subtotal - opts.fromTicket.total))}</button>` : ''}</div>` : ''}
+        ${opts.fromTicket.total > 0 && !tt.discount && tt.subtotal - opts.fromTicket.total > 0.5 ? `<button type="button" class="btn sm" id="poTicketDisc">Aplicar la diferencia con el ticket como descuento: ${fmt(r2(tt.subtotal - opts.fromTicket.total))}</button>` : ''}
+        ${opts.fromTicket.total > 0 && !tt.tax && opts.fromTicket.total - (tt.subtotal - tt.discount) > 0.5 ? `<button type="button" class="btn sm" id="poTicketTax">Aplicar la diferencia con el ticket como impuestos: ${fmt(r2(opts.fromTicket.total - (tt.subtotal - tt.discount)))}</button>` : ''}</div>` : ''}
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th><th></th></tr></thead>
       <tbody>${o.items.map((i, idx) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}${isIgnoredLine(i) ? ' po-ign' : ''}">
         <td>${((i.product_id || isPerishLine(i) || isIgnoredLine(i)) && !changing.has(idx)) || locked ? `${isIgnoredLine(i) ? `<s>${esc(i.name)}</s> <span class="badge">Ignorado</span>` : esc(i.name)}${isPendingLine(i) ? ' <span class="badge pend">Pendiente</span>' : ''}${isPerishLine(i) ? ' <span class="badge"><i class="ic ic-leaf"></i> Perecederos · no suma inventario</span>' : ''}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}${i.ticket_name && i.ticket_name !== i.name ? `<br><small class="muted">ticket: ${esc(i.ticket_name)}</small>` : ''}
@@ -2871,6 +2882,11 @@ function poModal(order, opts = {}) {
           <input id="poDiscVal" class="num" inputmode="decimal" value="${num(o.discount_value) || ''}" placeholder="0" ${locked ? 'disabled' : ''}></span>
           <b id="poDisc" class="neg">${tt.discount ? `−${fmt(tt.discount)}` : fmt(0)}</b></div>
         <label class="check"><input type="checkbox" id="poProrate" ${o.discount_prorate ? 'checked' : ''} ${locked ? 'disabled' : ''}> Repartir el descuento en el costo de cada producto <small class="muted">(al recibir, el costo queda con descuento)</small></label>`}
+        ${locked && !tt.tax ? '' : `<div class="po-line"><span class="row gap">Impuestos
+          <select id="poTaxType" ${locked ? 'disabled' : ''}><option value="pct" ${o.tax_type === 'pct' ? 'selected' : ''}>%</option><option value="amount" ${o.tax_type === 'amount' ? 'selected' : ''}>$</option></select>
+          <input id="poTaxVal" class="num" inputmode="decimal" value="${num(o.tax_value) || ''}" placeholder="0" ${locked ? 'disabled' : ''}></span>
+          <b id="poTax">+${fmt(tt.tax)}</b></div>
+        <label class="check"><input type="checkbox" id="poTaxProrate" ${o.tax_prorate ? 'checked' : ''} ${locked ? 'disabled' : ''}> Repartir los impuestos en el costo de cada producto <small class="muted">(al recibir, el costo queda con impuestos)</small></label>`}
         <div class="cart-total"><span>Total</span><b id="poTotal">${fmt(tt.total)}</b></div>
       </div>
       ${o.status === 'received' ? `<p class="muted">${o.source === 'tortilla' ? `Pago de tortilla registrado el ${dateTime(o.received_at)} (la existencia se sumó al anotar cada entrega).` : `Recibida el ${dateTime(o.received_at)}. El inventario ya se actualizó.`}${num(o.cash_paid) ? ` Pagada con efectivo de caja: <b>${fmt(o.cash_paid)}</b>.` : ''}</p>` : ''}
@@ -2887,6 +2903,14 @@ function poModal(order, opts = {}) {
       o.discount_value = r2(poTotals(o).subtotal - opts.fromTicket.total);
       draw();
       toast(`Descuento de ${fmt(o.discount_value)} aplicado: el total queda igual al del ticket`, 'ok');
+    });
+    $('#poTicketTax', m)?.addEventListener('click', () => {
+      sync2();
+      const t = poTotals(o);
+      o.tax_type = 'amount';
+      o.tax_value = r2(opts.fromTicket.total - (t.subtotal - t.discount));
+      draw();
+      toast(`Impuestos de ${fmt(o.tax_value)} aplicados: el total queda igual al del ticket`, 'ok');
     });
     const sync2 = () => {
       o.supplier_id = $('#poSup', m)?.value || '';
@@ -2945,6 +2969,7 @@ function poModal(order, opts = {}) {
       o.total = t.total;
       $('#poSub', m).textContent = fmt(t.subtotal);
       if ($('#poDisc', m)) $('#poDisc', m).textContent = t.discount ? `−${fmt(t.discount)}` : fmt(0);
+      if ($('#poTax', m)) $('#poTax', m).textContent = `+${fmt(t.tax)}`;
       $('#poTotal', m).textContent = fmt(t.total);
       $$('.poNet', m).forEach((el) => { el.textContent = fmt(num(o.items[el.dataset.idx].cost) * t.factor); });
     };
@@ -2952,6 +2977,10 @@ function poModal(order, opts = {}) {
     $('#poDiscVal', m)?.addEventListener('change', () => { sync2(); draw(); });
     $('#poDiscType', m)?.addEventListener('change', (e) => { o.discount_type = e.target.value; sync2(); draw(); });
     $('#poProrate', m)?.addEventListener('change', (e) => { o.discount_prorate = e.target.checked; sync2(); draw(); });
+    $('#poTaxVal', m)?.addEventListener('input', (e) => { o.tax_value = num(e.target.value); recalc(); });
+    $('#poTaxVal', m)?.addEventListener('change', () => { sync2(); draw(); });
+    $('#poTaxType', m)?.addEventListener('change', (e) => { o.tax_type = e.target.value; sync2(); draw(); });
+    $('#poTaxProrate', m)?.addEventListener('change', (e) => { o.tax_prorate = e.target.checked; sync2(); draw(); });
     $$('.poQty', m).forEach((el) => el.addEventListener('input', () => { o.items[el.dataset.idx].qty = num(el.value); recalc(el.dataset.idx); }));
     $$('.poCost', m).forEach((el) => el.addEventListener('input', () => { o.items[el.dataset.idx].cost = num(el.value); recalc(el.dataset.idx); }));
     $$('.poDel', m).forEach((el) => el.addEventListener('click', () => { o.items.splice(el.dataset.idx, 1); sync2(); draw(); }));
@@ -2971,6 +3000,7 @@ function poModal(order, opts = {}) {
       const t = poTotals(o);
       if (o.discount_type === 'pct' && num(o.discount_value) > 100) return 'El descuento no puede ser mayor a 100%';
       if (o.discount_type === 'amount' && num(o.discount_value) > t.subtotal) return 'El descuento no puede ser mayor al subtotal';
+      if (o.tax_type === 'pct' && num(o.tax_value) > 100) return 'Los impuestos no pueden ser mayores a 100%';
       return '';
     };
     const persist = async (status, { cashPaid = 0 } = {}) => {
@@ -2991,6 +3021,7 @@ function poModal(order, opts = {}) {
       o.status = status;
       o.subtotal = t.subtotal;
       o.discount_amount = t.discount;
+      o.tax_amount = t.tax;
       o.total = t.total;
       for (const i of o.items) { if (isIgnoredLine(i)) delete i.net_cost; else i.net_cost = Math.round(num(i.cost) * t.factor * 10000) / 10000; }
       const pairs = [['purchase_orders', o]];
@@ -3010,7 +3041,7 @@ function poModal(order, opts = {}) {
         }
       }
       closeModal();
-      await saveMany(pairs, { source: 'purchase', ref_id: o.id, note: `Compra ${o.folio}${t.discount && o.discount_prorate ? ` (desc. ${discLabel(o)})` : ''}` });
+      await saveMany(pairs, { source: 'purchase', ref_id: o.id, note: `Compra ${o.folio}${t.discount && o.discount_prorate ? ` (desc. ${discLabel(o)})` : ''}${t.tax && o.tax_prorate ? ` (imp. ${taxLabel(o)})` : ''}` });
       toast(status === 'received' ? `Mercancía recibida e inventario actualizado${cashPaid ? ` · egreso de caja ${fmt(cashPaid)}` : ''}` : 'Orden guardada', 'ok');
       opts.back?.();
       // Al administrador se le avisa aquí mismo; a los demás administradores les llega la notificación
@@ -3030,7 +3061,7 @@ function poModal(order, opts = {}) {
     const receiveModal = () => {
     const total = poTotals(o).total;
     openModal(`<h2>Recibir mercancía</h2>
-      <p>${o.items.filter((i) => i.product_id).length} producto(s)${o.items.some(isPerishLine) ? ` + ${o.items.filter(isPerishLine).length} perecedero(s) que no suman inventario` : ''} · total <b>${fmt(total)}</b>. Se sumarán al inventario${o.discount_prorate !== false && poTotals(o).discount ? ' y se actualizará su costo con el descuento repartido' : ' y se actualizará su costo'}.</p>
+      <p>${o.items.filter((i) => i.product_id).length} producto(s)${o.items.some(isPerishLine) ? ` + ${o.items.filter(isPerishLine).length} perecedero(s) que no suman inventario` : ''} · total <b>${fmt(total)}</b>. Se sumarán al inventario${poSpreads(o) ? ` y se actualizará su costo con ${[poTotals(o).discount && o.discount_prorate !== false ? 'el descuento' : '', poTotals(o).tax && o.tax_prorate !== false ? 'los impuestos' : ''].filter(Boolean).join(' y ')} repartido${poTotals(o).tax && o.tax_prorate !== false ? 's' : ''}` : ' y se actualizará su costo'}.</p>
       <label class="check"><input type="checkbox" id="poUpdCost" checked> Actualizar el costo de los productos con el de esta compra</label>
       ${cashPayHtml(total)}
       <div class="row gap end wrap"><button class="btn ghost" id="rcBack"><i class="ic ic-arrow-left"></i> Volver a la orden</button>
@@ -3097,7 +3128,7 @@ function printPO(o) {
   $('#printArea').innerHTML = `<div class="ticket po"><h3>${esc(S.settings.business_name)}</h3><h4>Orden de compra ${esc(o.folio || '(borrador)')}</h4>
     <p>Proveedor: ${esc(sup?.name || o.supplier_name || '—')}${o.expected_date ? ` · Entrega: ${esc(o.expected_date)}` : ''}</p>
     <table><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo</th><th class="r">Importe</th></tr>${o.items.map((i) => { const x = (v) => (isIgnoredLine(i) ? `<s>${v}</s>` : v); return `<tr><td>${x(esc(i.name))}${isIgnoredLine(i) ? ' (ignorado)' : isPerishLine(i) ? ' (perecederos)' : ''}</td><td class="r">${x(i.qty)}</td><td class="r">${x(fmt(i.cost))}</td><td class="r">${x(fmt(num(i.qty) * num(i.cost)))}</td></tr>`; }).join('')}</table>
-    ${(() => { const t = poTotals(o); return t.discount ? `<p class="r">Subtotal ${fmt(t.subtotal)}<br>Descuento ${o.discount_type === 'pct' ? `${num(o.discount_value)}% ` : ''}−${fmt(t.discount)}</p>` : ''; })()}
+    ${(() => { const t = poTotals(o); return t.discount || t.tax ? `<p class="r">Subtotal ${fmt(t.subtotal)}${t.discount ? `<br>Descuento ${o.discount_type === 'pct' ? `${num(o.discount_value)}% ` : ''}−${fmt(t.discount)}` : ''}${t.tax ? `<br>Impuestos ${o.tax_type === 'pct' ? `${num(o.tax_value)}% ` : ''}+${fmt(t.tax)}` : ''}</p>` : ''; })()}
     <p class="r"><b>Total ${fmt(poTotals(o).total)}</b></p><p>${esc(o.notes || '')}</p></div>`;
   window.print();
 }
