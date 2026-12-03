@@ -2,7 +2,7 @@ import * as db from './db.js';
 import * as sync from './sync.js';
 import * as imp from './importer.js';
 import { VAPID_PUBLIC_KEY } from './config.js';
-import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG, registerSVG, countSVG } from './themes.js';
+import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG, registerSVG, countSVG, boxSVG } from './themes.js';
 import qrcode from './qrcode.js';
 
 // ---------- utilidades ----------
@@ -2777,7 +2777,55 @@ const purchasePayment = (o, amount) => ['cash_movements', {
   reason: `Pago ${o.folio}${o.supplier_name ? ` · ${o.supplier_name}` : ''}`, user_name: userName(), device_id: S.device.id,
 }];
 
+// Orden ya recibida: solo lectura, con el personaje del tema cargando una caja y los datos como texto
+function poReceivedModal(o, opts = {}) {
+  const tt = poTotals(o);
+  const showNet = tt.discount > 0 && o.discount_prorate !== false;
+  const count = (f) => o.items.filter(f).length;
+  const nProd = count((i) => i.product_id), nPerish = count(isPerishLine), nIgn = count(isIgnoredLine);
+  const SOURCE = { ai_ticket: 'Ticket con IA', tortilla: 'Tortilla', manual: 'Captura manual' };
+  const fact = (label, value) => `<div class="po-fact"><span>${label}</span><b>${value}</b></div>`;
+  const m = openModal(`<div class="po-head">
+      <div class="po-art">${boxSVG(currentTheme(), 'po-art-svg')}</div>
+      <div class="po-head-text">
+        <h2>Orden ${esc(o.folio)} <span class="badge received">${PO_STATUS.received}</span></h2>
+        <p class="po-sup"><i class="ic ic-box"></i> ${esc(o.supplier_name || 'Sin proveedor')}</p>
+        <p class="muted">${o.source === 'tortilla' ? 'Pago de tortilla registrado' : 'Recibida'} el <b>${dateTime(o.received_at)}</b></p>
+      </div>
+    </div>
+    <div class="po-facts">
+      ${fact(o.source === 'tortilla' ? 'Entregas' : 'Productos', `${o.source === 'tortilla' ? o.items.length : nProd}${nPerish ? ` <small>+ ${nPerish} perecedero${nPerish === 1 ? '' : 's'}</small>` : ''}`)}
+      ${fact('Total', fmt(o.total ?? tt.total))}
+      ${fact('Pago con efectivo de caja', num(o.cash_paid) ? fmt(o.cash_paid) : 'No')}
+      ${o.expected_date ? fact('Fecha esperada', esc(o.expected_date.split('-').reverse().join('/'))) : ''}
+      ${fact('Origen', SOURCE[o.source] || SOURCE.manual)}
+    </div>
+    <p class="muted"><small>${o.source === 'tortilla' ? 'La existencia se sumó al anotar cada entrega.' : 'El inventario ya se actualizó con esta compra.'}</small></p>
+    ${o.ticket_photo ? '<p><button type="button" class="btn sm" id="poPhoto"><i class="ic ic-camera"></i> Ver foto del ticket</button></p>' : o.ticket_photo === '' ? '<p class="muted"><small>La foto del ticket ya se borró (se guardan 90 días).</small></p>' : ''}
+    <div class="table-wrap"><table class="table compact po-read"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th></tr></thead>
+    <tbody>${o.items.map((i) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}${isIgnoredLine(i) ? ' po-ign' : ''}">
+      <td>${isIgnoredLine(i) ? `<s>${esc(i.name)}</s> <span class="badge">Ignorado</span>` : esc(i.name)}${isPerishLine(i) ? ' <span class="badge"><i class="ic ic-leaf"></i> Perecederos</span>' : ''}${i.ticket_name && i.ticket_name !== i.name ? `<br><small class="muted">ticket: ${esc(i.ticket_name)}</small>` : ''}</td>
+      <td class="r">${esc(qtyLabel(i))}</td><td class="r">${fmt(num(i.cost))}</td>
+      ${showNet ? `<td class="r"><small class="muted">${isIgnoredLine(i) ? '' : fmt(netCost(o, i))}</small></td>` : ''}
+      <td class="r">${isIgnoredLine(i) ? `<s class="muted">${fmt(num(i.qty) * num(i.cost))}</s>` : fmt(num(i.qty) * num(i.cost))}</td></tr>`).join('')}</tbody></table></div>
+    <div class="po-totals">
+      <div class="po-line"><span>Subtotal${nIgn ? ` <small class="muted">(${nIgn} ignorado${nIgn === 1 ? '' : 's'}, no cuentan)</small>` : ''}</span><b>${fmt(tt.subtotal)}</b></div>
+      ${tt.discount ? `<div class="po-line"><span>Descuento ${esc(discLabel(o))}${o.discount_prorate !== false ? ' <small class="muted">(repartido en el costo)</small>' : ''}</span><b class="neg">−${fmt(tt.discount)}</b></div>` : ''}
+      <div class="cart-total"><span>Total</span><b>${fmt(o.total ?? tt.total)}</b></div>
+    </div>
+    <div class="po-notes"><span><i class="ic ic-file"></i> Notas</span><p>${o.notes ? esc(o.notes) : '<span class="muted">Sin notas.</span>'}</p></div>
+    <div class="row gap end wrap">
+      ${opts.back ? '<button class="btn ghost" id="poBack"><i class="ic ic-arrow-left"></i> Volver a la ficha</button>' : ''}
+      <button class="btn ghost" data-action="close">Cerrar</button>
+      <button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>
+    </div>`, { wide: true });
+  $('#poBack', m)?.addEventListener('click', () => opts.back());
+  $('#poPhoto', m)?.addEventListener('click', async () => { try { window.open(URL.createObjectURL(await ticketBlob(o.ticket_photo)), '_blank'); } catch (e) { toast(e.message, 'err'); } });
+  $('#poPrint', m)?.addEventListener('click', () => printPO(o));
+}
+
 function poModal(order, opts = {}) {
+  if (order?.status === 'received' && order.folio) return poReceivedModal(structuredClone(order), opts);
   const isNew = !order || !order.folio;
   const o = order ? structuredClone(order) : { id: uuid(), folio: '', supplier_id: '', supplier_name: '', status: 'draft', items: [], total: 0, notes: '', expected_date: '', source: 'manual' };
   o.discount_type = o.discount_type || 'pct';

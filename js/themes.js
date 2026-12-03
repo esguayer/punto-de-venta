@@ -246,6 +246,7 @@ export function registerSVG(themeKey = '', cls = '') {
   <ellipse cx="196" cy="298" rx="34" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
   <ellipse cx="316" cy="298" rx="34" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
   <path d="M184 292v10M196 290v12M208 292v10M304 292v10M316 290v12M328 292v10" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>
+  </g>
   ${checkBadge}
 </svg>`;
 }
@@ -267,5 +268,27 @@ export function countSVG(themeKey = '', cls = '', ok = true) {
   <ellipse cx="352" cy="318" rx="32" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
   <path d="M148 312v10M160 310v12M172 312v10M340 312v10M352 310v12M364 312v10" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>
   ${ok ? checkBadge : warnBadge}
+</svg>`;
+}
+// Mercancía recibida: el mismo capibara cargando una caja de cartón (orden de compra recibida)
+export function boxSVG(themeKey = '', cls = '') {
+  return `<svg class="${cls}" viewBox="0 -76 512 588" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <ellipse cx="256" cy="502" rx="170" ry="12" fill="#000" fill-opacity=".12"/>
+  ${bigCapyHead(themeKey)}
+  <g transform="translate(20.5 60) scale(.92)">
+  <path d="M112 292L148 258H364L400 292Z" fill="#e0b07a" stroke="#7c4a1e" stroke-width="10" stroke-linejoin="round"/>
+  <rect x="112" y="292" width="288" height="188" rx="8" fill="#d4a06a" stroke="#7c4a1e" stroke-width="10"/>
+  <path d="M112 292H400" stroke="#7c4a1e" stroke-width="10"/>
+  <rect x="232" y="292" width="48" height="188" fill="#f3d9a4" stroke="#b9853f" stroke-width="4"/>
+  <rect x="300" y="390" width="78" height="54" rx="6" fill="#fffbeb" stroke="#b9853f" stroke-width="4"/>
+  <path d="M312 406H366M312 418H354M312 430H360" stroke="#a8a29e" stroke-width="5" stroke-linecap="round"/>
+  <g stroke="#7c4a1e" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M150 360V326M138 338L150 326L162 338"/><path d="M190 360V326M178 338L190 326L202 338"/>
+  </g>
+  <ellipse cx="140" cy="300" rx="32" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
+  <ellipse cx="372" cy="300" rx="32" ry="20" fill="${FUR_D}" stroke="${INK}" stroke-width="8"/>
+  <path d="M128 294v10M140 292v12M152 294v10M360 294v10M372 292v12M384 294v10" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  ${checkBadge}
 </svg>`;
 }
