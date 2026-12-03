@@ -570,20 +570,65 @@ function render() {
 const afterRender = {};
 
 // ---------- VENDER ----------
-function topSellers(days = 30, n = 12) {
+// Favoritos (marcados con la estrella) y, en su propia sección debajo, los productos de la categoría Mostrador
+function favoriteList() {
+  const pinned = S.products.filter((p) => p.is_favorite && p.active !== false);
+  return { pinned, counter: counterProducts() };
+}
+// Mostrador: productos de esa categoría que no son favoritos (ya salen arriba). El administrador oculta los que no quiere
+// ver (app_settings 'counter_products'); los nuevos de la categoría aparecen solos. Se muestran hasta COUNTER_MAX para no
+// saturar la pantalla, los más vendidos de los últimos 30 días primero.
+const COUNTER_CAT = 'Mostrador';
+const COUNTER_MAX = 12;
+const isCounterProduct = (p) => p.active !== false && norm(String(p.category || '').trim()) === norm(COUNTER_CAT);
+const counterHidden = () => new Set(S.appSettings.get('counter_products')?.value?.hidden_ids || []);
+function salesByProduct(days = 30) {
   const since = new Date(Date.now() - days * 864e5).toISOString();
   const count = new Map();
   for (const s of S.sales) {
     if (s.status !== 'completed' || s.created_at < since) continue;
     for (const it of s.items || []) if (it.product_id) count.set(it.product_id, (count.get(it.product_id) || 0) + Number(it.qty));
   }
-  return [...count.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => product(id)).filter((p) => p && p.active !== false).slice(0, n);
+  return count;
 }
-// Favoritos (marcados con la estrella) y, en su propia sección debajo, los más vendidos que no son favoritos
-function favoriteList() {
-  const pinned = S.products.filter((p) => p.is_favorite && p.active !== false);
-  const ids = new Set(pinned.map((p) => p.id));
-  return { pinned, top: topSellers().filter((p) => !ids.has(p.id)) };
+function counterProducts() {
+  const hidden = counterHidden();
+  const sold = salesByProduct();
+  const all = S.products.filter((p) => isCounterProduct(p) && !p.is_favorite && !hidden.has(p.id))
+    .sort((a, b) => (sold.get(b.id) || 0) - (sold.get(a.id) || 0) || a.name.localeCompare(b.name, 'es'));
+  return { shown: all.slice(0, COUNTER_MAX), total: all.length };
+}
+// El administrador elige qué productos de Mostrador se ven en Vender
+function counterModal() {
+  if (!isAdmin()) return toast('Solo el administrador elige los productos de Mostrador', 'err');
+  const hidden = counterHidden();
+  const list = S.products.filter(isCounterProduct).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  const on = new Set(list.filter((p) => !hidden.has(p.id)).map((p) => p.id));
+  openModal(`<h2>Mostrador en Vender</h2>
+    <p class="muted"><small>Marca los productos de la categoría <b>${COUNTER_CAT}</b> que se ven en <b>Vender</b>, debajo de Favoritos. Se muestran hasta ${COUNTER_MAX}, los más vendidos primero. Los favoritos ya salen en Favoritos. Los productos nuevos de ${COUNTER_CAT} se muestran solos.</small></p>
+    ${list.length ? `<div class="row gap wrap"><input id="ctSearch" class="grow" type="search" placeholder="Buscar…" autocomplete="off">
+      <button class="btn sm" id="ctAll">Mostrar todos</button><button class="btn sm" id="ctNone">Ocultar todos</button></div>
+    <p class="muted" id="ctCount"></p>
+    <div class="list ct-list">${list.map((p) => `<label class="list-row check" data-name="${esc(norm(p.name))}"><span class="row gap"><input type="checkbox" class="ctOn" value="${p.id}" ${on.has(p.id) ? 'checked' : ''}> ${esc(p.name)}</span>
+      <small class="muted">${fmt(p.price)}${p.is_favorite ? ' · ya está en Favoritos' : ''}</small></label>`).join('')}</div>`
+    : `<p class="muted">Aún no hay productos en la categoría ${COUNTER_CAT}. Asígnasela en <b>Productos → Editar</b>.</p>`}
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button>${list.length ? '<button class="btn primary" id="ctSave">Guardar</button>' : ''}</div>`, { wide: true });
+  if (!list.length) return;
+  const count = () => { const n = $$('.ctOn').filter((c) => c.checked).length; $('#ctCount').textContent = `${n} de ${list.length} se muestran${n > COUNTER_MAX ? ` (en pantalla caben ${COUNTER_MAX}: salen los más vendidos)` : ''}`; };
+  $$('.ctOn').forEach((c) => c.addEventListener('change', count));
+  $('#ctAll').addEventListener('click', () => { $$('.ctOn').forEach((c) => { if (!c.closest('label').hidden) c.checked = true; }); count(); });
+  $('#ctNone').addEventListener('click', () => { $$('.ctOn').forEach((c) => { if (!c.closest('label').hidden) c.checked = false; }); count(); });
+  $('#ctSearch').addEventListener('input', (e) => { const t = norm(e.target.value); $$('.ct-list label').forEach((l) => { l.hidden = !!t && !l.dataset.name.includes(t); }); });
+  count();
+  $('#ctSave').addEventListener('click', async () => {
+    // Se guardan los ocultos de Mostrador; se conservan los que ya no son de la categoría (por si vuelven)
+    const ids = new Set(list.map((p) => p.id));
+    const hiddenIds = [...[...hidden].filter((id) => !ids.has(id)), ...$$('.ctOn').filter((c) => !c.checked).map((c) => c.value)];
+    const prev = S.appSettings.get('counter_products');
+    closeModal();
+    await saveMany([['app_settings', { ...(prev || {}), id: 'counter_products', value: { hidden_ids: hiddenIds }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }]]);
+    toast('Mostrador actualizado', 'ok');
+  });
 }
 function searchProducts(q) {
   const t = norm(q);
@@ -604,7 +649,7 @@ function productTile(p, pin) {
     <span class="tile-media ${src ? 'has-photo' : ''}" style="--h:${hueOf(p.name)}">
       <span class="tile-initials">${esc(initials(p.name))}</span>
       ${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" data-onerr="tile">` : ''}
-      ${pin ? '<span class="tile-badge fav" title="Favorito"><i class="ic ic-star-fill"></i></span>' : '<span class="tile-badge hot" title="De los más vendidos"><i class="ic ic-trending"></i></span>'}
+      ${pin === 'counter' ? '' : pin ? '<span class="tile-badge fav" title="Favorito"><i class="ic ic-star-fill"></i></span>' : '<span class="tile-badge hot" title="De los más vendidos"><i class="ic ic-trending"></i></span>'}
     </span>
     <span class="tile-body">
       <span class="tile-name">${esc(p.name)}</span>
@@ -640,8 +685,8 @@ function viewSell() {
       ${S.search ? `<h3>Resultados ${sc('↑ ↓ y Enter')}</h3><div class="tiles" id="sellResults">${results.map((p) => productTile(p, p.is_favorite)).join('') || '<p class="muted">Sin resultados</p>'}</div>` : ''}
       <h3>Favoritos</h3>
       <div class="tiles">${favs.pinned.map((p) => productTile(p, true)).join('') || '<p class="muted">Marca productos con <i class="ic ic-star-fill"></i> en <b>Productos</b> para tenerlos siempre aquí.</p>'}</div>
-      ${favs.top.length ? `<h3>Más vendidos <small class="muted">· sugeridos, últimos 30 días</small></h3>
-      <div class="tiles">${favs.top.map((p) => productTile(p, false)).join('')}</div>` : ''}
+      ${favs.counter.total || isAdmin() ? `<h3 class="row gap">Mostrador${favs.counter.total > COUNTER_MAX ? ` <small class="muted">· ${COUNTER_MAX} de ${favs.counter.total}, los más vendidos</small>` : ''}${isAdmin() ? '<button class="btn sm ghost" data-action="counter-pick">Elegir productos</button>' : ''}</h3>
+      <div class="tiles">${favs.counter.shown.map((p) => productTile(p, 'counter')).join('') || `<p class="muted">No hay productos de ${COUNTER_CAT} para mostrar.${isAdmin() ? ' Usa <b>Elegir productos</b> o asigna la categoría en <b>Productos</b>.' : ''}</p>`}</div>` : ''}
     </section>
     <aside class="cart">
       <h3>Venta actual ${S.cart.length ? sc('↑ ↓ + − Supr') : ''}</h3>
@@ -4576,6 +4621,7 @@ const actions = {
   'bulk-new': guard('products_edit', () => productModal(null, { preset: { unit: 'kg' }, onSaved: () => perishablesModal() })),
   'fx-edit': () => fxModal(),
   'categories': () => categoriesModal(),
+  'counter-pick': () => counterModal(),
   'scale-test': async () => {
     const box = $('#scRead');
     const prev = S.settings.scale;
