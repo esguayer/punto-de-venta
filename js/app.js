@@ -22,7 +22,21 @@ const isDesktop = () => matchMedia('(pointer: fine) and (min-width: 701px)').mat
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
 const DEFAULT_NAME = 'Abarrotes Aracely';
-const PAY = { cash: 'Efectivo', mp_point: 'Tarjeta (Mercado Pago Point)', card_other: 'Tarjeta (otra terminal)', transfer: 'Transferencia', credit: 'A cuenta (fiado)' };
+const PAY = { cash: 'Efectivo', mp_point: 'Tarjeta (Mercado Pago Point)', card_other: 'Tarjeta (otra terminal)', transfer: 'Transferencia', credit: 'A cuenta (fiado)', split: 'Pago dividido' };
+// Cobro dividido (payment_method = 'split'): payments = [{ method, amount }]. Los demás cobros son de un solo método por el total.
+// El fiado no se combina: se carga completo a la cuenta del cliente.
+const SPLIT_METHODS = ['cash', 'mp_point', 'card_other', 'transfer'];
+const PAY_SHORT = { cash: 'Efectivo', mp_point: 'Tarjeta Point', card_other: 'Tarjeta', transfer: 'Transferencia', credit: 'A cuenta' };
+const PAY_CLS = { cash: 'm-cash', mp_point: 'm-card', card_other: 'm-card', transfer: 'm-transfer', credit: 'm-credit' };
+const salePays = (s) => (s.payment_method === 'split' && Array.isArray(s.payments) && s.payments.length
+  ? s.payments.map((p) => ({ method: p.method, amount: Number(p.amount) || 0 }))
+  : [{ method: s.payment_method, amount: Number(s.total) || 0 }]);
+// Cuánto de la venta se pagó con un método
+const paidWith = (s, m) => r2(salePays(s).filter((p) => p.method === m).reduce((t, p) => t + p.amount, 0));
+const usesMethod = (s, m) => salePays(s).some((p) => p.method === m && p.amount > 0);
+const payLabel = (s) => (s.payment_method === 'split' ? `Dividido: ${salePays(s).map((p) => `${PAY_SHORT[p.method] || p.method} ${fmt(p.amount)}`).join(' + ')}` : PAY[s.payment_method] || s.payment_method || '');
+// Etiquetas de color del método de pago (en el registro de ventas)
+const payChips = (s) => `<span class="paychips">${s.payment_method === 'split' ? '<span class="paysplit" title="Pago dividido">÷</span>' : ''}${salePays(s).map((p) => `<span class="paychip ${PAY_CLS[p.method] || ''}">${esc(PAY_SHORT[p.method] || p.method || '—')}${s.payment_method === 'split' ? ` <b>${fmt(p.amount)}</b>` : ''}</span>`).join('')}</span>`;
 const PO_STATUS = { draft: 'Borrador', sent: 'Enviada', received: 'Recibida', cancelled: 'Cancelada' };
 
 // ---------- permisos ----------
@@ -791,7 +805,8 @@ function checkoutModal() {
       <button class="pay" data-sc="Ctrl+M" data-method="mp_point" ${term ? '' : 'title="Configura la terminal en Ajustes"'}><i class="ic ic-card"></i><span>Tarjeta<br><small>Mercado Pago Point</small></span></button>
       <button class="pay" data-sc="Ctrl+O" data-method="card_other"><i class="ic ic-card"></i><span>Tarjeta<br><small>otra terminal</small></span></button>
       <button class="pay" data-sc="Ctrl+B" data-method="transfer"><i class="ic ic-bank"></i><span>Transferencia</span></button>
-      <button class="pay span2" data-sc="Ctrl+F" data-method="credit"><i class="ic ic-user"></i><span>A cuenta (fiado)<br><small>cliente frecuente</small></span></button>
+      <button class="pay" data-sc="Ctrl+F" data-method="credit"><i class="ic ic-user"></i><span>A cuenta (fiado)<br><small>cliente frecuente</small></span></button>
+      <button class="pay" data-sc="Ctrl+D" data-method="split"><i class="ic ic-coins"></i><span>Dividir pago<br><small>efectivo + tarjeta…</small></span></button>
     </div>
     <div id="payDetail"></div>
     <div class="row end"><button class="btn ghost" data-action="close">Cancelar ${sc('Esc')}</button></div>`);
@@ -828,6 +843,8 @@ function choosePay(method, total) {
       if (rec < total) return toast('El monto recibido es menor al total', 'err');
       completeSale('cash', { cash_received: rec, change_given: r2(rec - total) });
     });
+  } else if (method === 'split') {
+    splitPay(box, total);
   } else if (method === 'mp_point') {
     if (!S.settings.terminal_id) { box.innerHTML = '<p class="warn">Primero elige tu terminal Mercado Pago Point en <b>Ajustes</b>.</p>'; return; }
     if (!navigator.onLine) { box.innerHTML = '<p class="warn">Sin internet no se puede enviar el cobro a la terminal. Usa "Tarjeta (otra terminal)" si cobras directo en el dispositivo, o efectivo.</p>'; return; }
@@ -867,7 +884,70 @@ function choosePay(method, total) {
   }
 }
 
-async function payWithPoint(total) {
+// Cobro dividido: un monto por método; si hay efectivo, lo recibido y el cambio. La parte con Point se manda a la terminal al final.
+function splitPay(box, total) {
+  const term = !!S.settings.terminal_id;
+  const methods = SPLIT_METHODS.filter((m) => m !== 'mp_point' || term);
+  box.innerHTML = `<div class="split-pay">
+      <p class="muted"><small>Escribe cuánto paga con cada método. <b>Resto</b> llena lo que falta.</small></p>
+      ${methods.map((m) => `<div class="split-row ${PAY_CLS[m]}"><span class="split-name"><span class="mkey ${PAY_CLS[m]}"></span>${esc(PAY[m])}</span>
+        <input class="num splitAmt" data-m="${m}" inputmode="decimal" placeholder="0.00" autocomplete="off">
+        <button type="button" class="btn sm ghost splitRest" data-m="${m}">Resto</button></div>`).join('')}
+      <div class="split-cash hidden" id="splitCash"><label>Efectivo recibido<input class="num" id="splitRecv" inputmode="decimal" autocomplete="off"></label><span>Cambio <b id="splitChg">${fmt(0)}</b></span></div>
+      <div class="change-box" id="splitBox"><span>Falta</span><b id="splitLeft">${fmt(total)}</b></div>
+    </div>
+    <button class="btn primary big full" id="payOk">Confirmar venta ${sc('Enter')}</button>`;
+  const amt = (m) => r2(num($(`.splitAmt[data-m="${m}"]`, box)?.value));
+  const parts = () => methods.map((m) => ({ method: m, amount: amt(m) })).filter((x) => x.amount > 0);
+  let recvTouched = false;
+  const upd = () => {
+    const paid = r2(parts().reduce((t, x) => t + x.amount, 0));
+    const left = r2(total - paid);
+    $('#splitLeft', box).textContent = fmt(Math.abs(left));
+    $('#splitBox span', box).textContent = left > 0 ? 'Falta' : left < 0 ? 'Sobra' : 'Completo';
+    $('#splitBox', box).classList.toggle('short', left !== 0);
+    const cash = amt('cash');
+    $('#splitCash', box).classList.toggle('hidden', !cash);
+    if (!recvTouched) $('#splitRecv', box).value = cash || '';
+    $('#splitChg', box).textContent = fmt(Math.max(0, r2(num($('#splitRecv', box).value) - cash)));
+  };
+  $$('.splitAmt', box).forEach((el) => {
+    el.addEventListener('input', upd);
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#payOk').click(); } });
+  });
+  $('#splitRecv', box).addEventListener('input', () => { recvTouched = true; upd(); });
+  $('#splitRecv', box).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#payOk').click(); } });
+  $$('.splitRest', box).forEach((b) => b.addEventListener('click', () => {
+    const el = $(`.splitAmt[data-m="${b.dataset.m}"]`, box);
+    el.value = '';
+    const rest = r2(total - parts().reduce((t, x) => t + x.amount, 0));
+    if (rest > 0) el.value = rest;
+    upd(); el.focus();
+  }));
+  $('.splitAmt', box).focus();
+  upd();
+  $('#payOk').addEventListener('click', () => {
+    const ps = parts();
+    const paid = r2(ps.reduce((t, x) => t + x.amount, 0));
+    if (Math.abs(paid - total) > 0.004) return toast(paid < total ? `Falta ${fmt(r2(total - paid))} por cubrir` : `Los montos suman ${fmt(r2(paid - total))} de más`, 'err');
+    if (ps.length < 2) return toast('Para pagar con un solo método, elígelo arriba', 'err');
+    const cash = amt('cash');
+    const extra = { payments: ps };
+    if (cash) {
+      const rec = r2(num($('#splitRecv', box).value));
+      if (rec < cash) return toast('El efectivo recibido es menor a la parte en efectivo', 'err');
+      extra.cash_received = rec; extra.change_given = r2(rec - cash);
+    }
+    const mp = amt('mp_point');
+    if (mp) {
+      if (!navigator.onLine) return toast('Sin internet no se puede enviar el cobro a la terminal', 'err');
+      return payWithPoint(mp, (orderId) => completeSale('split', { ...extra, mp_order_id: orderId }));
+    }
+    completeSale('split', extra);
+  });
+}
+
+async function payWithPoint(total, onPaid = (orderId) => completeSale('mp_point', { mp_order_id: orderId })) {
   blockInPreview(); // en vista previa nunca se manda un cobro real a la terminal
   const box = $('#payDetail');
   const ext = `POS-${S.device.prefix}-${Date.now()}`;
@@ -896,7 +976,7 @@ async function payWithPoint(total) {
       if (st) st.textContent = { created: 'Esperando que la terminal reciba el cobro…', at_terminal: 'En la terminal: esperando tarjeta…' }[o.status] || `Estado: ${o.status}`;
       if (o.status === 'processed') {
         modalClose = null;
-        return completeSale('mp_point', { mp_order_id: order.id });
+        return onPaid(order.id);
       }
       if (['canceled', 'refunded', 'expired', 'failed'].includes(o.status)) {
         modalClose = null;
@@ -913,7 +993,7 @@ async function completeSale(method, extra = {}) {
   const sale = {
     id: uuid(), folio: await nextFolio('V'), device_id: S.device.id, session_id: S.session?.id || null,
     items: S.cart.map((i) => ({ product_id: i.product_id, name: i.name, qty: i.qty, price: i.price, ...(i.unit ? { unit: i.unit } : {}) })),
-    subtotal: total, total, payment_method: method,
+    subtotal: total, total, payment_method: method, payments: method === 'split' ? extra.payments : null,
     cash_received: extra.cash_received ?? null, change_given: extra.change_given ?? null,
     mp_order_id: extra.mp_order_id ?? null, status: 'completed', seller: me()?.name || sync.userEmail(),
     customer_id: extra.customer_id ?? null, customer_name: extra.customer_name ?? null,
@@ -934,7 +1014,7 @@ function ticketHtml(sale) {
     <p>${esc(sale.folio)} · ${dateTime(sale.created_at)}</p>
     <table>${sale.items.map((i) => `<tr><td>${i.unit === 'kg' ? `${kgFmt(i.qty)} × ${esc(i.name)} <small>(${fmt(i.price)}/kg)</small>` : `${i.qty} × ${esc(i.name)}`}</td><td class="r">${fmt(r2(i.qty * i.price))}</td></tr>`).join('')}</table>
     <p class="r"><b>Total ${fmt(sale.total)}</b></p>
-    <p>${PAY[sale.payment_method] || ''}${sale.cash_received != null ? ` · Recibido ${fmt(sale.cash_received)} · Cambio ${fmt(sale.change_given)}` : ''}${sale.customer_name ? `<br>Cliente: <b>${esc(sale.customer_name)}</b>` : ''}</p>
+    <p>${sale.payment_method === 'split' ? `<b>Pago dividido</b><br>${salePays(sale).map((x) => `${esc(PAY[x.method] || x.method)}: ${fmt(x.amount)}`).join('<br>')}<br>` : PAY[sale.payment_method] || ''}${sale.cash_received != null ? `${sale.payment_method === 'split' ? '' : ' · '}Efectivo recibido ${fmt(sale.cash_received)} · Cambio ${fmt(sale.change_given)}` : ''}${sale.customer_name ? `<br>Cliente: <b>${esc(sale.customer_name)}</b>` : ''}</p>
     ${sale.status === 'cancelled' ? '<p><b>VENTA CANCELADA</b></p>' : ''}
     ${returnsOf(sale).map((r) => `<p>Devolución ${esc(r.folio)} · ${dateTime(r.created_at)}: <b>−${fmt(r.amount)}</b><br><small>${r.items.map((i) => `${i.qty} × ${esc(i.name)}`).join(', ')}</small></p>`).join('')}
     <p class="center">${esc(S.settings.ticket_footer || '')}</p>
@@ -2090,9 +2170,11 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
       <label class="check"><input type="checkbox" name="is_favorite" ${p.is_favorite ? 'checked' : ''}> <i class="ic ic-star-fill"></i> Favorito (acceso rápido)</label>
       <label class="check"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> Activo</label>
     </form>
+    ${!isNew && isAdmin() ? `<details class="sc-box"><summary><i class="ic ic-store"></i> Últimos costos por proveedor${productSupplierCosts(p.id).length ? ` <small class="muted">(${productSupplierCosts(p.id).length})</small>` : ''}</summary>${supplierCostsHtml(productSupplierCosts(p.id))}</details>` : ''}
     <div class="row gap end">
       ${!isNew ? '<button class="btn danger ghost" id="pDel">Eliminar</button><span class="grow"></span>' : ''}
       <button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="pSave">Guardar</button></div>`, { onClose: () => onCancel?.() });
+  if (!isNew) bindSupplierCosts($('#modal'), () => productModal(product(p.id) || p, { onSaved, onCancel }));
   // Otros códigos: el lector teclea el código y Enter; el Enter separa con coma para escanear el siguiente
   $('#pAltCodes').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
@@ -2217,11 +2299,13 @@ function sessionSummary(sess) {
   let cancelled = 0;
   for (const s of sales) {
     if (s.status === 'cancelled') cancelled++;
-    const k = s.payment_method;
-    by[k] = by[k] || { n: 0, total: 0 };
-    // El efectivo de una venta entró a la caja aunque después se cancele (la devolución es un egreso);
-    // para tarjeta y transferencia solo cuentan las ventas vigentes.
-    if (k === 'cash' || s.status === 'completed') { by[k].n++; by[k].total = r2(by[k].total + Number(s.total)); }
+    // Un cobro dividido suma cada parte a su método (la venta cuenta en cada uno)
+    for (const { method: k, amount } of salePays(s)) {
+      by[k] = by[k] || { n: 0, total: 0 };
+      // El efectivo de una venta entró a la caja aunque después se cancele (la devolución es un egreso);
+      // para tarjeta y transferencia solo cuentan las ventas vigentes.
+      if (k === 'cash' || s.status === 'completed') { by[k].n++; by[k].total = r2(by[k].total + amount); }
+    }
   }
   const sum = (arr) => r2(arr.reduce((t, m) => t + Number(m.amount), 0));
   const ins = sum(moves.filter((m) => m.type === 'in' && m.kind !== 'debt'));
@@ -2346,8 +2430,8 @@ const CASH_DETAIL = {
 };
 function cashDetailRows(sess, sum, key) {
   if (key === 'sales') {
-    return S.sales.filter((s) => s.session_id === sess.id && s.payment_method === 'cash').sort(byDate)
-      .map((s) => ({ at: s.created_at, what: `Venta ${s.folio}${s.status === 'cancelled' ? ' (cancelada después; su devolución está en egresos)' : ''}`, detail: s.items.slice(0, 3).map((i) => `${qtyLabel(i)} × ${i.name}`).join(', ') + (s.items.length > 3 ? ` y ${s.items.length - 3} más` : ''), who: s.seller, amount: s.total }));
+    return S.sales.filter((s) => s.session_id === sess.id && usesMethod(s, 'cash')).sort(byDate)
+      .map((s) => ({ at: s.created_at, what: `Venta ${s.folio}${s.payment_method === 'split' ? ` (pago dividido, total ${fmt(s.total)})` : ''}${s.status === 'cancelled' ? ' (cancelada después; su devolución está en egresos)' : ''}`, detail: s.items.slice(0, 3).map((i) => `${qtyLabel(i)} × ${i.name}`).join(', ') + (s.items.length > 3 ? ` y ${s.items.length - 3} más` : ''), who: s.seller, amount: paidWith(s, 'cash') }));
   }
   if (key === 'in+' || key === 'out+') {
     const t = key === 'in+' ? 'in' : 'out';
@@ -2672,7 +2756,7 @@ function viewPurchases() {
     <div class="table-wrap"><table class="table">
       <thead><tr><th>Folio</th><th>Proveedor</th><th>Fecha</th><th>Estado</th><th class="r">Total</th><th></th></tr></thead>
       <tbody>${S.pos.map((o) => `<tr>
-        <td>${esc(o.folio)}${o.source === 'ai_ticket' ? ' <span title="Creada desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${pendingLines(o).length && (o.status === 'draft' || o.status === 'sent') ? ` <span class="badge pend">${pendingLines(o).length} pendiente(s)</span>` : ''}</td>
+        <td>${esc(o.folio)}${o.source === 'ai_ticket' ? ' <span title="Creada desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${o.edited_at ? ` <span class="badge" title="Editada el ${esc(dateTime(o.edited_at))}${o.edited_by ? ` por ${esc(o.edited_by)}` : ''}">Editada</span>` : ''}${pendingLines(o).length && (o.status === 'draft' || o.status === 'sent') ? ` <span class="badge pend">${pendingLines(o).length} pendiente(s)</span>` : ''}</td>
         <td>${esc(o.supplier_name || '—')}</td><td>${dateTime(o.created_at)}</td>
         <td><span class="badge ${o.status}">${PO_STATUS[o.status]}</span>${isAdmin() && o.status === 'received' && lowMarginLines(o).length ? ` <button class="badge pend lm-badge" data-lm="${o.id}" title="Productos con margen menor a ${pctFmt(MIN_MARGIN)}">Margen bajo: ${lowMarginLines(o).length}</button>` : ''}</td>
         <td class="r">${fmt(o.total)}${num(o.discount_amount) ? `<br><small class="muted">desc. ${esc(discLabel(o))}</small>` : ''}${num(o.tax_amount) ? `<br><small class="muted">imp. ${esc(taxLabel(o))}</small>` : ''}</td>
@@ -2754,6 +2838,43 @@ function lowMarginModal(o, lines) {
   }));
 }
 
+// Últimos costos de cada producto por proveedor. Salen de las órdenes recibidas (también de las editadas):
+// por cada producto y proveedor queda la compra más reciente. Solo los ve el administrador.
+let costIdx = { pos: null, map: null };
+function supplierCostIndex() {
+  if (costIdx.pos === S.pos) return costIdx.map;
+  const map = new Map(); // product_id → Map(proveedor → { supplier_id, supplier_name, cost, net, at, folio, po_id, qty })
+  const recv = S.pos.filter((o) => o.status === 'received' && o.received_at).sort((a, b) => String(b.received_at).localeCompare(String(a.received_at)));
+  for (const o of recv) {
+    const sup = o.supplier_id || (o.supplier_name ? `n:${o.supplier_name}` : '');
+    for (const i of o.items || []) {
+      if (!i.product_id || isIgnoredLine(i) || !(num(i.cost) > 0)) continue;
+      if (!map.has(i.product_id)) map.set(i.product_id, new Map());
+      const bySup = map.get(i.product_id);
+      if (bySup.has(sup)) continue; // ya está la compra más reciente de este proveedor
+      bySup.set(sup, { product_id: i.product_id, supplier_id: o.supplier_id || '', supplier_name: S.suppliers.find((x) => x.id === o.supplier_id)?.name || o.supplier_name || '', cost: num(i.cost), net: r2(netCost(o, i)), at: o.received_at, folio: o.folio, po_id: o.id, qty: num(i.qty) });
+    }
+  }
+  costIdx = { pos: S.pos, map };
+  return map;
+}
+// Del más reciente al más viejo
+const productSupplierCosts = (pid) => [...(supplierCostIndex().get(pid)?.values() || [])].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+const supplierProductCosts = (supplierId) => [...supplierCostIndex().values()].map((m) => m.get(supplierId)).filter(Boolean).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+const lastSupplierCost = (pid, supplierId) => (supplierId ? supplierCostIndex().get(pid)?.get(supplierId) || null : null);
+function supplierCostsHtml(rows, { by = 'supplier' } = {}) {
+  if (!rows.length) return `<p class="muted"><small>${by === 'supplier' ? 'Aún no hay compras recibidas de este producto.' : 'Aún no hay compras recibidas de este proveedor.'}</small></p>`;
+  return `<div class="table-wrap sc-wrap"><table class="table compact"><thead><tr><th>${by === 'supplier' ? 'Proveedor' : 'Producto'}</th><th class="r">Costo</th><th class="r">Costo neto</th><th>Fecha</th><th>Orden</th></tr></thead>
+    <tbody>${rows.map((x) => `<tr><td>${by === 'supplier' ? esc(x.supplier_name || 'Sin proveedor') : esc(product(x.product_id)?.name || x.product_id)}</td>
+      <td class="r">${fmt(x.cost)}</td><td class="r">${x.net !== r2(x.cost) ? fmt(x.net) : '<small class="muted">igual</small>'}</td>
+      <td><small>${dateTime(x.at)}</small></td><td><button type="button" class="btn sm ghost" data-sc-po="${x.po_id}">${esc(x.folio)}</button></td></tr>`).join('')}</tbody></table></div>
+    <p class="muted"><small>Costo neto: con el descuento y los impuestos de la orden repartidos. Solo lo ve el administrador.</small></p>`;
+}
+// Los botones de folio abren la orden; al cerrarla se vuelve a donde estaba
+function bindSupplierCosts(root, back) {
+  $$('[data-sc-po]', root).forEach((b) => b.addEventListener('click', () => { const o = S.pos.find((x) => x.id === b.dataset.scPo); if (o) poModal(o, { back }); }));
+}
+
 // ¿Se pagó la compra con efectivo de la caja? (al recibir mercancía)
 function cashPayHtml(total) {
   const sum = S.session ? sessionSummary(S.session) : null;
@@ -2783,6 +2904,50 @@ const purchasePayment = (o, amount) => ['cash_movements', {
   reason: `Pago ${o.folio}${o.supplier_name ? ` · ${o.supplier_name}` : ''}`, user_name: userName(), device_id: S.device.id,
 }];
 
+// Una orden recibida se puede editar (cantidades, costos, productos, descuento, impuestos, proveedor y pago de caja):
+// el administrador siempre; quien tiene permiso de compras, solo el mismo día en que se recibió.
+// Las de tortilla no: su existencia se sumó con cada entrega.
+const receivedToday = (o) => !!o.received_at && ymd(new Date(o.received_at)) === ymd(new Date());
+const canEditReceived = (o) => o.status === 'received' && o.source !== 'tortilla' && (isAdmin() || (can('purchases') && receivedToday(o)));
+// Qué cambió entre dos versiones de una orden, en renglones de texto (para el registro de cambios)
+function poChangeLines(a, b) {
+  const qtyTxt = (n) => String(Math.round(num(n) * 1000) / 1000);
+  const lines = (x) => {
+    const m = new Map();
+    for (const i of x.items || []) {
+      if (isIgnoredLine(i)) continue;
+      const k = i.product_id || `n:${i.name}`;
+      const cur = m.get(k) || { name: i.name || product(i.product_id)?.name || 'Producto', qty: 0, cost: num(i.cost) };
+      cur.qty = r2(cur.qty + num(i.qty));
+      cur.cost = num(i.cost);
+      m.set(k, cur);
+    }
+    return m;
+  };
+  const la = lines(a), lb = lines(b);
+  const out = [];
+  if ((a.supplier_id || '') !== (b.supplier_id || '')) out.push(`Proveedor: ${a.supplier_name || 'sin proveedor'} → ${S.suppliers.find((x) => x.id === b.supplier_id)?.name || b.supplier_name || 'sin proveedor'}`);
+  for (const [k, n] of lb) {
+    const o = la.get(k);
+    if (!o) { out.push(`Se agregó ${n.name}: ${qtyTxt(n.qty)} a ${fmt(n.cost)}`); continue; }
+    const d = [];
+    if (Math.abs(o.qty - n.qty) > 0.0005) d.push(`cantidad ${qtyTxt(o.qty)} → ${qtyTxt(n.qty)}`);
+    if (Math.abs(o.cost - n.cost) > 0.005) d.push(`costo ${fmt(o.cost)} → ${fmt(n.cost)}`);
+    if (d.length) out.push(`${n.name}: ${d.join(', ')}`);
+  }
+  for (const [k, o] of la) if (!lb.has(k)) out.push(`Se quitó ${o.name} (${qtyTxt(o.qty)})`);
+  const ta = poTotals(a), tb = poTotals(b);
+  if (ta.discount !== tb.discount) out.push(`Descuento: ${fmt(ta.discount)} → ${fmt(tb.discount)}`);
+  if (ta.tax !== tb.tax) out.push(`Impuestos: ${fmt(ta.tax)} → ${fmt(tb.tax)}`);
+  if ((a.discount_prorate !== false) !== (b.discount_prorate !== false) || (a.tax_prorate !== false) !== (b.tax_prorate !== false)) out.push('Cambió cómo se reparten el descuento o los impuestos en el costo');
+  if ((a.expected_date || '') !== (b.expected_date || '')) out.push('Cambió la fecha esperada');
+  if ((a.notes || '') !== (b.notes || '')) out.push(`Notas: "${a.notes || ''}" → "${b.notes || ''}"`);
+  return out;
+}
+const editLogHtml = (o) => (Array.isArray(o.edit_log) && o.edit_log.length ? `<details class="sc-box po-log"><summary><i class="ic ic-edit"></i> Registro de cambios <small class="muted">(${o.edit_log.length})</small></summary>
+  ${[...o.edit_log].reverse().map((e) => `<div class="po-log-entry"><p><b>${dateTime(e.at)}</b> · ${esc(e.by || '')}${num(e.total_before) !== num(e.total_after) ? ` · total ${fmt(e.total_before)} → <b>${fmt(e.total_after)}</b>` : ''}${num(e.cash_before) !== num(e.cash_after) ? ` · pago de caja ${fmt(e.cash_before)} → ${fmt(e.cash_after)}` : ''}</p>
+    <ul>${(e.changes || []).map((c) => `<li>${esc(c)}</li>`).join('') || '<li class="muted">Sin detalle</li>'}</ul></div>`).join('')}</details>` : '');
+
 // Orden ya recibida: solo lectura, con el personaje del tema cargando una caja y los datos como texto
 function poReceivedModal(o, opts = {}) {
   const tt = poTotals(o);
@@ -2796,7 +2961,7 @@ function poReceivedModal(o, opts = {}) {
       <div class="po-head-text">
         <h2>Orden ${esc(o.folio)} <span class="badge received">${PO_STATUS.received}</span></h2>
         <p class="po-sup"><i class="ic ic-store"></i> ${esc(o.supplier_name || 'Sin proveedor')}</p>
-        <p class="muted">${o.source === 'tortilla' ? 'Pago de tortilla registrado' : 'Recibida'} el <b>${dateTime(o.received_at)}</b></p>
+        <p class="muted">${o.source === 'tortilla' ? 'Pago de tortilla registrado' : 'Recibida'} el <b>${dateTime(o.received_at)}</b>${o.edited_at ? `<br><small>Editada el ${dateTime(o.edited_at)}${o.edited_by ? ` por ${esc(o.edited_by)}` : ''}</small>` : ''}</p>
       </div>
     </div>
     <div class="po-facts">
@@ -2821,19 +2986,25 @@ function poReceivedModal(o, opts = {}) {
       <div class="cart-total"><span>Total</span><b>${fmt(o.total ?? tt.total)}</b></div>
     </div>
     <div class="po-notes"><span><i class="ic ic-file"></i> Notas</span><p>${o.notes ? esc(o.notes) : '<span class="muted">Sin notas.</span>'}</p></div>
+    ${editLogHtml(o)}
+    ${!canEditReceived(o) && can('purchases') && o.source !== 'tortilla' ? '<p class="muted"><small><i class="ic ic-lock"></i> Ya pasó el día en que se recibió: solo el administrador puede editarla.</small></p>' : ''}
     <div class="row gap end wrap">
       ${opts.back ? '<button class="btn ghost" id="poBack"><i class="ic ic-arrow-left"></i> Volver a la ficha</button>' : ''}
       <button class="btn ghost" data-action="close">Cerrar</button>
       <button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>
+      ${canEditReceived(o) ? '<button class="btn primary" id="poEdit"><i class="ic ic-edit"></i> Editar</button>' : ''}
     </div>`, { wide: true });
   $('#poBack', m)?.addEventListener('click', () => opts.back());
+  $('#poEdit', m)?.addEventListener('click', () => poModal(S.pos.find((x) => x.id === o.id) || o, { ...opts, edit: true }));
   $('#poPhoto', m)?.addEventListener('click', async () => { try { window.open(URL.createObjectURL(await ticketBlob(o.ticket_photo)), '_blank'); } catch (e) { toast(e.message, 'err'); } });
   $('#poPrint', m)?.addEventListener('click', () => printPO(o));
 }
 
 function poModal(order, opts = {}) {
-  if (order?.status === 'received' && order.folio) return poReceivedModal(structuredClone(order), opts);
+  const editing = order?.status === 'received' && !!order.folio && opts.edit === true && canEditReceived(order);
+  if (order?.status === 'received' && order.folio && !editing) return poReceivedModal(structuredClone(order), opts);
   const isNew = !order || !order.folio;
+  const original = editing ? structuredClone(order) : null; // cómo estaba antes de editarla
   const o = order ? structuredClone(order) : { id: uuid(), folio: '', supplier_id: '', supplier_name: '', status: 'draft', items: [], total: 0, notes: '', expected_date: '', source: 'manual' };
   o.discount_type = o.discount_type || 'pct';
   o.discount_value = o.discount_value ?? 0;
@@ -2841,13 +3012,14 @@ function poModal(order, opts = {}) {
   o.tax_type = o.tax_type || 'pct';
   o.tax_value = o.tax_value ?? 0;
   o.tax_prorate = o.tax_prorate !== false;
-  const locked = o.status === 'received' || o.status === 'cancelled';
+  const locked = (o.status === 'received' && !editing) || o.status === 'cancelled';
   const changing = new Set(); // renglones en los que se está cambiando el producto
   const draw = () => {
     const tt = poTotals(o);
     o.total = tt.total;
     const showNet = poSpreads(o, tt);
-    const m = openModal(`<h2>${isNew ? 'Nueva orden de compra' : `Orden ${esc(o.folio)}`} <span class="badge ${o.status}">${PO_STATUS[o.status]}</span></h2>
+    const m = openModal(`<h2>${isNew ? 'Nueva orden de compra' : `${editing ? 'Editar orden' : 'Orden'} ${esc(o.folio)}`} <span class="badge ${o.status}">${PO_STATUS[o.status]}</span></h2>
+      ${editing ? `<div class="info"><i class="ic ic-edit"></i> <span>Estás editando una compra ya recibida. Al guardar se ajusta el inventario con la diferencia de cantidades, se recalcula el total y, si se pagó con efectivo de caja, puedes ajustar el pago. <b>Se avisa al administrador.</b></span></div>` : ''}
       <div class="form-grid">
         <label>Proveedor<select id="poSup" ${locked ? 'disabled' : ''}>${supplierOptions(o.supplier_id, o.supplier_name)}</select></label>
         <label>Fecha esperada<input type="date" id="poDate" value="${esc(o.expected_date || '')}" ${locked ? 'disabled' : ''}></label>
@@ -2859,7 +3031,7 @@ function poModal(order, opts = {}) {
         ${opts.fromTicket.total > 0 && !tt.tax && opts.fromTicket.total - (tt.subtotal - tt.discount) > 0.5 ? `<button type="button" class="btn sm" id="poTicketTax">Aplicar la diferencia con el ticket como impuestos: ${fmt(r2(opts.fromTicket.total - (tt.subtotal - tt.discount)))}</button>` : ''}</div>` : ''}
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th><th></th></tr></thead>
       <tbody>${o.items.map((i, idx) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}${isIgnoredLine(i) ? ' po-ign' : ''}">
-        <td>${((i.product_id || isPerishLine(i) || isIgnoredLine(i)) && !changing.has(idx)) || locked ? `${isIgnoredLine(i) ? `<s>${esc(i.name)}</s> <span class="badge">Ignorado</span>` : esc(i.name)}${isPendingLine(i) ? ' <span class="badge pend">Pendiente</span>' : ''}${isPerishLine(i) ? ' <span class="badge"><i class="ic ic-leaf"></i> Perecederos · no suma inventario</span>' : ''}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}${i.ticket_name && i.ticket_name !== i.name ? `<br><small class="muted">ticket: ${esc(i.ticket_name)}</small>` : ''}
+        <td>${((i.product_id || isPerishLine(i) || isIgnoredLine(i)) && !changing.has(idx)) || locked ? `${isIgnoredLine(i) ? `<s>${esc(i.name)}</s> <span class="badge">Ignorado</span>` : esc(i.name)}${isPendingLine(i) ? ' <span class="badge pend">Pendiente</span>' : ''}${isPerishLine(i) ? ' <span class="badge"><i class="ic ic-leaf"></i> Perecederos · no suma inventario</span>' : ''}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}${!locked && isAdmin() && i.product_id ? (() => { const lc = lastSupplierCost(i.product_id, o.supplier_id); return lc && lc.po_id !== o.id ? `<br><small class="muted" title="Último costo con este proveedor (solo lo ve el administrador)">últ. costo con ${esc(lc.supplier_name || 'el proveedor')}: ${fmt(lc.cost)} · ${esc(dateTime(lc.at))}</small>` : ''; })() : ''}${i.ticket_name && i.ticket_name !== i.name ? `<br><small class="muted">ticket: ${esc(i.ticket_name)}</small>` : ''}
             ${!locked && (i.product_id || isPerishLine(i) || isIgnoredLine(i)) ? `<button type="button" class="btn sm ghost poChange" data-idx="${idx}" title="Elegir otro producto para este renglón">Cambiar</button>` : ''}`
           : `${isPendingLine(i) ? `<div class="po-pend"><span class="badge pend">Pendiente de alta</span> <b>${esc(i.name)}</b> <small class="muted">(así venía en el ticket)</small>${o.source === 'ai_ticket' ? `<button type="button" class="btn sm ghost poToLine" data-line="perishable" data-idx="${idx}"><i class="ic ic-leaf"></i> Perecederos</button><button type="button" class="btn sm ghost poToLine" data-line="ignored" data-idx="${idx}">Ignorar</button>` : ''}</div>` : ''}
             ${changing.has(idx) ? `<div class="po-pend"><span class="badge">Cambiando</span> <b>${esc(i.name)}</b>${i.ticket_name && i.ticket_name !== i.name ? ` <small class="muted">(ticket: ${esc(i.ticket_name)})</small>` : ''}
@@ -2893,7 +3065,7 @@ function poModal(order, opts = {}) {
       <div class="row gap end wrap">
         ${opts.back ? '<button class="btn ghost" id="poBack"><i class="ic ic-arrow-left"></i> Volver a la ficha</button>' : ''}
         <button class="btn ghost" data-action="close">Cerrar</button>
-        ${!locked ? '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>' + (isNew ? '<button class="btn danger ghost" id="poCancel">Descartar</button>' : '<button class="btn danger ghost" id="poCancel">Cancelar orden</button>') + '<button class="btn" id="poSave">Guardar borrador</button><button class="btn primary" id="poReceive">Recibir mercancía</button>' : '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>'}
+        ${editing ? `<button class="btn primary" id="poEditSave">Guardar cambios</button>` : !locked ? '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>' + (isNew ? '<button class="btn danger ghost" id="poCancel">Descartar</button>' : '<button class="btn danger ghost" id="poCancel">Cancelar orden</button>') + '<button class="btn" id="poSave">Guardar borrador</button><button class="btn primary" id="poReceive">Recibir mercancía</button>' : '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>'}
       </div>`, { wide: true });
     $('#poBack', m)?.addEventListener('click', () => opts.back());
     $('#poPhoto', m)?.addEventListener('click', async () => { try { window.open(URL.createObjectURL(await ticketBlob(o.ticket_photo)), '_blank'); } catch (e) { toast(e.message, 'err'); } });
@@ -2931,7 +3103,8 @@ function poModal(order, opts = {}) {
         const prev = it.product_id ? it.name : '';
         if (it.line && !it.ticket_name) it.ticket_name = it.name;
         it.product_id = p.id; it.name = p.name; it.pending = false; delete it.line;
-        if (!num(it.cost)) it.cost = p.cost || 0;
+        // El administrador parte del último costo con este proveedor (si ya se le compró); si no, del costo del producto
+        if (!num(it.cost)) it.cost = (isAdmin() && lastSupplierCost(p.id, $('#poSup', m)?.value || o.supplier_id)?.cost) || p.cost || 0;
         if (prev && prev !== p.name) toast(`Cambiado: ${prev} → ${p.name}`, 'ok');
       }
       sync2(); draw();
@@ -3048,6 +3221,12 @@ function poModal(order, opts = {}) {
       if (status === 'received' && isAdmin()) { const low = lowMarginLines(o); if (low.length) lowMarginModal(o, low); }
     };
     $('#poSave', m)?.addEventListener('click', () => { sync2(); persist('draft'); });
+    $('#poEditSave', m)?.addEventListener('click', () => {
+      sync2();
+      const err = validate(true);
+      if (err) return toast(err, 'err');
+      editConfirm();
+    });
     $('#poCancel', m)?.addEventListener('click', async () => {
       if (await ask(isNew ? '¿Descartar esta orden? No se guardará nada.' : '¿Cancelar esta orden? No afecta existencias ni costos.')) persist('cancelled');
     });
@@ -3057,6 +3236,114 @@ function poModal(order, opts = {}) {
       if (err) return toast(err, 'err');
       receiveModal();
     });
+    // --- Edición de una orden ya recibida ---
+    // Cantidad por producto del catálogo (lo que suma inventario)
+    const qtyByProduct = (x) => {
+      const mm = new Map();
+      for (const i of x.items || []) if (i.product_id && !isIgnoredLine(i)) mm.set(i.product_id, r2((mm.get(i.product_id) || 0) + num(i.qty)));
+      return mm;
+    };
+    const lineName = (pid) => product(pid)?.name || o.items.find((i) => i.product_id === pid)?.name || original.items.find((i) => i.product_id === pid)?.name || 'Producto';
+    const stockDiffs = () => {
+      const before = qtyByProduct(original), after = qtyByProduct(o);
+      return [...new Set([...before.keys(), ...after.keys()])].map((pid) => ({ pid, before: before.get(pid) || 0, after: after.get(pid) || 0, d: r2((after.get(pid) || 0) - (before.get(pid) || 0)) })).filter((x) => x.d);
+    };
+    // ¿Cambió algo que importe? (lo mismo que revisa el aviso al administrador)
+    const editKey = (x) => JSON.stringify([x.supplier_id || '', x.notes || '', x.expected_date || '', r2(poTotals(x).total), num(x.discount_value), x.discount_type, x.discount_prorate !== false, num(x.tax_value), x.tax_type, x.tax_prorate !== false,
+      (x.items || []).map((i) => [i.product_id || '', i.name, i.line || '', num(i.qty), num(i.cost)])]);
+    const editConfirm = () => {
+      const t = poTotals(o);
+      const diffs = stockDiffs();
+      const oldPaid = num(original.cash_paid), oldTotal = num(original.total ?? poTotals(original).total);
+      if (editKey(o) === editKey(original)) return toast('No hiciste cambios a la orden');
+      // Si se había pagado todo con efectivo de caja, se propone pagar el nuevo total; si fue una parte, la misma (sin pasar del total)
+      const suggested = oldPaid && Math.abs(oldPaid - oldTotal) < 0.005 ? t.total : Math.min(oldPaid, t.total);
+      openModal(`<h2><i class="ic ic-edit"></i> Guardar cambios de ${esc(o.folio)}</h2>
+        <div class="po-facts"><div class="po-fact"><span>Total antes</span><b>${fmt(oldTotal)}</b></div><div class="po-fact"><span>Total ahora</span><b>${fmt(t.total)}</b></div>
+          <div class="po-fact"><span>Diferencia</span><b class="${t.total - oldTotal > 0 ? 'neg' : t.total - oldTotal < 0 ? 'pos' : ''}">${t.total - oldTotal > 0 ? '+' : t.total - oldTotal < 0 ? '−' : ''}${fmt(Math.abs(r2(t.total - oldTotal)))}</b></div></div>
+        ${diffs.length ? `<p>El inventario se ajusta con la diferencia:</p>
+          <div class="table-wrap po-diff"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Antes</th><th class="r">Ahora</th><th class="r">Inventario</th></tr></thead>
+          <tbody>${diffs.map((x) => `<tr><td>${esc(lineName(x.pid))}</td><td class="r">${x.before}</td><td class="r">${x.after}</td><td class="r ${x.d > 0 ? 'pos' : 'neg'}">${x.d > 0 ? '+' : '−'}${Math.abs(x.d)}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="muted">Las cantidades no cambian: el inventario queda igual.</p>'}
+        <label class="check"><input type="checkbox" id="peCost" checked> Actualizar el costo de los productos con el de esta orden <small class="muted">(solo los que cambiaron y no se han vuelto a comprar después)</small></label>
+        <fieldset class="cashpay"><legend>Pago con efectivo de la caja</legend>
+          <p class="muted">Antes: <b>${oldPaid ? fmt(oldPaid) : 'no se pagó con efectivo de caja'}</b></p>
+          <label>Total pagado con efectivo de caja<input id="pePaid" class="num" inputmode="decimal" value="${r2(suggested)}"></label>
+          <p id="peNote"></p>
+          ${S.session ? `<small class="muted">Caja ${esc(S.session.folio)} · efectivo esperado ${fmt(sessionSummary(S.session).expected)}</small>` : '<small class="low"><i class="ic ic-lock"></i> La caja está cerrada: para cambiar el pago con efectivo primero hay que abrirla.</small>'}
+        </fieldset>
+        <p class="muted"><small>Se avisará al administrador de estos cambios.</small></p>
+        <div class="row gap end wrap"><button class="btn ghost" id="peBack"><i class="ic ic-arrow-left"></i> Volver a la orden</button>
+          ${S.session ? '' : '<button class="btn" id="peOpen"><i class="ic ic-wallet"></i> Abrir caja</button>'}
+          <button class="btn primary" id="peOk">Guardar cambios</button></div>`, { wide: true });
+      const note = () => {
+        const d = r2(r2(num($('#pePaid').value)) - oldPaid);
+        $('#peNote').innerHTML = !d ? '<small class="muted">Sin movimiento de caja.</small>'
+          : d > 0 ? `<small>Se registrará un <b>egreso</b> de caja de <b>${fmt(d)}</b> (pago adicional al proveedor).</small>`
+            : `<small>Se registrará un <b>ingreso</b> a la caja de <b>${fmt(-d)}</b> (lo que devolvió el proveedor).</small>`;
+      };
+      note();
+      $('#pePaid').addEventListener('input', note);
+      $('#peBack').addEventListener('click', () => draw());
+      $('#peOpen')?.addEventListener('click', () => openCashModal(editConfirm));
+      $('#peOk').addEventListener('click', async () => {
+        const paid = r2(num($('#pePaid').value));
+        if (paid < 0) return toast('El pago no puede ser negativo', 'err');
+        if (paid > t.total) return toast('El pago con efectivo no puede ser mayor al total de la compra', 'err');
+        const d = r2(paid - oldPaid);
+        if (d && !S.session) return toast('La caja está cerrada. Ábrela para registrar el ajuste del pago con efectivo.', 'err');
+        if (d > 0 && d > sessionSummary(S.session).expected && !await ask('El pago adicional es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
+        persistEdit({ paid, updateCost: $('#peCost').checked });
+      });
+    };
+    const persistEdit = async ({ paid, updateCost }) => {
+      const t = poTotals(o);
+      const diffs = stockDiffs();
+      o.supplier_name = S.suppliers.find((s) => s.id === o.supplier_id)?.name || (o.supplier_id ? o.supplier_name || '' : '');
+      o.subtotal = t.subtotal;
+      o.discount_amount = t.discount;
+      o.tax_amount = t.tax;
+      o.total = t.total;
+      for (const i of o.items) { if (isIgnoredLine(i)) delete i.net_cost; else i.net_cost = Math.round(num(i.cost) * t.factor * 10000) / 10000; }
+      if (!canEditReceived(original)) { closeModal(); return toast('Ya pasó el día en que se recibió esta orden: solo el administrador puede editarla', 'err'); }
+      o.edited_at = new Date().toISOString();
+      o.edited_by = userName();
+      const pairs = [['purchase_orders', o]];
+      for (const x of diffs) pairs.push(movement(x.pid, x.d, 'purchase', o.id, `Edición de compra ${o.folio}`));
+      if (updateCost) {
+        for (const pid of qtyByProduct(o).keys()) {
+          const i = o.items.find((y) => y.product_id === pid && !isIgnoredLine(y));
+          const oi = original.items.find((y) => y.product_id === pid && !isIgnoredLine(y));
+          const c = r2(netCost(o, i));
+          if (oi && c === r2(netCost(original, oi))) continue; // su costo no cambió en esta edición
+          // Si después de esta orden se volvió a comprar, el costo actual del producto ya es el de esa compra
+          const newer = S.pos.some((x) => x.id !== o.id && x.status === 'received' && String(x.received_at) > String(o.received_at) && (x.items || []).some((y) => y.product_id === pid));
+          const p = product(pid);
+          if (!newer && p && c && c !== Number(p.cost)) pairs.push(['products', { ...p, cost: c }]);
+        }
+      }
+      const d = r2(paid - num(original.cash_paid));
+      if (d) {
+        pairs.push(['cash_movements', {
+          id: uuid(), session_id: S.session.id, type: d > 0 ? 'out' : 'in', kind: 'purchase', amount: Math.abs(d),
+          reason: `${d > 0 ? 'Pago adicional' : 'Reembolso de compra'} ${o.folio}${o.supplier_name ? ` · ${o.supplier_name}` : ''} (compra editada)`, user_name: userName(), device_id: S.device.id,
+        }]);
+        o.cash_session_id = S.session.id;
+      }
+      o.cash_paid = paid;
+      if (!paid) o.cash_session_id = null;
+      // Registro de cambios: se guarda en la orden misma (quién, cuándo, totales y qué cambió)
+      o.edit_log = [...(Array.isArray(original.edit_log) ? original.edit_log : []), {
+        at: o.edited_at, by: o.edited_by, total_before: num(original.total), total_after: o.total,
+        cash_before: num(original.cash_paid), cash_after: paid, changes: poChangeLines(original, o),
+      }];
+      closeModal();
+      await saveMany(pairs, { source: 'purchase', ref_id: o.id, note: `Edición de compra ${o.folio}` });
+      toast(`Cambios guardados${diffs.length ? ' · inventario ajustado' : ''}${d ? ` · ${d > 0 ? 'egreso' : 'ingreso'} de caja ${fmt(Math.abs(d))}` : ''}`, 'ok');
+      const saved = S.pos.find((x) => x.id === o.id) || o;
+      poModal(saved, { back: opts.back });
+      if (isAdmin()) { const low = lowMarginLines(saved); if (low.length) lowMarginModal(saved, low); }
+    };
     // Confirmación de recepción + pregunta de pago con efectivo de la caja
     const receiveModal = () => {
     const total = poTotals(o).total;
@@ -3149,8 +3436,10 @@ function supplierModal(s, onSaved, onCancel) {
     <label>Teléfono<input name="phone" value="${esc(s.phone)}" inputmode="tel"></label>
     <label class="span2">Correo<input name="email" value="${esc(s.email)}" type="email"></label>
     <label class="span2">Notas<input name="notes" value="${esc(s.notes)}"></label></form>
+    ${!isNew && isAdmin() ? (() => { const rows = supplierProductCosts(s.id); return `<details class="sc-box"><summary><i class="ic ic-tag"></i> Últimos costos de este proveedor${rows.length ? ` <small class="muted">(${rows.length} producto${rows.length === 1 ? '' : 's'})</small>` : ''}</summary>${supplierCostsHtml(rows, { by: 'product' })}</details>`; })() : ''}
     <div class="row gap end wrap">${isNew || !isAdmin() ? '' : '<button class="btn danger ghost" id="sDel">Eliminar</button><span class="grow"></span>'}<button class="btn ghost" id="sCancel">Cancelar</button><button class="btn primary" id="sSave">Guardar</button></div>`);
   $('#sCancel').addEventListener('click', () => { closeModal(); onCancel?.(); });
+  if (!isNew) bindSupplierCosts($('#modal'), () => supplierModal(S.suppliers.find((x) => x.id === s.id) || s, onSaved, onCancel));
   // Eliminar: se marca como borrado; las órdenes de compra que lo usan conservan su nombre
   $('#sDel')?.addEventListener('click', async () => {
     if (!isAdmin()) return toast('Solo el administrador puede eliminar proveedores', 'err');
@@ -3628,7 +3917,7 @@ function viewSales() {
       <thead><tr><th>Folio</th><th>Fecha</th><th>Cajero</th><th>Pago</th><th>Productos</th><th class="r">Total</th><th>Estado</th><th></th></tr></thead>
       <tbody>${shown.map((s) => { const st = saleState(s); const ret = returnedAmount(s); return `<tr class="${s.status === 'cancelled' ? 'inactive' : ''}">
         <td><b>${esc(s.folio)}</b></td><td><small>${dateTime(s.created_at)}</small></td><td><small>${esc(s.seller || '')}</small></td>
-        <td><small>${esc(PAY[s.payment_method] || s.payment_method)}${s.customer_name ? `<br>${esc(s.customer_name)}` : ''}</small></td>
+        <td>${payChips(s)}${s.customer_name ? `<br><small>${esc(s.customer_name)}</small>` : ''}</td>
         <td><small>${esc(s.items.slice(0, 3).map((i) => `${i.qty} × ${i.name}`).join(', '))}${s.items.length > 3 ? ` y ${s.items.length - 3} más` : ''}</small></td>
         <td class="r">${fmt(s.total)}${ret ? `<br><small class="neg">−${fmt(ret)}</small>` : ''}</td>
         <td><span class="mv ${SALE_BADGE[st.key]}">${st.label}</span></td>
@@ -3660,9 +3949,9 @@ function returnModal(s) {
   const by = returnedByLine(s);
   const lines = s.items.map((i, idx) => ({ ...i, idx, left: r2(Number(i.qty) - (by.get(idx) || 0)) })).filter((l) => l.left > 0);
   if (!lines.length) return toast('Esta venta ya se devolvió completa', 'err');
-  const methods = [...new Set(['cash', s.payment_method])];
+  const methods = [...new Set(['cash', ...salePays(s).map((x) => x.method)])];
   openModal(`<h2>Devolución de la venta ${esc(s.folio)}</h2>
-    <p class="muted">${dateTime(s.created_at)} · ${esc(PAY[s.payment_method] || '')} · total ${fmt(s.total)}${returnedAmount(s) ? ` · ya devuelto ${fmt(returnedAmount(s))}` : ''}</p>
+    <p class="muted">${dateTime(s.created_at)} · ${esc(payLabel(s))} · total ${fmt(s.total)}${returnedAmount(s) ? ` · ya devuelto ${fmt(returnedAmount(s))}` : ''}</p>
     <div class="row gap wrap"><button class="btn sm" id="rtAll">Devolver todo</button><button class="btn sm ghost" id="rtNone">Nada</button></div>
     <div class="table-wrap"><table class="table compact">
       <thead><tr><th>Producto</th><th class="r">Precio</th><th class="r">Puede devolver</th><th class="r">Devolver</th><th class="r">Importe</th></tr></thead>
@@ -3796,7 +4085,7 @@ const METHOD_GROUPS = [
 function methodChartHtml(ok, byMethod) {
   const rows = METHOD_GROUPS.map((g) => ({
     ...g,
-    n: ok.filter((s) => g.methods.includes(s.payment_method)).length,
+    n: ok.filter((s) => salePays(s).some((x) => g.methods.includes(x.method))).length,
     amount: r2(g.methods.reduce((t, m) => t + (byMethod[m] || 0), 0)),
   }));
   const n = rows.reduce((t, x) => t + x.n, 0);
@@ -3807,9 +4096,9 @@ function methodChartHtml(ok, byMethod) {
       ${rows.filter((x) => x.n).map((x) => `<span class="mbar-part ${x.cls}" style="flex-grow:${x.n}" tabindex="0" data-tip="${esc(`${x.label}|${x.n} venta${x.n === 1 ? '' : 's'} · ${pct(x)}%|${fmt(x.amount)}`)}">${pct(x) >= 9 ? `<b>${pct(x)}%</b>` : ''}</span>`).join('')}
       <div class="chart-tip hidden"></div>
     </div>
-    <div class="mlegend">${rows.map((x) => `<div class="mrow ${x.n ? '' : 'zero'}"><span class="mkey ${x.cls}"></span><span class="grow">${x.label}${x.key === 'card' && x.n ? ` <small class="muted">(${ok.filter((s) => s.payment_method === 'mp_point').length} Point · ${ok.filter((s) => s.payment_method === 'card_other').length} otra terminal)</small>` : ''}</span>
+    <div class="mlegend">${rows.map((x) => `<div class="mrow ${x.n ? '' : 'zero'}"><span class="mkey ${x.cls}"></span><span class="grow">${x.label}${x.key === 'card' && x.n ? ` <small class="muted">(${ok.filter((s) => usesMethod(s, 'mp_point')).length} Point · ${ok.filter((s) => usesMethod(s, 'card_other')).length} otra terminal)</small>` : ''}</span>
       <b>${x.n}</b><small class="muted mrow-pct">${x.n ? `${pct(x)}%` : ''}</small><span class="r mrow-amt">${fmt(x.amount)}</span></div>`).join('')}</div>
-    <p class="muted"><small>${n} ventas en total${card.n ? '' : ' · ninguna con tarjeta'}. Importes netos de devoluciones.</small></p>`;
+    <p class="muted"><small>${ok.length} ventas en total${card.n ? '' : ' · ninguna con tarjeta'}${ok.some((s) => s.payment_method === 'split') ? ` · ${ok.filter((s) => s.payment_method === 'split').length} con pago dividido (cuentan en cada método que usaron)` : ''}. Importes netos de devoluciones.</small></p>`;
 }
 // Tooltip de las gráficas (al pasar el mouse o con el foco del teclado). Textos con textContent.
 function bindChartTips(main) {
@@ -3845,7 +4134,7 @@ function viewReports() {
   const retTotal = r2(rets.reduce((s, r) => s + Number(r.amount), 0));
   const total = r2(ok.reduce((s, x) => s + Number(x.total), 0) - retTotal);
   const byMethod = {};
-  for (const s of ok) byMethod[s.payment_method] = r2((byMethod[s.payment_method] || 0) + Number(s.total));
+  for (const s of ok) for (const x of salePays(s)) byMethod[x.method] = r2((byMethod[x.method] || 0) + x.amount);
   const bySeller = {};
   for (const s of ok) { const k = s.seller || 'Sin usuario'; bySeller[k] = bySeller[k] || { n: 0, total: 0 }; bySeller[k].n++; bySeller[k].total = r2(bySeller[k].total + Number(s.total)); }
   const prodAgg = new Map();
@@ -3884,7 +4173,7 @@ function viewReports() {
       <section class="card"><h3>Por cajero</h3><table class="table compact">${Object.entries(bySeller).sort((a, b) => b[1].total - a[1].total).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="r">${v.n} ventas</td><td class="r">${fmt(v.total)}</td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
       <section class="card"><h3>Productos más vendidos</h3><table class="table compact">${top.map((t) => `<tr><td>${esc(t.name)}</td><td class="r">${r2(t.qty)}</td><td class="r">${fmt(t.amount)}</td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
       <section class="card"><h3>Existencia baja</h3><table class="table compact">${low.map((p) => `<tr><td>${esc(p.name)}</td><td class="r low">${stockOf(p.id)} / mín ${p.min_stock || 0}</td></tr>`).join('') || '<tr><td class="muted">Todo en orden</td></tr>'}</table></section>
-      <section class="card"><h3>Últimas ventas <button class="btn sm ghost" data-action="sales-go">Ver todas</button></h3><table class="table compact">${sales.slice(0, 30).map((s) => `<tr class="${s.status === 'cancelled' ? 'inactive' : ''}"><td>${esc(s.folio)}<br><small class="muted">${dateTime(s.created_at)}</small></td><td><small>${PAY[s.payment_method] || ''}</small></td><td class="r">${fmt(s.total)}</td><td class="r"><button class="btn sm" data-action="sale-open" data-id="${s.id}">Ver</button></td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
+      <section class="card"><h3>Últimas ventas <button class="btn sm ghost" data-action="sales-go">Ver todas</button></h3><table class="table compact">${sales.slice(0, 30).map((s) => `<tr class="${s.status === 'cancelled' ? 'inactive' : ''}"><td>${esc(s.folio)}<br><small class="muted">${dateTime(s.created_at)}</small></td><td>${payChips(s)}</td><td class="r">${fmt(s.total)}</td><td class="r"><button class="btn sm" data-action="sale-open" data-id="${s.id}">Ver</button></td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
     </div></div>`;
 }
 afterRender.reports = (main) => { $('#rgSel', main).addEventListener('change', (e) => { S.range = e.target.value; render(); }); bindChartTips(main); };
@@ -3921,7 +4210,7 @@ function viewDay() {
   const retAmt = r2(rets.reduce((s, r) => s + Number(r.amount), 0));
   const net = r2(ok.reduce((s, x) => s + Number(x.total), 0) - retAmt);
   const byMethod = {};
-  for (const s of ok) { const k = s.payment_method; byMethod[k] = byMethod[k] || { n: 0, total: 0 }; byMethod[k].n++; byMethod[k].total = r2(byMethod[k].total + Number(s.total)); }
+  for (const s of ok) for (const { method: k, amount } of salePays(s)) { byMethod[k] = byMethod[k] || { n: 0, total: 0 }; byMethod[k].n++; byMethod[k].total = r2(byMethod[k].total + amount); }
   for (const r of rets) { const k = r.refund_method; byMethod[k] = byMethod[k] || { n: 0, total: 0 }; byMethod[k].total = r2(byMethod[k].total - Number(r.amount)); }
 
   const moves = S.cashMoves.filter((m) => inDay(m.created_at)).sort(byDate);
@@ -4031,11 +4320,11 @@ function saleModal(s) {
     ${canReturn() && ['ok', 'partial'].includes(saleState(s).key) ? `<button class="btn" data-action="sale-return" data-id="${s.id}">Devolución</button>` : ''}
     <button class="btn" data-action="print-ticket" data-id="${s.id}"><i class="ic ic-printer"></i> Reimprimir</button></div>`);
   $('#saleCancel')?.addEventListener('click', async () => {
-    if (!await ask(`¿Cancelar la venta ${s.folio}? Los productos regresarán al inventario.${s.payment_method === 'credit' ? `\n\nSe descuentan ${fmt(s.total)} de la cuenta de ${s.customer_name || 'el cliente'}.` : ''}${s.payment_method === 'mp_point' ? '\n\nOJO: el reembolso de la tarjeta se hace desde la app de Mercado Pago.' : ''}`)) return;
-    if (s.payment_method === 'cash' && !S.session) { toast('Abre la caja para registrar la devolución del efectivo'); return openCashModal(() => saleModal(s)); }
+    if (!await ask(`¿Cancelar la venta ${s.folio}? Los productos regresarán al inventario.${s.payment_method === 'credit' ? `\n\nSe descuentan ${fmt(s.total)} de la cuenta de ${s.customer_name || 'el cliente'}.` : ''}${usesMethod(s, 'mp_point') ? '\n\nOJO: el reembolso de la tarjeta se hace desde la app de Mercado Pago.' : ''}${s.payment_method === 'split' && usesMethod(s, 'cash') ? `\n\nSale de la caja la parte en efectivo: ${fmt(paidWith(s, 'cash'))}.` : ''}`)) return;
+    if (usesMethod(s, 'cash') && !S.session) { toast('Abre la caja para registrar la devolución del efectivo'); return openCashModal(() => saleModal(s)); }
     const pairs = [['sales', { ...s, status: 'cancelled' }]];
     for (const i of s.items) if (i.product_id) pairs.push(movement(i.product_id, i.qty, 'sale_cancel', s.id, `Cancelación ${s.folio}`));
-    if (s.payment_method === 'cash') pairs.push(['cash_movements', { id: uuid(), session_id: S.session.id, type: 'out', kind: 'refund', amount: r2(s.total), reason: `Devolución venta ${s.folio}`, user_name: userName(), device_id: S.device.id }]);
+    if (usesMethod(s, 'cash')) pairs.push(['cash_movements', { id: uuid(), session_id: S.session.id, type: 'out', kind: 'refund', amount: paidWith(s, 'cash'), reason: `Devolución venta ${s.folio}${s.payment_method === 'split' ? ' (parte en efectivo)' : ''}`, user_name: userName(), device_id: S.device.id }]);
     if (s.payment_method === 'credit' && s.customer_id) pairs.push(['debt_moves', { id: uuid(), customer_id: s.customer_id, kind: 'money', type: 'payment', amount: r2(s.total), item: null, method: 'cancel', sale_id: s.id, ref: s.folio, session_id: S.session?.id || null, cash_move_id: null, note: '', user_name: userName(), device_id: S.device.id }]);
     closeModal();
     await saveMany(pairs);
@@ -4052,7 +4341,7 @@ function download(name, content, type) {
 function exportSalesCSV() {
   const since = rangeStart(S.range);
   const rows = [['folio', 'fecha', 'estado', 'metodo', 'producto', 'cantidad', 'precio', 'importe']];
-  for (const s of S.sales.filter((x) => x.created_at >= since)) for (const i of s.items) rows.push([s.folio, s.created_at, s.status, PAY[s.payment_method], i.name, i.qty, i.price, r2(i.qty * i.price)]);
+  for (const s of S.sales.filter((x) => x.created_at >= since)) for (const i of s.items) rows.push([s.folio, s.created_at, s.status, payLabel(s), i.name, i.qty, i.price, r2(i.qty * i.price)]);
   for (const r of S.returns.filter((x) => x.created_at >= since)) for (const i of r.items) rows.push([`${r.folio} (venta ${r.sale_folio})`, r.created_at, 'devolucion', PAY[r.refund_method], i.name, -i.qty, i.price, -r2(i.qty * i.price)]);
   const csv = rows.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
   download(`ventas-${S.range}.csv`, `﻿${csv}`, 'text/csv');
@@ -4874,6 +5163,7 @@ const SHORTCUTS = [
     ['Ctrl+O', 'Tarjeta en otra terminal'],
     ['Ctrl+B', 'Transferencia bancaria'],
     ['Ctrl+F', 'A cuenta (fiado): busca al cliente, Enter lo elige'],
+    ['Ctrl+D', 'Dividir el pago (p. ej. efectivo + tarjeta)'],
     ['Enter', 'Confirmar la venta'],
   ]],
   ['Venta registrada', [
@@ -4893,7 +5183,7 @@ function shortcutsModal() {
     <div class="row end"><button class="btn primary" data-action="close">Entendido ${sc('Enter')}</button></div>`);
   $('#modal .btn.primary').focus();
 }
-const PAY_KEYS = { e: 'cash', m: 'mp_point', o: 'card_other', b: 'transfer', f: 'credit' };
+const PAY_KEYS = { e: 'cash', m: 'mp_point', o: 'card_other', b: 'transfer', f: 'credit', d: 'split' };
 const typing = (el) => el?.matches?.('input, textarea, select') && el.id !== 'sellSearch';
 document.addEventListener('keydown', (e) => {
   if (!['local', 'ok'].includes(accessMode()) || e.altKey) return;
@@ -4975,8 +5265,8 @@ const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!VAPID_PUBLIC_KEY;
 const canNotify = () => sync.status.loggedIn && can('reports');
-const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)'], ['low_margin', 'Productos comprados con margen menor a 35% (solo administradores)']];
-const pushEvents = async () => ({ cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, ...((await db.getMeta('pushEvents')) || {}) });
+const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)'], ['low_margin', 'Productos comprados con margen menor a 35% (solo administradores)'], ['purchase_edited', 'Cambios a una compra ya recibida (solo administradores)'], ['cash_move', 'Cada ingreso o egreso de efectivo de la caja (solo administradores)']];
+const pushEvents = async () => ({ cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, ...((await db.getMeta('pushEvents')) || {}) });
 async function pushSub() {
   if (!pushSupported()) return null;
   const reg = await navigator.serviceWorker.ready;
@@ -5136,7 +5426,7 @@ async function fillTgBot(kind) {
     box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${who}. Mándale fotos de tickets al bot y aparecerán en <b>Compras → Tickets recibidos</b>.</p>
       <div class="row gap wrap"><button class="btn ghost" id="${id('off')}">Desactivar</button></div>`;
   } else {
-    const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, ...(cur.events || {}) };
+    const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, ...(cur.events || {}) };
     box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${who}. Avisar de:</p>
       ${PUSH_EVENTS.map(([k, l]) => `<label class="check"><input type="checkbox" class="tgEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}
       <div class="row gap wrap"><button class="btn" id="${id('test')}">Enviar prueba</button><button class="btn ghost" id="${id('off')}">Desactivar</button></div>`;
