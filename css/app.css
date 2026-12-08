@@ -865,10 +865,13 @@ button.po-fact small { color: var(--primary); }
 .sched-day.today { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-l); }
 .sched-day.past { opacity: .65; }
 .sched-dh { font-size: .85rem; }
-.sched-shift { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 6px 8px; font: inherit; font-size: .82rem; text-align: left; color: var(--text); background: #f8fafc; border: 1px solid var(--line); border-left: 4px solid hsl(var(--h, 215) 55% 50%); border-radius: 8px; }
-button.sched-shift { cursor: pointer; }
-button.sched-shift:hover { border-color: var(--primary); }
-.sched-shift.mine { background: var(--primary-l); box-shadow: inset 0 0 0 1px var(--primary); }
+.sched-shift { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 6px 8px; font: inherit; font-size: .82rem; text-align: left; color: var(--text); background: color-mix(in srgb, var(--c, #64748b) 10%, #fff); border: 1px solid color-mix(in srgb, var(--c, #64748b) 30%, #fff); border-left: 5px solid var(--c, #64748b); border-radius: 8px; }
+.sched-shift[role="button"] { cursor: pointer; }
+.sched-shift[role="button"]:hover, .sched-shift[role="button"]:focus-visible { border-color: var(--c); box-shadow: 0 1px 4px rgba(0,0,0,.12); outline: none; }
+.sched-shift[draggable="true"] { cursor: grab; }
+.sched-shift.dragging { opacity: .45; }
+.sched-day.drop-on { border-color: var(--primary); border-style: dashed; background: var(--primary-l); }
+.sched-shift.mine { box-shadow: inset 0 0 0 2px var(--c); font-weight: 700; }
 .sched-who small { font-weight: 400; color: var(--muted); }
 .sched-who { font-weight: 600; max-width: 100%; overflow-wrap: anywhere; }
 .sched-time { color: var(--muted); }
@@ -885,3 +888,49 @@ button.sched-shift:hover { border-color: var(--primary); }
   .sched-shift { flex-direction: row; justify-content: space-between; }
   .sched-also { grid-template-columns: 1fr; }
 }
+
+/* Horarios: colores de etiquetas */
+.sched-legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.sched-tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; font: inherit; font-size: .82rem; color: var(--text); background: color-mix(in srgb, var(--c) 10%, #fff); border: 1px solid color-mix(in srgb, var(--c) 35%, #fff); border-radius: 20px; }
+.sched-tag::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
+button.sched-tag { cursor: pointer; }
+button.sched-tag:hover { border-color: var(--c); }
+.sched-colors { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 12px; }
+.swatch { width: 32px; height: 32px; border-radius: 50%; border: 3px solid #fff; background: var(--c); box-shadow: 0 0 0 1px var(--line); cursor: pointer; padding: 0; }
+.swatch.on { box-shadow: 0 0 0 2px var(--text); }
+.swatch.auto { background: conic-gradient(#dc2626, #ca8a04, #16a34a, #0284c7, #7c3aed, #db2777, #dc2626); }
+
+/* Calculadora (Vender, en computadora) */
+.ic-calc { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='2' width='16' height='20' rx='2'/%3E%3Cpath d='M8 6h8M8 11h.01M12 11h.01M16 11h.01M8 15h.01M12 15h.01M16 15h.01M8 19h.01M12 19h4'/%3E%3C/svg%3E"); }
+.kbd-hint.calc-btn { margin-top: 4px; }
+.calc { outline: none; max-width: 320px; margin: 0 auto 8px; }
+.calc-screen { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; padding: 10px 14px; margin-bottom: 10px; border-radius: 12px; background: #0f172a; color: #fff; min-height: 72px; overflow: hidden; }
+.calc-screen small { color: #94a3b8; font-size: .85rem; min-height: 1.2em; white-space: nowrap; }
+.calc-screen b { font-size: 2rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.calc-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.calc-keys button { padding: 12px 0; font: inherit; font-size: 1.2rem; font-weight: 600; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--text); cursor: pointer; }
+.calc-keys button:hover, .calc-keys button.hit { background: var(--bg); border-color: var(--primary); }
+.calc-keys .calc-fn { background: #f1f5f9; }
+.calc-keys .calc-op { background: var(--primary-l); color: var(--primary); }
+.calc-keys .calc-eq { background: var(--primary); color: #fff; border-color: var(--primary); }
+.calc-keys .calc-zero { grid-column: span 2; }
+.calc-keys .calc-eq:hover, .calc-keys .calc-eq.hit { background: var(--primary); filter: brightness(.88); }
+.calc-keys .calc-op:hover, .calc-keys .calc-op.hit { background: var(--primary-l); filter: brightness(.95); }
+
+/* Lista de faltantes (Productos) */
+.ms-search { margin: 4px 0 10px; }
+.ms-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 12px; margin-bottom: 12px; max-height: 62vh; overflow-y: auto; padding: 2px; }
+.ms-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: #fff; border: 1px solid var(--line); border-radius: 18px; }
+.ms-card.is-low { border-color: #fecaca; }
+.ms-card .tile-name { padding: 0 2px; }
+.ms-card .tile-name .ic { width: 14px; height: 14px; color: #f59e0b; }
+.ms-flag { position: absolute; top: 6px; left: 6px; padding: 2px 8px; border-radius: 20px; font-size: .68rem; font-weight: 700; }
+.ms-flag.low { background: #fee2e2; color: #b91c1c; }
+.ms-flag.added { background: var(--primary-l); color: var(--primary); }
+.ms-del { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: rgba(255,255,255,.92); color: var(--muted); cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+.ms-del:hover { color: var(--danger); }
+.ms-stock { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 2px; }
+.ms-by { padding: 0 2px; font-size: .72rem; }
+.ms-adj { display: flex; gap: 6px; margin-top: auto; }
+.ms-adj .msQty { flex: 1; min-width: 0; text-align: right; }
+@media (max-width: 700px) { .ms-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-height: none; } .ms-adj { flex-direction: column; } }

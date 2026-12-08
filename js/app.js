@@ -761,6 +761,7 @@ function viewSell() {
         <button class="btn primary grow big" data-action="checkout" title="Cobrar (Ctrl+Enter)" ${S.cart.length ? '' : 'disabled'}>Cobrar ${fmt(cartTotal())} ${sc('Ctrl+Enter')}</button>
       </div>
       <button class="kbd-hint" data-action="shortcuts"><i class="ic ic-keyboard"></i> <span>Ver todos los atajos de teclado</span></button>
+      <button class="kbd-hint calc-btn" data-action="calculator"><i class="ic ic-calc"></i> <span>Calculadora</span></button>
     </aside>
     ${S.cart.length ? `<button class="mobile-pay" data-action="go-cart">Ver venta (${cartCount()}) · ${fmt(cartTotal())}</button>` : ''}
   </div>`;
@@ -1901,8 +1902,32 @@ const schedStaff = () => S.staff.filter((x) => x.active !== false && !x.deleted)
 // Lo que se muestra del turno: la etiqueta y, si está ligado a un usuario, su nombre
 const shiftTitle = (sh) => String(sh.label || '').trim() || sh.staff_name || 'Turno';
 const shiftWho = (sh) => (sh.staff_id && String(sh.label || '').trim() && sh.staff_name && norm(sh.staff_name) !== norm(sh.label) ? sh.staff_name : '');
-// Color estable por etiqueta (o persona) para distinguir los turnos de un vistazo
-const shiftHue = (sh) => { let h = 0; for (const c of norm(sh.staff_id || shiftTitle(sh))) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+// Color de cada etiqueta: lo elige el administrador (app_settings 'shift_colors' = { colors: { etiqueta normalizada: '#rrggbb' } },
+// compartido entre dispositivos); si no eligió, uno automático y estable a partir del texto.
+const SHIFT_PALETTE = [['#dc2626', 'Rojo'], ['#ea580c', 'Naranja'], ['#ca8a04', 'Amarillo'], ['#16a34a', 'Verde'], ['#0d9488', 'Verde azulado'], ['#0284c7', 'Azul cielo'], ['#2563eb', 'Azul'], ['#7c3aed', 'Morado'], ['#db2777', 'Rosa'], ['#78716c', 'Café grisáceo'], ['#475569', 'Gris']];
+const shiftKey = (sh) => norm(shiftTitle(sh)).trim();
+const shiftColors = () => { const c = S.appSettings.get('shift_colors')?.value?.colors; return c && typeof c === 'object' ? c : {}; };
+const autoColor = (key) => { let h = 0; for (const c of key) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 55% 45%)`; };
+const keyColor = (key) => { const c = shiftColors()[key]; return /^#[0-9a-f]{6}$/i.test(c || '') ? c : autoColor(key); };
+const shiftColor = (sh) => keyColor(shiftKey(sh));
+// Guarda (o quita, con '') el color de una etiqueta: devuelve el par para saveMany, o null si no cambió
+function shiftColorPair(key, color) {
+  const prev = S.appSettings.get('shift_colors');
+  const colors = { ...shiftColors() };
+  if ((colors[key] || '') === (color || '')) return null;
+  if (color) colors[key] = color; else delete colors[key];
+  return ['app_settings', { ...(prev || {}), id: 'shift_colors', value: { colors }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }];
+}
+const paletteHtml = (sel) => `<div class="sched-colors" role="radiogroup" aria-label="Color">
+  <button type="button" class="swatch auto ${sel ? '' : 'on'}" data-color="" title="Automático" aria-label="Automático" role="radio" aria-checked="${!sel}"></button>
+  ${SHIFT_PALETTE.map(([c, n]) => `<button type="button" class="swatch ${sel === c ? 'on' : ''}" data-color="${c}" style="--c:${c}" title="${n}" aria-label="${n}" role="radio" aria-checked="${sel === c}"></button>`).join('')}</div>`;
+// Marca el color elegido en una paleta y avisa con onPick(color)
+function bindPalette(box, onPick) {
+  $$('.swatch', box).forEach((b) => b.addEventListener('click', () => {
+    $$('.swatch', box).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', String(x === b)); });
+    onPick(b.dataset.color);
+  }));
+}
 const shiftsOn = (day) => S.shifts.filter((x) => x.day === day).sort((a, b) => a.start_time.localeCompare(b.start_time) || shiftTitle(a).localeCompare(shiftTitle(b), 'es'));
 const shiftById = (id) => S.shifts.find((x) => x.id === id) || null;
 const shiftRec = (base, f) => ({ ...base, ...f, staff_name: f.staff_id ? staffLabel(S.staff.find((x) => x.id === f.staff_id)) : '', user_name: userName(), device_id: S.device.id });
@@ -1923,6 +1948,9 @@ function viewSchedule() {
     tot.set(k, t);
   }
   const totals = [...tot.values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  // Etiquetas de la semana con su color (el administrador toca una para cambiarle el color)
+  const legend = [...new Map(weekShifts.map((sh) => [shiftKey(sh), shiftTitle(sh)])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'es'));
+  const drag = admin && isDesktop();
   return `<div class="page">
     <div class="page-head"><h2>Horarios</h2>${admin ? '<div class="row gap wrap"><button class="btn" data-action="sched-copy"><i class="ic ic-calendar"></i> Copiar semana anterior</button></div>' : ''}</div>
     <div class="sched-nav">
@@ -1930,14 +1958,15 @@ function viewSchedule() {
       <div class="grow center"><b>${schWeekTitle(week)}</b><br>${week === schMonday() ? '<small class="muted">Esta semana</small>' : '<button class="btn sm ghost" data-action="sched-week" data-d="0">Ir a esta semana</button>'}</div>
       <button class="btn icon" data-action="sched-week" data-d="7" title="Semana siguiente" aria-label="Semana siguiente"><i class="ic ic-arrow-left flip"></i></button>
     </div>
-    ${admin ? '<p class="muted"><small>Toca <b>+ Agregar</b> para poner un turno, o un turno para cambiarlo o quitarlo. Los cajeros solo ven los horarios.</small></p>' : ''}
-    <div class="sched-grid">${days.map((d) => `<div class="sched-day ${d === today ? 'today' : ''} ${d < today ? 'past' : ''}">
+    ${admin ? `<p class="muted"><small>Toca <b>+ Agregar</b> para poner un turno, o un turno para cambiarlo o quitarlo.${drag ? ' <b>Arrastra</b> un turno a otro día para moverlo; con <b>Ctrl</b> presionada, se copia.' : ''} Los cajeros solo ven los horarios.</small></p>` : ''}
+    ${legend.length ? `<div class="sched-legend">${legend.map(([k, name]) => (admin ? `<button class="sched-tag" data-action="shift-color" data-key="${esc(k)}" data-name="${esc(name)}" title="Cambiar el color de «${esc(name)}»" style="--c:${keyColor(k)}">${esc(name)}</button>` : `<span class="sched-tag" style="--c:${keyColor(k)}">${esc(name)}</span>`)).join('')}</div>` : ''}
+    <div class="sched-grid">${days.map((d) => `<div class="sched-day ${d === today ? 'today' : ''} ${d < today ? 'past' : ''}" data-day="${d}">
         <div class="sched-dh"><b>${schDayName(d)}</b>${d === today ? ' <span class="badge sent">Hoy</span>' : ''}</div>
         ${shiftsOn(d).map((sh) => {
           const who = shiftWho(sh);
           const inner = `<span class="sched-who">${esc(shiftTitle(sh))}${who ? ` <small>· ${esc(who)}</small>` : ''}</span><span class="sched-time">${shiftTime(sh)}</span>`;
-          const attrs = `class="sched-shift ${myId && sh.staff_id === myId ? 'mine' : ''}" style="--h:${shiftHue(sh)}"`;
-          return admin ? `<button ${attrs} data-action="shift-edit" data-id="${sh.id}" data-day="${d}" title="Cambiar o quitar">${inner}</button>` : `<div ${attrs}>${inner}</div>`;
+          const attrs = `class="sched-shift ${myId && sh.staff_id === myId ? 'mine' : ''}" style="--c:${shiftColor(sh)}"`;
+          return admin ? `<div ${attrs} role="button" tabindex="0" data-action="shift-edit" data-id="${sh.id}" data-day="${d}"${drag ? ' draggable="true" title="Toca para cambiar · arrastra para mover (Ctrl: copiar)"' : ' title="Cambiar o quitar"'}>${inner}</div>` : `<div ${attrs}>${inner}</div>`;
         }).join('') || '<p class="muted sched-empty"><small>Sin horarios</small></p>'}
         ${admin ? `<button class="btn sm ghost sched-add" data-action="shift-edit" data-day="${d}">+ Agregar</button>` : ''}
       </div>`).join('')}</div>
@@ -1969,6 +1998,7 @@ function shiftModal(id, day) {
     ${recent.length ? `<p class="muted"><small>Usados antes:</small></p><div class="row gap wrap sched-recent">${recent.map((sh, i) => `<button type="button" class="chip" data-i="${i}">${esc(shiftTitle(sh))} · ${shiftTime(sh)}</button>`).join('')}</div>` : ''}
     <div class="form-grid">
       <label class="span2">Etiqueta <small class="muted">(p. ej. Turno mañana, o el nombre de quien lo cubre)</small><input id="shLabel" list="shLabels" value="${esc(cur?.label || '')}" autocomplete="off" maxlength="60"><datalist id="shLabels">${labels.map((l) => `<option value="${esc(l)}">`).join('')}</datalist></label>
+      <div class="span2"><small class="muted">Color de la etiqueta <span id="shColorNote"></span></small>${paletteHtml('')}</div>
       <label>Entrada<input type="time" id="shStart" value="${esc(cur?.start_time || '')}" step="900"></label>
       <label>Salida<input type="time" id="shEnd" value="${esc(cur?.end_time || '')}" step="900"></label>
       <label class="span2">Usuario registrado <small class="muted">(opcional: así lo ve resaltado como suyo)</small><select id="shStaff"><option value="">— Ninguno —</option>${staff.map((s) => `<option value="${s.id}" ${cur?.staff_id === s.id ? 'selected' : ''}>${esc(staffLabel(s))}</option>`).join('')}${cur?.staff_id && !staff.some((s) => s.id === cur.staff_id) ? `<option value="${cur.staff_id}" selected>${esc(cur.staff_name || 'Usuario dado de baja')}</option>` : ''}</select></label>
@@ -1978,9 +2008,22 @@ function shiftModal(id, day) {
   $$('.sched-recent .chip').forEach((b) => b.addEventListener('click', () => {
     const sh = recent[b.dataset.i];
     $('#shLabel').value = sh.label || ''; $('#shStart').value = sh.start_time; $('#shEnd').value = sh.end_time; $('#shStaff').value = sh.staff_id || '';
+    $('#shLabel').dispatchEvent(new Event('input'));
   }));
+  // Color: el de la etiqueta escrita (se aplica a todos sus turnos). Si se elige uno, se queda aunque cambie la etiqueta.
+  const keyNow = () => norm($('#shLabel').value.trim() || ($('#shStaff').value ? $('#shStaff').selectedOptions[0].textContent : '')).trim();
+  let picked; // undefined = no se ha tocado la paleta
+  const showColor = () => {
+    const k = keyNow();
+    const sel = picked !== undefined ? picked : (shiftColors()[k] || '');
+    $$('#modal .swatch').forEach((x) => { x.classList.toggle('on', x.dataset.color === sel); x.setAttribute('aria-checked', String(x.dataset.color === sel)); });
+    $('#shColorNote').textContent = k ? '· se aplica a todos los turnos con esta etiqueta' : '';
+  };
+  bindPalette($('#modal .sched-colors'), (c) => { picked = c; showColor(); });
+  $('#shLabel').addEventListener('input', showColor);
+  showColor();
   // Al elegir un usuario sin etiqueta, la etiqueta toma su nombre
-  $('#shStaff').addEventListener('change', (e) => { if (e.target.value && !$('#shLabel').value.trim()) $('#shLabel').value = e.target.selectedOptions[0].textContent; });
+  $('#shStaff').addEventListener('change', (e) => { if (e.target.value && !$('#shLabel').value.trim()) $('#shLabel').value = e.target.selectedOptions[0].textContent; showColor(); });
   if (!cur && matchMedia('(pointer:fine)').matches) $('#shLabel').focus();
   $('#shOk').addEventListener('click', async () => {
     const f = { label: $('#shLabel').value.trim(), start_time: $('#shStart').value, end_time: $('#shEnd').value, staff_id: $('#shStaff').value || null };
@@ -1989,6 +2032,8 @@ function shiftModal(id, day) {
     if (schMin(f.end_time) <= schMin(f.start_time)) return toast('La salida debe ser después de la entrada', 'err');
     const pairs = cur ? [['work_shifts', shiftRec(cur, f)]]
       : [day, ...$$('.shAlso:checked').map((c) => c.value)].map((d) => ['work_shifts', shiftRec({ id: uuid(), day: d }, f)]);
+    const colorPair = picked !== undefined && keyNow() ? shiftColorPair(keyNow(), picked) : null;
+    if (colorPair) pairs.push(colorPair);
     closeModal();
     await saveMany(pairs);
     toast(cur ? 'Turno cambiado' : pairs.length > 1 ? `Turno agregado en ${pairs.length} días` : 'Turno agregado', 'ok');
@@ -2000,6 +2045,65 @@ function shiftModal(id, day) {
     toast('Turno quitado', 'ok');
   });
 }
+
+// Cambiar solo el color de una etiqueta (desde la leyenda de la semana)
+function shiftColorModal(key, name) {
+  if (!isAdmin()) return toast('Solo el administrador cambia los horarios', 'err');
+  let picked = shiftColors()[key] || '';
+  openModal(`<h2>Color de «${esc(name)}»</h2>
+    <p class="muted"><small>Se aplica a todos los turnos con esta etiqueta, en todas las semanas.</small></p>
+    ${paletteHtml(picked)}
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="scOk">Guardar</button></div>`);
+  bindPalette($('#modal .sched-colors'), (c) => { picked = c; });
+  $('#scOk').addEventListener('click', async () => {
+    const pair = shiftColorPair(key, picked);
+    closeModal();
+    if (!pair) return;
+    await saveMany([pair]);
+    toast('Color guardado', 'ok');
+  });
+}
+
+// Arrastrar y soltar (solo administrador en computadora): un turno a otro día lo mueve; con Ctrl (o Alt) presionada, lo copia
+afterRender.schedule = (main) => {
+  $$('.sched-shift[role="button"]', main).forEach((el) => el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); } }));
+  const grid = $('.sched-grid', main);
+  if (!grid || !isAdmin() || !isDesktop()) return;
+  let dragId = '';
+  const clear = () => $$('.dragging, .drop-on', grid).forEach((x) => x.classList.remove('dragging', 'drop-on'));
+  grid.addEventListener('dragstart', (e) => {
+    const el = e.target.closest?.('.sched-shift[draggable="true"]');
+    if (!el) return;
+    dragId = el.dataset.id;
+    e.dataTransfer.setData('text/plain', dragId);
+    e.dataTransfer.effectAllowed = 'copyMove';
+    el.classList.add('dragging');
+  });
+  grid.addEventListener('dragend', () => { dragId = ''; clear(); });
+  grid.addEventListener('dragover', (e) => {
+    const day = e.target.closest?.('.sched-day');
+    if (!dragId || !day) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = e.ctrlKey || e.altKey ? 'copy' : 'move';
+    $$('.drop-on', grid).forEach((x) => { if (x !== day) x.classList.remove('drop-on'); });
+    day.classList.add('drop-on');
+  });
+  grid.addEventListener('dragleave', (e) => { const day = e.target.closest?.('.sched-day'); if (day && !day.contains(e.relatedTarget)) day.classList.remove('drop-on'); });
+  grid.addEventListener('drop', async (e) => {
+    const dayEl = e.target.closest?.('.sched-day');
+    const sh = dragId ? shiftById(dragId) : null;
+    if (!dayEl || !sh) return;
+    e.preventDefault();
+    const copy = e.ctrlKey || e.altKey;
+    const target = dayEl.dataset.day;
+    dragId = ''; clear();
+    if (target === sh.day && !copy) return;
+    const rec = copy ? shiftRec({ id: uuid(), day: target }, { label: sh.label, start_time: sh.start_time, end_time: sh.end_time, staff_id: sh.staff_id || null })
+      : { ...sh, day: target, user_name: userName(), device_id: S.device.id };
+    await saveMany([['work_shifts', rec]]);
+    toast(`«${shiftTitle(sh)}» ${copy ? 'copiado' : 'movido'} al ${schDayName(target).toLowerCase()}`, 'ok');
+  });
+};
 
 // El administrador copia los turnos de la semana anterior a la que está viendo (reemplaza los de esta semana)
 async function copyPrevWeek() {
@@ -2282,8 +2386,9 @@ function viewProducts() {
         ${can('import_products') ? '<button class="btn" data-action="import-products"><i class="ic ic-import"></i> Importar desde Excel</button>' : ''}
         ${can('products_edit') && S.products.some((p) => !p.image_path && p.active !== false) ? '<button class="btn" data-action="bulk-images"><i class="ic ic-camera"></i> Fotos desde internet</button>' : ''}
         ${isAdmin() ? '<button class="btn" data-action="categories"><i class="ic ic-tag"></i> Categorías</button>' : ''}
+        ${!low && !missingSaved().length && can('stock_adjust') ? '<button class="btn" data-action="missing-list"><i class="ic ic-clipboard"></i> Lista de faltantes</button>' : ''}
         ${can('products_edit') ? '<button class="btn primary" data-action="product-new">+ Nuevo producto</button>' : ''}</div></div>
-    ${low ? `<p class="warn"><i class="ic ic-alert"></i> ${low} producto(s) con existencia baja.${can('purchases') ? ' Puedes crear una orden de compra sugerida en <b>Compras</b>.' : ''}</p>` : ''}
+    ${low || missingSaved().length ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> ${low ? `${low} producto(s) con existencia baja.` : `${missingSaved().length} producto(s) en la lista de faltantes.`}</span><button class="btn sm" data-action="missing-list"><i class="ic ic-clipboard"></i> Lista de faltantes (${missingRows().length})</button></div>` : ''}
     ${!S.products.length && can('import_products') ? '<p class="warn">¿Ya tienes tu inventario en Excel (por ejemplo, exportado de Mercado Pago)? Usa <b><i class="ic ic-import"></i> Importar desde Excel</b>.</p>' : ''}
     <div class="prod-filters">
       <div class="prod-search"><input id="prodSearch" type="search" placeholder="Buscar…" value="${esc(S.prodSearch)}">${hasScanner() ? '<button class="btn icon" data-action="prod-scan" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}</div>
@@ -2303,6 +2408,162 @@ afterRender.products = (main) => {
   $('#prodCat', main).addEventListener('change', (e) => { S.prodCat = e.target.value; S.prodLimit = 0; updateProductList(); });
   $('#prodStock', main).addEventListener('change', (e) => { S.prodStock = e.target.value; S.prodLimit = 0; updateProductList(); });
 };
+
+// ---------- LISTA DE FALTANTES (Productos) ----------
+// Los productos en su existencia mínima o por debajo aparecen solos; además se agregan otros a mano (búsqueda, lector o
+// cámara), que se guardan en app_settings 'missing_list' = { items: [{ id, at, by }] } (compartida; la escriben el
+// administrador y quien tiene permiso de ajustar existencia). Ahí mismo se ajusta la existencia con un conteo físico.
+const missingSaved = () => { const v = S.appSettings.get('missing_list')?.value?.items; return Array.isArray(v) ? v.filter((x) => x && product(x.id)) : []; };
+function missingListPair(items) {
+  const prev = S.appSettings.get('missing_list');
+  return ['app_settings', { ...(prev || {}), id: 'missing_list', value: { items }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }];
+}
+// Primero los agregados a mano (el más reciente arriba) y luego los de existencia baja
+function missingRows() {
+  const saved = missingSaved();
+  const ids = new Set(saved.map((x) => x.id));
+  return [...saved.map((x) => ({ p: product(x.id), added: x })), ...S.products.filter((p) => isLow(p) && !ids.has(p.id)).sort(byName).map((p) => ({ p, added: null }))];
+}
+function missingModal({ focusId = '' } = {}) {
+  const canAdj = can('stock_adjust');
+  const rows = missingRows();
+  openModal(`<h2><i class="ic ic-clipboard"></i> Lista de faltantes <small class="muted">(${rows.length})</small></h2>
+    <p class="muted"><small>Aquí aparecen solos los productos en su existencia mínima o por debajo.${canAdj ? ' Agrega otros con la búsqueda o el lector, escribe la <b>existencia real</b> y presiona <b>Ajustar</b>.' : ' Para agregar productos o ajustar la existencia se necesita el permiso de ajustar existencia.'}</small></p>
+    ${canAdj ? `<div class="qc-search ms-search">${catalogSearchBox(0, 'msSearch', 'Agregar producto: nombre, código de barras o SKU…')}${hasScanner() ? '<button class="btn icon" id="msScan" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}</div>` : ''}
+    ${rows.length ? `<div class="ms-grid">${rows.map(({ p, added }) => { const tr = S.tracked.has(p.id); const st = stockOf(p.id); const src = imgSrc(p); return `<div class="ms-card ${isLow(p) ? 'is-low' : ''}" data-id="${p.id}">
+        <span class="tile-media ${src ? 'has-photo' : ''}" style="--h:${hueOf(p.name)}">
+          <span class="tile-initials">${esc(initials(p.name))}</span>
+          ${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" data-onerr="tile">` : ''}
+          <span class="ms-flag ${added ? 'added' : 'low'}">${added ? 'Agregado' : 'Existencia baja'}</span>
+          ${canAdj && added ? `<button class="ms-del" data-ms-del="${p.id}" title="Quitar de la lista" aria-label="Quitar ${esc(p.name)} de la lista"><i class="ic ic-x"></i></button>` : ''}
+        </span>
+        <span class="tile-name" title="${esc(p.name)}">${esc(p.name)}${p.priority === true ? ' <i class="ic ic-flag" title="Prioritario"></i>' : ''}</span>
+        <span class="ms-stock"><span class="tile-stock ${isLow(p) ? 'low' : ''}">${tr ? `Exist. ${st} ${esc(p.unit || 'pz')}` : 'Sin control'}</span><small class="muted">Mín. ${Number(p.min_stock) || 0}</small></span>
+        ${added ? `<small class="muted ms-by">Agregó ${esc(added.by || '—')} · ${dateTime(added.at)}</small>` : ''}
+        ${canAdj ? `<span class="ms-adj"><input class="num msQty" data-id="${p.id}" inputmode="decimal" placeholder="Real: ${tr ? st : 0}" aria-label="Existencia real de ${esc(p.name)}"><button class="btn sm primary" data-ms-adj="${p.id}">Ajustar</button></span>` : ''}
+      </div>`; }).join('')}</div>` : '<p class="muted">No hay faltantes: ningún producto está en su existencia mínima y no se ha agregado ninguno.</p>'}
+    <div class="row gap end wrap">${can('purchases') && rows.length ? '<button class="btn" id="msPo"><i class="ic ic-receipt"></i> Orden de compra sugerida</button>' : ''}<button class="btn ghost" data-action="close">Cerrar</button></div>`, { wide: true });
+  const reopen = (id = '') => missingModal({ focusId: id });
+  const add = async (p) => {
+    if (!p) return;
+    if (missingRows().some((r) => r.p.id === p.id)) { toast(`${p.name} ya está en la lista`, ''); return reopen(p.id); }
+    await saveMany([missingListPair([{ id: p.id, at: new Date().toISOString(), by: userName() }, ...missingSaved()])]);
+    toast(`${p.name} agregado a la lista`, 'ok');
+    reopen(p.id);
+  };
+  bindCatalogSearch($('#modal'), 'msSearch', (_, p) => add(p));
+  $('#msScan')?.addEventListener('click', () => scanCamera((code) => { const p = productByScan(code); if (p) add(p); else { toast(`No hay ningún producto con el código ${code}`, 'err'); reopen(); } }, { onCancel: () => reopen() }));
+  $('#msPo')?.addEventListener('click', () => suggestModal());
+  const adjust = async (id) => {
+    const p = product(id);
+    const inp = $(`.msQty[data-id="${id}"]`);
+    if (!p || !inp) return;
+    if (inp.value.trim() === '') { inp.focus(); return toast('Escribe la existencia real', 'err'); }
+    const q = num(inp.value);
+    const st = stockOf(p.id);
+    if (q < 0) return toast('La existencia no puede ser negativa', 'err');
+    if (q === st && S.tracked.has(p.id)) { inp.value = ''; return toast(`${p.name}: la existencia ya es ${st}`, ''); }
+    await saveMany([movement(p.id, r2(q - st), 'adjust', null, 'Lista de faltantes')]);
+    toast(`${p.name}: existencia ${q} ${p.unit || 'pz'}`, 'ok');
+    reopen();
+  };
+  $$('[data-ms-adj]').forEach((b) => b.addEventListener('click', () => adjust(b.dataset.msAdj)));
+  $$('.msQty').forEach((el) => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); adjust(el.dataset.id); } }));
+  $$('[data-ms-del]').forEach((b) => b.addEventListener('click', async () => {
+    await saveMany([missingListPair(missingSaved().filter((x) => x.id !== b.dataset.msDel))]);
+    reopen();
+  }));
+  if (focusId) { const el = $(`.msQty[data-id="${focusId}"]`); el?.scrollIntoView({ block: 'nearest' }); el?.focus(); } else if (isDesktop()) $('.msSearch')?.focus();
+}
+
+// ---------- CALCULADORA (Vender, en computadora) ----------
+// Sin eval: la expresión se guarda como números y operadores y se resuelve con precedencia (× ÷ antes que + −).
+const CALC_OPS = { '+': '+', '-': '−', '*': '×', '/': '÷' };
+function calcEval(tokens) {
+  const t = [...tokens];
+  for (let i = 1; i < t.length; i += 2) {
+    if (t[i] === '*' || t[i] === '/') {
+      const a = Number(t[i - 1]), b = Number(t[i + 1]);
+      if (t[i] === '/' && b === 0) return NaN;
+      t.splice(i - 1, 3, String(t[i] === '*' ? a * b : a / b));
+      i -= 2;
+    }
+  }
+  let r = Number(t[0]);
+  for (let i = 1; i < t.length; i += 2) r = t[i] === '+' ? r + Number(t[i + 1]) : r - Number(t[i + 1]);
+  return Math.round(r * 1e10) / 1e10;
+}
+function calculatorModal() {
+  let tokens = [], cur = '0', done = false, last = '';
+  const show = (n) => { const [i, d] = String(n).split('.'); return (i === '-0' ? '-0' : Number(i).toLocaleString('es-MX')) + (d !== undefined ? `.${d}` : ''); };
+  openModal(`<h2>Calculadora</h2>
+    <div class="calc" tabindex="-1">
+      <div class="calc-screen"><small id="calcExpr">&nbsp;</small><b id="calcCur">0</b></div>
+      <div class="calc-keys">
+        <button type="button" data-k="c" class="calc-fn" title="Borrar todo (Supr)">C</button><button type="button" data-k="back" class="calc-fn" title="Borrar (Retroceso)">⌫</button><button type="button" data-k="%" class="calc-fn">%</button><button type="button" data-k="/" class="calc-op">÷</button>
+        <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button><button type="button" data-k="*" class="calc-op">×</button>
+        <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button><button type="button" data-k="-" class="calc-op">−</button>
+        <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button><button type="button" data-k="+" class="calc-op">+</button>
+        <button type="button" data-k="0" class="calc-zero">0</button><button type="button" data-k=".">.</button><button type="button" data-k="=" class="calc-eq">=</button>
+      </div>
+    </div>
+    <p class="muted"><small>También con el teclado: números, + − * /, Enter para el resultado, Retroceso para borrar y Supr para empezar de nuevo.</small></p>
+    <div class="row end"><button class="btn ghost" data-action="close">Cerrar ${sc('Esc')}</button></div>`);
+  const draw = () => {
+    $('#calcExpr').textContent = tokens.length ? tokens.map((x) => CALC_OPS[x] || show(x)).join(' ') : (last || '\u00a0');
+    $('#calcCur').textContent = cur === 'Error' ? 'Error' : cur === '' ? '' : show(cur);
+  };
+  const press = (k) => {
+    if (cur === 'Error' && k !== 'c') { cur = '0'; tokens = []; }
+    if (/^[0-9]$/.test(k)) {
+      if (done) { tokens = []; cur = '0'; last = ''; done = false; }
+      if (cur.replace(/[-.]/g, '').length >= 15) return;
+      cur = cur === '0' ? k : cur === '-0' ? `-${k}` : cur + k;
+    } else if (k === '.') {
+      if (done) { tokens = []; cur = '0'; last = ''; done = false; }
+      if (cur === '') cur = '0';
+      if (!cur.includes('.')) cur += '.';
+    } else if (CALC_OPS[k]) {
+      done = false; last = '';
+      if (cur === '' && tokens.length) tokens[tokens.length - 1] = k; // cambiar de operador
+      else { tokens.push(String(Number(cur || '0'))); tokens.push(k); }
+      cur = '';
+    } else if (k === '=') {
+      if (!tokens.length) return;
+      const all = [...tokens, String(Number(cur || tokens[tokens.length - 2]))];
+      const r = calcEval(all);
+      last = `${all.map((x) => CALC_OPS[x] || show(x)).join(' ')} =`;
+      tokens = []; cur = Number.isFinite(r) ? String(r) : 'Error'; done = true;
+    } else if (k === '%') {
+      // Como en una calculadora normal: 200 + 15% = 230 (el 15% de lo anterior); 200 × 15% = 30
+      if (cur && cur !== 'Error') {
+        const op = tokens[tokens.length - 1];
+        const base = (op === '+' || op === '-') && tokens.length >= 2 ? calcEval(tokens.slice(0, -1)) : 1;
+        cur = String(Math.round(((base * Number(cur)) / 100) * 1e10) / 1e10);
+      }
+    } else if (k === 'back') {
+      if (done) { last = ''; done = false; return draw(); }
+      if (cur === '' && tokens.length) { tokens.pop(); cur = tokens.pop() || '0'; } else cur = cur.length > 1 ? cur.slice(0, -1) : '0';
+      if (cur === '-') cur = '0';
+    } else if (k === 'c') { tokens = []; cur = '0'; last = ''; done = false; }
+    draw();
+  };
+  const box = $('#modal .calc');
+  box.addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if (b) { press(b.dataset.k); box.focus(); } });
+  const KEYS = { Enter: '=', '=': '=', Backspace: 'back', Delete: 'c', ',': '.', x: '*', X: '*' };
+  // En la ventana misma (se crea de nuevo cada vez que se abre), para no acumular detectores de teclas
+  $('#modal .modal-box').addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = KEYS[e.key] || e.key;
+    if (!/^[0-9]$/.test(k) && !['.', '+', '-', '*', '/', '%', '=', 'back', 'c'].includes(k)) return;
+    e.preventDefault(); e.stopPropagation();
+    press(k);
+    const b = $(`#modal [data-k="${CSS.escape(k)}"]`);
+    if (b) { b.classList.add('hit'); setTimeout(() => b.classList.remove('hit'), 120); }
+  });
+  box.focus();
+  draw();
+}
 
 // ---------- CATEGORÍAS ----------
 // El administrador mantiene la lista (app_settings 'categories'). En la lista siempre aparecen también las que ya usa
@@ -5365,6 +5626,9 @@ const actions = {
   'go-view': (el) => goView(el.dataset.view),
   'sched-week': (el) => { const d = Number(el.dataset.d); S.schedWeek = d ? schAdd(S.schedWeek || schMonday(), d) : schMonday(); render(); },
   'shift-edit': (el) => shiftModal(el.dataset.id || '', el.dataset.day),
+  'shift-color': (el) => shiftColorModal(el.dataset.key, el.dataset.name),
+  'missing-list': () => missingModal(),
+  'calculator': () => calculatorModal(),
   'sched-copy': () => copyPrevWeek(),
   'go-settings': () => { S.view = 'settings'; closeModal(); render(); window.scrollTo(0, 0); },
   'app-install': async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; render(); },
@@ -5383,7 +5647,7 @@ const actions = {
 // búsqueda de Vender o de Productos. Devuelve true si había algo escrito.
 // Búsquedas que, mientras tienen el cursor, solo actualizan su lista al llegar datos de la nube
 const SEARCH_LISTS = { sellSearch: () => updateSellResults(), prodSearch: () => updateProductList(), cuSearch: () => updateCustomerList() };
-const KEEP_SEARCH = new Set(['prod-more']); // acciones que no vacían la búsqueda
+const KEEP_SEARCH = new Set(['prod-more', 'missing-list', 'calculator']); // acciones que no vacían la búsqueda
 function clearSearchAfterAction() {
   if (S.view === 'sell' && S.search) { S.search = ''; S.resIdx = -1; const i = $('#sellSearch'); if (i) i.value = ''; return true; }
   if (S.view === 'products' && S.prodSearch) { S.prodSearch = ''; const i = $('#prodSearch'); if (i) i.value = ''; return true; }
