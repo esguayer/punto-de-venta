@@ -3,7 +3,7 @@
 // a Supabase cuando haya conexión.
 
 const DB_NAME = 'pos-db';
-const DB_VERSION = 11;
+const DB_VERSION = 12;
 
 // Columnas de cada tabla (deben coincidir con supabase/schema.sql).
 export const COLUMNS = {
@@ -31,6 +31,8 @@ export const COLUMNS = {
   stock_counts: ['id', 'batch_id', 'product_id', 'product_name', 'unit', 'expected', 'counted', 'difference', 'movement_id', 'session_id', 'note', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
   // Tickets de compra recibidos por Telegram (la foto vive en el bucket privado ticket-photos)
   purchase_inbox: ['id', 'photo_path', 'source', 'sender_name', 'user_id', 'caption', 'status', 'po_id', 'created_at', 'updated_at', 'deleted'],
+  // Horarios: un turno por fila (day = 'AAAA-MM-DD', horas 'HH:MM'); etiqueta libre y, si se quiere, un usuario (staff_id)
+  work_shifts: ['id', 'day', 'start_time', 'end_time', 'label', 'staff_id', 'staff_name', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
 };
 export const TABLES = Object.keys(COLUMNS);
 // Tablas que solo se descargan (las administra el servidor): usuarios y permisos

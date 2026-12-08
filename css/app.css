@@ -838,3 +838,50 @@ button.po-fact small { color: var(--primary); }
 .po-log-entry:first-of-type { border-top: 0; }
 .po-log-entry p { margin: 0 0 4px; }
 .po-log-entry ul { margin: 0; padding-left: 20px; font-size: .9rem; }
+/* Casilla con botón de cámara al lado (código de barras en la ventana de producto) */
+.inp-scan { display: flex; gap: 6px; align-items: center; }
+.inp-scan input { flex: 1; min-width: 0; }
+#pScanBox .scan-video { max-height: 45vh; object-fit: cover; }
+
+/* Menú en el celular: las secciones que no caben pasan al botón «Más» (layoutNav en app.js) */
+.ic-more { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black'%3E%3Ccircle cx='5' cy='12' r='2.2'/%3E%3Ccircle cx='12' cy='12' r='2.2'/%3E%3Ccircle cx='19' cy='12' r='2.2'/%3E%3C/svg%3E"); }
+.ic.flip { transform: rotate(180deg); }
+.nav-more { display: none !important; }
+@media (max-width: 700px) {
+  #nav .nav-more:not(.hidden) { display: flex !important; }
+  #nav button.nav-over { display: none; }
+}
+.nav-more.has-dot::after { content: ""; position: absolute; top: 6px; right: calc(50% - 16px); width: 9px; height: 9px; border-radius: 50%; background: var(--danger); }
+.more-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 6px 0 14px; }
+.more-item { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 16px 6px; font: inherit; font-size: .9rem; color: var(--text); background: #fff; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
+.more-item .ic { width: 26px; height: 26px; color: var(--primary); }
+.more-item.active { border-color: var(--primary); background: var(--primary-l); font-weight: 700; }
+.more-item .nav-count { top: 6px; }
+
+/* Horarios: calendario semanal */
+.sched-nav { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
+.sched-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+.sched-day { display: flex; flex-direction: column; gap: 6px; padding: 8px; min-height: 120px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); }
+.sched-day.today { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-l); }
+.sched-day.past { opacity: .65; }
+.sched-dh { font-size: .85rem; }
+.sched-shift { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 6px 8px; font: inherit; font-size: .82rem; text-align: left; color: var(--text); background: #f8fafc; border: 1px solid var(--line); border-left: 4px solid hsl(var(--h, 215) 55% 50%); border-radius: 8px; }
+button.sched-shift { cursor: pointer; }
+button.sched-shift:hover { border-color: var(--primary); }
+.sched-shift.mine { background: var(--primary-l); box-shadow: inset 0 0 0 1px var(--primary); }
+.sched-who small { font-weight: 400; color: var(--muted); }
+.sched-who { font-weight: 600; max-width: 100%; overflow-wrap: anywhere; }
+.sched-time { color: var(--muted); }
+.sched-empty { margin: 0; }
+.sched-add { margin-top: auto; }
+.sched-me td { font-weight: 700; }
+.sched-also { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; margin-bottom: 8px; }
+.sched-recent { margin-bottom: 10px; }
+.sched-recent .chip { font-size: .88rem; padding: 6px 12px; cursor: pointer; }
+@media (max-width: 1100px) { .sched-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 700px) {
+  .sched-grid { grid-template-columns: 1fr; }
+  .sched-day { min-height: 0; }
+  .sched-shift { flex-direction: row; justify-content: space-between; }
+  .sched-also { grid-template-columns: 1fr; }
+}

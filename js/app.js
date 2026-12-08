@@ -92,6 +92,7 @@ const VIEW_ALLOWED = {
   purchases: () => can('purchases') || can('ai_tickets'),
   reports: () => can('reports'),
   day: () => isAdmin(),
+  schedule: () => true, // todos ven los horarios; solo el administrador los cambia
 };
 
 // ---------- estado ----------
@@ -99,11 +100,11 @@ const S = {
   view: 'sell', products: [], suppliers: [], sales: [], pos: [], staff: [], movements: [], changes: [], stock: new Map(), localImgs: new Map(),
   cart: [], search: '', prodSearch: '', range: 'today', settings: {}, device: null,
   returns: [], returnsBySale: new Map(), appSettings: new Map(), salesSearch: '', salesRange: 'today', salesLimit: 100,
-  customers: [], debtMoves: [], tortilla: [], counts: [], dayDate: '', balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1,
+  customers: [], debtMoves: [], tortilla: [], counts: [], dayDate: '', balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1, shifts: [], schedWeek: '',
 };
 
 async function loadAll() {
-  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr, sco, ibx] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
+  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr, sco, ibx, wsh] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
   S.products = p.filter((x) => !x.deleted).sort(byName);
   S.suppliers = su.filter((x) => !x.deleted).sort(byName);
   S.sales = sa.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -126,6 +127,7 @@ async function loadAll() {
   S.tortilla = tr.filter((x) => !x.deleted).sort((a, b) => a.created_at.localeCompare(b.created_at));
   S.counts = sco.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
   S.inbox = (ibx || []).filter((x) => !x.deleted).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  S.shifts = (wsh || []).filter((x) => !x.deleted);
   S.balances = new Map();
   for (const m of S.debtMoves) {
     const b = balanceOf(m.customer_id);
@@ -560,7 +562,7 @@ function render() {
   if (!locked && !VIEW_ALLOWED[S.view]()) S.view = 'sell';
   $('#nav').classList.toggle('hidden', locked);
   $('#app').classList.toggle('locked', locked);
-  $$('#nav button').forEach((b) => {
+  $$('#nav button[data-view]').forEach((b) => {
     b.classList.toggle('active', b.dataset.view === S.view);
     b.classList.toggle('hidden', !VIEW_ALLOWED[b.dataset.view]());
   });
@@ -573,15 +575,48 @@ function render() {
     if (dot) { if (n) dot.textContent = n > 99 ? '99+' : String(n); else dot.remove(); }
     pBtn.title = n ? `${n} producto(s) pendiente(s) de dar de alta` : '';
   }
+  layoutNav();
   const u = me();
   $('#userChip').innerHTML = `<i class="ic ic-user"></i> <span>${esc(mode === 'local' ? 'Administrador (local)' : u ? `${u.name || u.email}${u.role === 'admin' ? ' · Administrador' : ''}` : sync.status.email || 'Sin sesión')}</span>`;
   if (locked) { $('#main').innerHTML = viewLock(mode); afterRender.lock($('#main')); return; }
-  const views = { day: viewDay, sell: viewSell, sales: viewSales, cash: viewCash, customers: viewCustomers, products: viewProducts, purchases: viewPurchases, reports: viewReports, settings: viewSettings };
+  const views = { day: viewDay, sell: viewSell, sales: viewSales, cash: viewCash, customers: viewCustomers, products: viewProducts, purchases: viewPurchases, reports: viewReports, schedule: viewSchedule, settings: viewSettings };
   const main = $('#main');
   main.innerHTML = views[S.view]();
   afterRender[S.view]?.(main);
 }
 const afterRender = {};
+
+// Menú en el celular (barra de abajo): caben NAV_MOBILE_MAX botones. Si quien entra ve más secciones, se quedan las
+// más usadas (NAV_PRIMARY) y las demás pasan al botón «Más». En computadora el menú lateral muestra todas.
+// Ajustes no cuenta: en el celular está arriba, junto al usuario.
+const NAV_PRIMARY = ['sell', 'sales', 'cash', 'products', 'purchases'];
+const NAV_MOBILE_MAX = 6;
+function layoutNav() {
+  const btns = $$('#nav button[data-view]').filter((b) => !b.classList.contains('hidden') && b.dataset.view !== 'settings');
+  const rank = (b) => { const i = NAV_PRIMARY.indexOf(b.dataset.view); return i < 0 ? 99 : i; };
+  const keep = new Set([...btns].sort((a, b) => rank(a) - rank(b)).slice(0, NAV_MOBILE_MAX - 1));
+  const crowded = btns.length > NAV_MOBILE_MAX;
+  $$('#nav button[data-view]').forEach((b) => b.classList.toggle('nav-over', crowded && btns.includes(b) && !keep.has(b)));
+  const over = btns.filter((b) => b.classList.contains('nav-over'));
+  const more = $('#navMore');
+  more.classList.toggle('hidden', !over.length);
+  more.classList.toggle('active', over.some((b) => b.dataset.view === S.view));
+  more.classList.toggle('has-dot', over.some((b) => $('.nav-count', b)));
+}
+function navMoreMenu() {
+  const over = $$('#nav button.nav-over[data-view]').filter((b) => !b.classList.contains('hidden'));
+  openModal(`<h2>Más secciones</h2>
+    <div class="more-grid">${over.map((b) => `<button class="more-item ${b.dataset.view === S.view ? 'active' : ''}" data-action="go-view" data-view="${b.dataset.view}">${b.innerHTML}</button>`).join('')}</div>
+    <div class="row end"><button class="btn ghost" data-action="close">Cerrar</button></div>`);
+}
+// Cambiar de sección desde el menú. En Vender el cursor queda en la búsqueda de productos (en el celular abre el teclado).
+function goView(v) {
+  closeModal();
+  S.view = v;
+  render();
+  window.scrollTo(0, 0);
+  if (S.view === 'sell') $('#sellSearch')?.focus();
+}
 
 // ---------- VENDER ----------
 // Favoritos (marcados con la estrella) y, en su propia sección debajo, los productos de la categoría Mostrador
@@ -675,8 +710,10 @@ function productTile(p, pin) {
   </button>`;
 }
 
+// Resultados de la búsqueda de Vender. Al escribir solo se cambia esta parte (redibujar toda la pantalla cerraba el teclado del celular).
+const sellResultsHtml = () => (S.search ? `<h3>Resultados ${sc('↑ ↓ y Enter')}</h3><div class="tiles" id="sellResults">${searchProducts(S.search).map((p) => productTile(p, p.is_favorite)).join('') || '<p class="muted">Sin resultados</p>'}</div>` : '');
+function updateSellResults() { const box = $('#sellResBox'); if (box) box.innerHTML = sellResultsHtml(); else render(); }
 function viewSell() {
-  const results = searchProducts(S.search);
   const favs = favoriteList();
   const hasDetector = 'BarcodeDetector' in window;
   return `<div class="sell">
@@ -696,7 +733,7 @@ function viewSell() {
         <button class="per-btn qc-btn" data-action="quick-count" title="Conteo rápido (Ctrl+Y)"><span class="per-ico"><i class="ic ic-clipboard"></i></span><span><b>Conteo rápido</b><br><small>${quickCountLine()}</small></span>${sc('Ctrl+Y')}</button>
         <button class="per-btn debt-btn" data-action="debts" title="Deudas y envases (Ctrl+D)"><span class="per-ico"><i class="ic ic-notebook"></i></span><span><b>Deudas y Envases</b><br><small>${debtSummaryLine()}</small></span>${sc('Ctrl+D')}</button>
       </div>
-      ${S.search ? `<h3>Resultados ${sc('↑ ↓ y Enter')}</h3><div class="tiles" id="sellResults">${results.map((p) => productTile(p, p.is_favorite)).join('') || '<p class="muted">Sin resultados</p>'}</div>` : ''}
+      <div id="sellResBox">${sellResultsHtml()}</div>
       <h3>Favoritos</h3>
       <div class="tiles">${favs.pinned.map((p) => productTile(p, true)).join('') || '<p class="muted">Marca productos con <i class="ic ic-star-fill"></i> en <b>Productos</b> para tenerlos siempre aquí.</p>'}</div>
       ${favs.counter.total || isAdmin() ? `<h3 class="row gap">Mostrador${favs.counter.total > COUNTER_MAX ? ` <small class="muted">· ${COUNTER_MAX} de ${favs.counter.total}, los más vendidos</small>` : ''}${isAdmin() ? '<button class="btn sm ghost" data-action="counter-pick">Elegir productos</button>' : ''}</h3>
@@ -730,7 +767,7 @@ function viewSell() {
 }
 afterRender.sell = (main) => {
   const inp = $('#sellSearch', main);
-  inp.addEventListener('input', () => { S.search = inp.value; S.resIdx = -1; const pos = inp.selectionStart; render(); const n = $('#sellSearch'); n.focus(); n.setSelectionRange(pos, pos); });
+  inp.addEventListener('input', () => { S.search = inp.value; S.resIdx = -1; updateSellResults(); });
   inp.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || !$('#modal').classList.contains('hidden')) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1068,6 +1105,44 @@ async function scanCamera(onCode, { onCancel } = {}) {
     try {
       const codes = await detector.detect(video);
       if (codes.length) { const c = codes[0].rawValue; found = true; closeModal(); onCode(c); return; }
+    } catch { /* cuadro no listo */ }
+  }
+}
+// Casilla con botón de cámara al lado (solo si el dispositivo puede escanear)
+const scanField = (input, kind) => (hasScanner() ? `<span class="inp-scan">${input}<button type="button" class="btn icon" data-scan="${kind}" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button></span>` : input);
+// Escáner dentro de una ventana abierta: muestra la cámara en `box` hasta leer un código o tocar «Cerrar cámara».
+// Si la ventana se cierra, la cámara se apaga sola.
+async function inlineScan(box, onCode) {
+  box.stopScan?.();
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
+  catch { return toast('No se pudo abrir la cámara', 'err'); }
+  if (!box.isConnected) { stream.getTracks().forEach((t) => t.stop()); return; }
+  box.innerHTML = '<video playsinline autoplay muted class="scan-video"></video><div class="row end"><button type="button" class="btn sm ghost">Cerrar cámara</button></div>';
+  box.classList.remove('hidden');
+  const video = $('video', box);
+  video.srcObject = stream;
+  let active = true;
+  const stop = () => {
+    if (!active) return;
+    active = false;
+    stream.getTracks().forEach((t) => t.stop());
+    box.stopScan = null;
+    box.innerHTML = '';
+    box.classList.add('hidden');
+  };
+  box.stopScan = stop;
+  $('button', box).addEventListener('click', stop);
+  box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  const detector = new window.BarcodeDetector();
+  while (active) {
+    await new Promise((r) => setTimeout(r, 250));
+    if (!video.isConnected) { stop(); return; } // se cerró la ventana
+    if (!active || video.readyState < 2) continue;
+    try {
+      const codes = await detector.detect(video);
+      const c = String(codes[0]?.rawValue || '').trim();
+      if (c && active) { stop(); onCode(c); return; }
     } catch { /* cuadro no listo */ }
   }
 }
@@ -1804,10 +1879,150 @@ async function voidDebtMove(id) {
 }
 
 
+// ---------- HORARIOS ----------
+// Calendario semanal de turnos (tabla work_shifts: un turno por fila). Cada turno tiene día, entrada, salida y una
+// etiqueta libre (p. ej. "Turno mañana" o el nombre de alguien sin usuario); opcionalmente se liga a un usuario
+// registrado (staff_id), que lo ve resaltado como suyo. Solo el administrador crea, cambia o quita turnos; los demás
+// solo los ven (la nube también lo impide).
+const schFrom = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
+const schAdd = (s, n) => { const d = schFrom(s); d.setDate(d.getDate() + n); return ymd(d); };
+const schMonday = (d = new Date()) => { const x = new Date(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return ymd(x); };
+const schDays = (w) => Array.from({ length: 7 }, (_, i) => schAdd(w, i));
+const schDate = (s, o) => schFrom(s).toLocaleDateString('es-MX', o);
+const schDayName = (s) => { const t = schDate(s, { weekday: 'long', day: 'numeric', month: 'short' }); return t.charAt(0).toUpperCase() + t.slice(1); };
+const schWeekTitle = (w) => `${schDate(w, { day: 'numeric', month: 'short' })} – ${schDate(schAdd(w, 6), { day: 'numeric', month: 'short', year: 'numeric' })}`;
+const schHm = (t) => String(t || '').replace(/^0(\d):/, '$1:');
+const schMin = (t) => { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+const shiftMinutes = (sh) => Math.max(0, schMin(sh.end_time) - schMin(sh.start_time));
+const hoursText = (min) => { const h = Math.floor(min / 60), m = min % 60; return m ? `${h} h ${m} min` : `${h} h`; };
+const shiftTime = (sh) => `${schHm(sh.start_time)} – ${schHm(sh.end_time)}`;
+const staffLabel = (x) => x?.name || x?.email || 'Sin nombre';
+const schedStaff = () => S.staff.filter((x) => x.active !== false && !x.deleted).sort((a, b) => staffLabel(a).localeCompare(staffLabel(b), 'es'));
+// Lo que se muestra del turno: la etiqueta y, si está ligado a un usuario, su nombre
+const shiftTitle = (sh) => String(sh.label || '').trim() || sh.staff_name || 'Turno';
+const shiftWho = (sh) => (sh.staff_id && String(sh.label || '').trim() && sh.staff_name && norm(sh.staff_name) !== norm(sh.label) ? sh.staff_name : '');
+// Color estable por etiqueta (o persona) para distinguir los turnos de un vistazo
+const shiftHue = (sh) => { let h = 0; for (const c of norm(sh.staff_id || shiftTitle(sh))) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const shiftsOn = (day) => S.shifts.filter((x) => x.day === day).sort((a, b) => a.start_time.localeCompare(b.start_time) || shiftTitle(a).localeCompare(shiftTitle(b), 'es'));
+const shiftById = (id) => S.shifts.find((x) => x.id === id) || null;
+const shiftRec = (base, f) => ({ ...base, ...f, staff_name: f.staff_id ? staffLabel(S.staff.find((x) => x.id === f.staff_id)) : '', user_name: userName(), device_id: S.device.id });
+
+function viewSchedule() {
+  const week = S.schedWeek || (S.schedWeek = schMonday());
+  const days = schDays(week);
+  const today = ymd(new Date());
+  const admin = isAdmin();
+  const myId = me()?.id || '';
+  const weekShifts = S.shifts.filter((x) => x.day >= days[0] && x.day <= days[6]);
+  // Horas de la semana por persona o etiqueta
+  const tot = new Map();
+  for (const sh of weekShifts) {
+    const k = sh.staff_id || `l:${norm(shiftTitle(sh))}`;
+    const t = tot.get(k) || { name: sh.staff_id ? sh.staff_name || shiftTitle(sh) : shiftTitle(sh), mine: !!myId && sh.staff_id === myId, n: 0, min: 0 };
+    t.n += 1; t.min += shiftMinutes(sh);
+    tot.set(k, t);
+  }
+  const totals = [...tot.values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  return `<div class="page">
+    <div class="page-head"><h2>Horarios</h2>${admin ? '<div class="row gap wrap"><button class="btn" data-action="sched-copy"><i class="ic ic-calendar"></i> Copiar semana anterior</button></div>' : ''}</div>
+    <div class="sched-nav">
+      <button class="btn icon" data-action="sched-week" data-d="-7" title="Semana anterior" aria-label="Semana anterior"><i class="ic ic-arrow-left"></i></button>
+      <div class="grow center"><b>${schWeekTitle(week)}</b><br>${week === schMonday() ? '<small class="muted">Esta semana</small>' : '<button class="btn sm ghost" data-action="sched-week" data-d="0">Ir a esta semana</button>'}</div>
+      <button class="btn icon" data-action="sched-week" data-d="7" title="Semana siguiente" aria-label="Semana siguiente"><i class="ic ic-arrow-left flip"></i></button>
+    </div>
+    ${admin ? '<p class="muted"><small>Toca <b>+ Agregar</b> para poner un turno, o un turno para cambiarlo o quitarlo. Los cajeros solo ven los horarios.</small></p>' : ''}
+    <div class="sched-grid">${days.map((d) => `<div class="sched-day ${d === today ? 'today' : ''} ${d < today ? 'past' : ''}">
+        <div class="sched-dh"><b>${schDayName(d)}</b>${d === today ? ' <span class="badge sent">Hoy</span>' : ''}</div>
+        ${shiftsOn(d).map((sh) => {
+          const who = shiftWho(sh);
+          const inner = `<span class="sched-who">${esc(shiftTitle(sh))}${who ? ` <small>· ${esc(who)}</small>` : ''}</span><span class="sched-time">${shiftTime(sh)}</span>`;
+          const attrs = `class="sched-shift ${myId && sh.staff_id === myId ? 'mine' : ''}" style="--h:${shiftHue(sh)}"`;
+          return admin ? `<button ${attrs} data-action="shift-edit" data-id="${sh.id}" data-day="${d}" title="Cambiar o quitar">${inner}</button>` : `<div ${attrs}>${inner}</div>`;
+        }).join('') || '<p class="muted sched-empty"><small>Sin horarios</small></p>'}
+        ${admin ? `<button class="btn sm ghost sched-add" data-action="shift-edit" data-day="${d}">+ Agregar</button>` : ''}
+      </div>`).join('')}</div>
+    ${totals.length ? `<h3>Horas de la semana</h3>
+    <div class="table-wrap"><table class="table compact"><thead><tr><th>Turno / persona</th><th class="r">Turnos</th><th class="r">Horas</th></tr></thead>
+      <tbody>${totals.map((t) => `<tr class="${t.mine ? 'sched-me' : ''}"><td>${esc(t.name)}</td><td class="r">${t.n}</td><td class="r">${hoursText(t.min)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+  </div>`;
+}
+
+// Agregar (sin id) o cambiar un turno. Solo el administrador.
+function shiftModal(id, day) {
+  if (!isAdmin()) return toast('Solo el administrador cambia los horarios', 'err');
+  const cur = id ? shiftById(id) : null;
+  if (id && !cur) return toast('Ese turno ya no existe', 'err');
+  day = cur?.day || day;
+  const week = schMonday(schFrom(day));
+  const staff = schedStaff();
+  // Atajos: combinaciones de etiqueta, persona y horas que ya se han usado (las más recientes primero)
+  const seen = new Map();
+  for (const sh of [...S.shifts].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))) {
+    const k = `${norm(shiftTitle(sh))}|${sh.staff_id || ''}|${sh.start_time}|${sh.end_time}`;
+    if (!seen.has(k)) seen.set(k, sh);
+  }
+  const recent = cur ? [] : [...seen.values()].slice(0, 6);
+  const labels = [...new Set([...S.shifts.map((x) => String(x.label || '').trim()), ...staff.map(staffLabel)].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+  const others = schDays(week).filter((d) => d !== day);
+  openModal(`<h2>${cur ? 'Cambiar turno' : 'Agregar turno'}</h2>
+    <p class="muted">${schDayName(day)} · semana del ${schWeekTitle(week)}</p>
+    ${recent.length ? `<p class="muted"><small>Usados antes:</small></p><div class="row gap wrap sched-recent">${recent.map((sh, i) => `<button type="button" class="chip" data-i="${i}">${esc(shiftTitle(sh))} · ${shiftTime(sh)}</button>`).join('')}</div>` : ''}
+    <div class="form-grid">
+      <label class="span2">Etiqueta <small class="muted">(p. ej. Turno mañana, o el nombre de quien lo cubre)</small><input id="shLabel" list="shLabels" value="${esc(cur?.label || '')}" autocomplete="off" maxlength="60"><datalist id="shLabels">${labels.map((l) => `<option value="${esc(l)}">`).join('')}</datalist></label>
+      <label>Entrada<input type="time" id="shStart" value="${esc(cur?.start_time || '')}" step="900"></label>
+      <label>Salida<input type="time" id="shEnd" value="${esc(cur?.end_time || '')}" step="900"></label>
+      <label class="span2">Usuario registrado <small class="muted">(opcional: así lo ve resaltado como suyo)</small><select id="shStaff"><option value="">— Ninguno —</option>${staff.map((s) => `<option value="${s.id}" ${cur?.staff_id === s.id ? 'selected' : ''}>${esc(staffLabel(s))}</option>`).join('')}${cur?.staff_id && !staff.some((s) => s.id === cur.staff_id) ? `<option value="${cur.staff_id}" selected>${esc(cur.staff_name || 'Usuario dado de baja')}</option>` : ''}</select></label>
+    </div>
+    ${cur ? '' : `<p class="muted"><small>Agregar el mismo turno también el:</small></p><div class="sched-also">${others.map((d) => `<label class="check"><input type="checkbox" class="shAlso" value="${d}"> ${schDayName(d)}</label>`).join('')}</div>`}
+    <div class="row gap end">${cur ? '<button class="btn danger ghost" id="shDel">Quitar</button><span class="grow"></span>' : ''}<button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="shOk">Guardar</button></div>`);
+  $$('.sched-recent .chip').forEach((b) => b.addEventListener('click', () => {
+    const sh = recent[b.dataset.i];
+    $('#shLabel').value = sh.label || ''; $('#shStart').value = sh.start_time; $('#shEnd').value = sh.end_time; $('#shStaff').value = sh.staff_id || '';
+  }));
+  // Al elegir un usuario sin etiqueta, la etiqueta toma su nombre
+  $('#shStaff').addEventListener('change', (e) => { if (e.target.value && !$('#shLabel').value.trim()) $('#shLabel').value = e.target.selectedOptions[0].textContent; });
+  if (!cur && matchMedia('(pointer:fine)').matches) $('#shLabel').focus();
+  $('#shOk').addEventListener('click', async () => {
+    const f = { label: $('#shLabel').value.trim(), start_time: $('#shStart').value, end_time: $('#shEnd').value, staff_id: $('#shStaff').value || null };
+    if (!f.label && !f.staff_id) return toast('Escribe una etiqueta o elige un usuario', 'err');
+    if (!f.start_time || !f.end_time) return toast('Escribe la hora de entrada y la de salida', 'err');
+    if (schMin(f.end_time) <= schMin(f.start_time)) return toast('La salida debe ser después de la entrada', 'err');
+    const pairs = cur ? [['work_shifts', shiftRec(cur, f)]]
+      : [day, ...$$('.shAlso:checked').map((c) => c.value)].map((d) => ['work_shifts', shiftRec({ id: uuid(), day: d }, f)]);
+    closeModal();
+    await saveMany(pairs);
+    toast(cur ? 'Turno cambiado' : pairs.length > 1 ? `Turno agregado en ${pairs.length} días` : 'Turno agregado', 'ok');
+  });
+  $('#shDel')?.addEventListener('click', async () => {
+    if (!(await ask(`¿Quitar el turno «${shiftTitle(cur)}» del ${schDayName(day)}?`, { yes: 'Quitar' }))) return;
+    closeModal();
+    await saveMany([['work_shifts', { ...cur, deleted: true, user_name: userName(), device_id: S.device.id }]]);
+    toast('Turno quitado', 'ok');
+  });
+}
+
+// El administrador copia los turnos de la semana anterior a la que está viendo (reemplaza los de esta semana)
+async function copyPrevWeek() {
+  if (!isAdmin()) return toast('Solo el administrador cambia los horarios', 'err');
+  const week = S.schedWeek || schMonday();
+  const prevWeek = schAdd(week, -7);
+  const inWeek = (w) => { const d = schDays(w); return S.shifts.filter((x) => x.day >= d[0] && x.day <= d[6]); };
+  const src = inWeek(prevWeek);
+  if (!src.length) return toast('La semana anterior no tiene horarios', 'err');
+  const cur = inWeek(week);
+  if (!(await ask(`¿Copiar los ${src.length} turno(s) de la semana del ${schWeekTitle(prevWeek)}?${cur.length ? ` Se quitan los ${cur.length} turno(s) que ya tiene esta semana.` : ''}`, { yes: 'Copiar' }))) return;
+  await saveMany([
+    ...cur.map((sh) => ['work_shifts', { ...sh, deleted: true, user_name: userName(), device_id: S.device.id }]),
+    ...src.map((sh) => ['work_shifts', shiftRec({ id: uuid(), day: schAdd(sh.day, 7) }, { label: sh.label, start_time: sh.start_time, end_time: sh.end_time, staff_id: sh.staff_id || null })]),
+  ]);
+  toast(`Se copiaron ${src.length} turno(s)`, 'ok');
+}
+
 // ---------- CLIENTES ----------
 // Los clientes frecuentes (a quienes se les fía) los da de alta el administrador; cualquier cajero ve sus cuentas
 // y les recibe abonos. Aquí también se ven las cuentas de deudas ocasionales.
-function viewCustomers() {
+// Tabla de Clientes. Al escribir en la búsqueda solo se cambia la tabla (redibujar todo cerraba el teclado del celular).
+function custListHtml() {
   const admin = isAdmin();
   const q = norm(S.custSearch).trim();
   const f = S.custFilter;
@@ -1815,6 +2030,23 @@ function viewCustomers() {
   for (const m of S.debtMoves) if (!last.has(m.customer_id)) last.set(m.customer_id, m.created_at);
   const list = S.customers.filter((c) => (f === 'all' || (f === 'frequent' ? c.frequent : !c.frequent))
     && (!q || norm(`${c.name} ${c.phone || ''} ${c.notes || ''}`).includes(q)));
+  return `<div class="table-wrap"><table class="table">
+      <thead><tr><th>Cliente</th><th>Teléfono</th><th class="r">Debe</th><th>Envases</th><th class="r">Límite</th><th>Último movimiento</th><th></th></tr></thead>
+      <tbody>${list.map((c) => { const b = balanceOf(c.id); const lim = Number(c.credit_limit) || 0; return `<tr class="${c.active === false ? 'inactive' : ''}">
+        <td><b>${esc(c.name)}</b> ${c.frequent ? '<span class="badge sent">Frecuente</span>' : '<span class="badge">Ocasional</span>'}${c.active === false ? ' <span class="badge cancelled">Inactivo</span>' : ''}${c.notes ? `<br><small class="muted">${esc(c.notes)}</small>` : ''}</td>
+        <td><small>${esc(c.phone || '')}</small></td>
+        <td class="r">${b.money > 0.009 ? `<b class="neg">${fmt(b.money)}</b>` : b.money < -0.009 ? `<small class="pos">A favor ${fmt(-b.money)}</small>` : '<small class="muted">—</small>'}</td>
+        <td><small>${esc(bottleText(b)) || '<span class="muted">—</span>'}</small></td>
+        <td class="r"><small>${c.frequent ? (lim ? fmt(lim) : 'Sin límite') : ''}</small></td>
+        <td><small>${last.has(c.id) ? dateTime(last.get(c.id)) : '<span class="muted">Sin movimientos</span>'}</small></td>
+        <td class="r nowrap"><button class="btn sm" data-action="acct-open" data-from="view" data-id="${c.id}">Ver cuenta</button>${canEditAccount(c) ? ` <button class="btn sm ghost" data-action="customer-edit" data-from="table" data-id="${c.id}">Editar</button>` : ''}</td></tr>`; }).join('')
+      || `<tr><td colspan="7" class="muted">${q ? 'Sin resultados.' : f === 'frequent' ? `Aún no hay clientes frecuentes.${admin ? ' Dalos de alta con <b>Nuevo cliente frecuente</b>.' : ' Los da de alta el administrador.'}` : 'No hay cuentas.'}</td></tr>`}</tbody>
+    </table></div>`;
+}
+function updateCustomerList() { const box = $('#cuList'); if (box) box.innerHTML = custListHtml(); else render(); }
+function viewCustomers() {
+  const admin = isAdmin();
+  const f = S.custFilter;
   const owed = (arr) => r2(arr.reduce((t, c) => t + Math.max(0, balanceOf(c.id).money), 0));
   const freq = S.customers.filter((c) => c.frequent);
   const occ = S.customers.filter((c) => !c.frequent && hasPending(c));
@@ -1833,25 +2065,14 @@ function viewCustomers() {
       <input id="cuSearch" type="search" placeholder="Buscar por nombre, teléfono o nota…" value="${esc(S.custSearch)}" autocomplete="off">
       <select id="cuFilter">${filters.map(([v, l]) => `<option value="${v}" ${f === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
     </div>
-    <div class="table-wrap"><table class="table">
-      <thead><tr><th>Cliente</th><th>Teléfono</th><th class="r">Debe</th><th>Envases</th><th class="r">Límite</th><th>Último movimiento</th><th></th></tr></thead>
-      <tbody>${list.map((c) => { const b = balanceOf(c.id); const lim = Number(c.credit_limit) || 0; return `<tr class="${c.active === false ? 'inactive' : ''}">
-        <td><b>${esc(c.name)}</b> ${c.frequent ? '<span class="badge sent">Frecuente</span>' : '<span class="badge">Ocasional</span>'}${c.active === false ? ' <span class="badge cancelled">Inactivo</span>' : ''}${c.notes ? `<br><small class="muted">${esc(c.notes)}</small>` : ''}</td>
-        <td><small>${esc(c.phone || '')}</small></td>
-        <td class="r">${b.money > 0.009 ? `<b class="neg">${fmt(b.money)}</b>` : b.money < -0.009 ? `<small class="pos">A favor ${fmt(-b.money)}</small>` : '<small class="muted">—</small>'}</td>
-        <td><small>${esc(bottleText(b)) || '<span class="muted">—</span>'}</small></td>
-        <td class="r"><small>${c.frequent ? (lim ? fmt(lim) : 'Sin límite') : ''}</small></td>
-        <td><small>${last.has(c.id) ? dateTime(last.get(c.id)) : '<span class="muted">Sin movimientos</span>'}</small></td>
-        <td class="r nowrap"><button class="btn sm" data-action="acct-open" data-from="view" data-id="${c.id}">Ver cuenta</button>${canEditAccount(c) ? ` <button class="btn sm ghost" data-action="customer-edit" data-from="table" data-id="${c.id}">Editar</button>` : ''}</td></tr>`; }).join('')
-      || `<tr><td colspan="7" class="muted">${q ? 'Sin resultados.' : f === 'frequent' ? `Aún no hay clientes frecuentes.${admin ? ' Dalos de alta con <b>Nuevo cliente frecuente</b>.' : ' Los da de alta el administrador.'}` : 'No hay cuentas.'}</td></tr>`}</tbody>
-    </table></div>
+    <div id="cuList">${custListHtml()}</div>
     <p class="muted"><small>${admin ? 'A un cliente frecuente se le puede fiar al cobrar con <b>A cuenta (fiado)</b>. Para convertir una deuda ocasional en cliente frecuente, ábrela con <b>Editar</b> y marca <i>Cliente frecuente</i>.' : 'Los clientes frecuentes los da de alta el administrador. Puedes ver sus cuentas, fiarles al cobrar con <b>A cuenta (fiado)</b> y recibir abonos.'}</small></p>
   </div>`;
 }
 afterRender.customers = (main) => {
   const inp = $('#cuSearch', main);
-  inp.addEventListener('input', () => { S.custSearch = inp.value; const pos = inp.selectionStart; render(); const n = $('#cuSearch'); n.focus(); n.setSelectionRange(pos, pos); });
-  $('#cuFilter', main).addEventListener('change', (e) => { S.custFilter = e.target.value; render(); });
+  inp.addEventListener('input', () => { S.custSearch = inp.value; updateCustomerList(); });
+  $('#cuFilter', main).addEventListener('change', (e) => { S.custFilter = e.target.value; updateCustomerList(); });
 };
 
 // Venta a granel: por peso (kg), por importe ($) o leyendo la báscula
@@ -2016,14 +2237,44 @@ const stockFilter = (p, f) => {
   if (f === 'low') return isLow(p);
   return true;
 };
-function viewProducts() {
+// La lista se dibuja por partes (PROD_PAGE filas y "Mostrar más") y, al escribir en la búsqueda, solo se cambia la lista:
+// redibujar toda la pantalla reemplazaba el cuadro de búsqueda y en el celular se cerraba el teclado.
+const PROD_PAGE = 200;
+const prodFiltered = () => !!(norm(S.prodSearch) || S.prodCat || (S.prodStock || 'all') !== 'all');
+function prodListHtml() {
   const t = norm(S.prodSearch);
   const cat = S.prodCat || '';
   const sf = S.prodStock || 'all';
-  const cats = [...new Set(S.products.map((p) => p.category || ''))].sort((a, b) => (a ? (b ? a.localeCompare(b, 'es') : -1) : 1));
   const list = S.products.filter((p) => (!t || norm(p.name).includes(t) || norm(p.sku).includes(t) || codesOf(p).some((c) => c.includes(t)) || norm(p.category).includes(t))
     && (cat === '' || (cat === '__none' ? !p.category : p.category === cat)) && stockFilter(p, sf));
-  const filtered = t || cat || sf !== 'all';
+  const limit = S.prodLimit || PROD_PAGE;
+  const shown = list.slice(0, limit);
+  const rest = list.length - shown.length;
+  return `${prodFiltered() ? `<p class="muted"><small>Mostrando ${list.length} de ${S.products.length} productos</small></p>` : ''}
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th></th><th>Producto</th><th>Código</th><th class="r">Precio</th>${can('see_costs') ? '<th class="r">Costo</th>' : ''}<th class="r">Existencia</th><th></th></tr></thead>
+      <tbody>${shown.map((p) => { const st = stockOf(p.id); return `<tr class="${p.active === false ? 'inactive' : ''}">
+        <td><button class="star ${p.is_favorite ? 'on' : ''}" ${can('products_edit') ? `data-action="toggle-fav" data-id="${p.id}"` : 'disabled'} title="Favorito"><i class="ic ic-star-fill"></i></button></td>
+        <td><div class="pcell">${p.image_path ? imgTag(p, 'thumb') : '<span class="thumb empty"></span>'}<div><a href="#" class="plink" data-action="product-card" data-id="${p.id}"><b>${esc(p.name)}</b></a><br><small class="muted">${esc(p.category || '')}</small></div></div></td>
+        <td><small>${esc(p.sku || '')}<br>${esc(p.barcode || '')}${altCodes(p).length ? ` <span class="muted" title="${esc(altCodes(p).join(', '))}">+${altCodes(p).length}</span>` : ''}</small></td>
+        <td class="r">${fmt(p.price)}</td>${can('see_costs') ? `<td class="r">${fmt(p.cost)}</td>` : ''}
+        <td class="r ${isLow(p) ? 'low' : ''}">${S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : '<small class="muted" title="Sin movimientos de existencia">sin control</small>'}</td>
+        <td class="r nowrap">${can('stock_adjust') ? `<button class="btn sm" data-action="stock-adjust" data-id="${p.id}">Ajustar</button>` : ''} ${can('products_edit') ? `<button class="btn sm" data-action="product-edit" data-id="${p.id}">Editar</button>` : ''}</td>
+      </tr>`; }).join('') || `<tr><td colspan="7" class="muted">${S.products.length ? 'Ningún producto coincide.' : 'Aún no hay productos.'}</td></tr>`}</tbody>
+    </table></div>
+    ${rest > 0 ? `<p class="center"><button class="btn" data-action="prod-more">Mostrar ${Math.min(rest, PROD_PAGE)} más (faltan ${rest})</button></p>` : ''}`;
+}
+// Actualiza solo la lista de Productos (sin tocar el cuadro de búsqueda ni los filtros)
+function updateProductList() {
+  const box = $('#prodList');
+  if (!box) return render();
+  box.innerHTML = prodListHtml();
+  $('#prodClear')?.classList.toggle('hidden', !prodFiltered());
+}
+function viewProducts() {
+  const cat = S.prodCat || '';
+  const sf = S.prodStock || 'all';
+  const cats = [...new Set(S.products.map((p) => p.category || ''))].sort((a, b) => (a ? (b ? a.localeCompare(b, 'es') : -1) : 1));
   const low = S.products.filter(isLow).length;
   return `<div class="page">
     <div class="page-head"><h2>Productos <small class="muted">(${S.products.length})</small></h2>
@@ -2038,26 +2289,19 @@ function viewProducts() {
       <div class="prod-search"><input id="prodSearch" type="search" placeholder="Buscar…" value="${esc(S.prodSearch)}">${hasScanner() ? '<button class="btn icon" data-action="prod-scan" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}</div>
       <select id="prodCat" aria-label="Categoría"><option value="">Todas las categorías</option>${cats.map((c) => `<option value="${c ? esc(c) : '__none'}" ${(c || '__none') === cat ? 'selected' : ''}>${c ? esc(c) : '(Sin categoría)'} (${S.products.filter((p) => (p.category || '') === c).length})</option>`).join('')}</select>
       <select id="prodStock" aria-label="Existencia">${STOCK_FILTERS.map(([v, l]) => `<option value="${v}" ${sf === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      ${filtered ? '<button class="btn ghost" data-action="prod-filters-clear">Quitar filtros</button>' : ''}
+      <button id="prodClear" class="btn ghost ${prodFiltered() ? '' : 'hidden'}" data-action="prod-filters-clear">Quitar filtros</button>
     </div>
-    ${filtered ? `<p class="muted"><small>Mostrando ${list.length} de ${S.products.length} productos</small></p>` : ''}
-    <div class="table-wrap"><table class="table">
-      <thead><tr><th></th><th>Producto</th><th>Código</th><th class="r">Precio</th>${can('see_costs') ? '<th class="r">Costo</th>' : ''}<th class="r">Existencia</th><th></th></tr></thead>
-      <tbody>${list.map((p) => { const st = stockOf(p.id); return `<tr class="${p.active === false ? 'inactive' : ''}">
-        <td><button class="star ${p.is_favorite ? 'on' : ''}" ${can('products_edit') ? `data-action="toggle-fav" data-id="${p.id}"` : 'disabled'} title="Favorito"><i class="ic ic-star-fill"></i></button></td>
-        <td><div class="pcell">${p.image_path ? imgTag(p, 'thumb') : '<span class="thumb empty"></span>'}<div><a href="#" class="plink" data-action="product-card" data-id="${p.id}"><b>${esc(p.name)}</b></a><br><small class="muted">${esc(p.category || '')}</small></div></div></td>
-        <td><small>${esc(p.sku || '')}<br>${esc(p.barcode || '')}${altCodes(p).length ? ` <span class="muted" title="${esc(altCodes(p).join(', '))}">+${altCodes(p).length}</span>` : ''}</small></td>
-        <td class="r">${fmt(p.price)}</td>${can('see_costs') ? `<td class="r">${fmt(p.cost)}</td>` : ''}
-        <td class="r ${isLow(p) ? 'low' : ''}">${S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : '<small class="muted" title="Sin movimientos de existencia">sin control</small>'}</td>
-        <td class="r nowrap">${can('stock_adjust') ? `<button class="btn sm" data-action="stock-adjust" data-id="${p.id}">Ajustar</button>` : ''} ${can('products_edit') ? `<button class="btn sm" data-action="product-edit" data-id="${p.id}">Editar</button>` : ''}</td>
-      </tr>`; }).join('') || '<tr><td colspan="7" class="muted">Aún no hay productos.</td></tr>'}</tbody>
-    </table></div></div>`;
+    <div id="prodList">${prodListHtml()}</div></div>`;
 }
 afterRender.products = (main) => {
   const inp = $('#prodSearch', main);
-  inp.addEventListener('input', () => { S.prodSearch = inp.value; const pos = inp.selectionStart; render(); const n = $('#prodSearch'); n.focus(); n.setSelectionRange(pos, pos); });
-  $('#prodCat', main).addEventListener('change', (e) => { S.prodCat = e.target.value; render(); });
-  $('#prodStock', main).addEventListener('change', (e) => { S.prodStock = e.target.value; render(); });
+  let timer;
+  inp.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (S.prodSearch === inp.value) return; S.prodSearch = inp.value; S.prodLimit = 0; updateProductList(); }, 150);
+  });
+  $('#prodCat', main).addEventListener('change', (e) => { S.prodCat = e.target.value; S.prodLimit = 0; updateProductList(); });
+  $('#prodStock', main).addEventListener('change', (e) => { S.prodStock = e.target.value; S.prodLimit = 0; updateProductList(); });
 };
 
 // ---------- CATEGORÍAS ----------
@@ -2159,8 +2403,9 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
       <label>Precio de venta<input name="price" inputmode="decimal" value="${p.price}"></label>
       <label>Costo<input name="cost" inputmode="decimal" value="${p.cost}"></label>
       <label>SKU / clave<input name="sku" value="${esc(p.sku)}"></label>
-      <label>Código de barras<input name="barcode" value="${esc(p.barcode)}"></label>
-      <label class="span2">Otros códigos de barras <small class="muted">(p. ej. de la caja o de otra presentación; sepáralos con coma)</small><input name="alt_barcodes" id="pAltCodes" value="${esc(altCodes(p).join(', '))}" placeholder="Escanea o escribe; con el lector se agregan solos" autocomplete="off"></label>
+      <label>Código de barras${scanField(`<input name="barcode" id="pBarcode" value="${esc(p.barcode)}">`, 'barcode')}</label>
+      <label class="span2">Otros códigos de barras <small class="muted">(p. ej. de la caja o de otra presentación; sepáralos con coma)</small>${scanField(`<input name="alt_barcodes" id="pAltCodes" value="${esc(altCodes(p).join(', '))}" placeholder="Escanea o escribe; con el lector se agregan solos" autocomplete="off">`, 'alt')}</label>
+      <div class="span2 hidden" id="pScanBox"></div>
       <label>Categoría<select name="category"><option value="">— Sin categoría —</option>${cats.map((c) => `<option value="${esc(c)}" ${c === curCat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>${isAdmin() ? '<small class="muted">Se crean en Productos → Categorías</small>' : ''}</label>
       <label>Unidad<select name="unit" id="pUnit">${[...new Set(['pz', 'kg', p.unit || 'pz'])].map((u) => `<option value="${esc(u)}" ${u === (p.unit || 'pz') ? 'selected' : ''}>${u === 'pz' ? 'pz (pieza)' : u === 'kg' ? 'kg (kilo)' : esc(u)}</option>`).join('')}</select></label>
       <label class="stock-f">Existencia mínima<input name="min_stock" inputmode="decimal" value="${p.min_stock || 0}"></label>
@@ -2182,6 +2427,22 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
     const el = e.target;
     if (el.value.trim() && !/[,;\s]$/.test(el.value)) el.value += ', ';
   });
+  // Escanear con la cámara sin salir de la ventana (así no se pierde lo que ya se escribió)
+  $$('[data-scan]', $('#modal')).forEach((btn) => btn.addEventListener('click', () => inlineScan($('#pScanBox'), (code) => {
+    const other = S.products.find((x) => x.id !== p.id && hasCode(x, code));
+    if (other) return toast(`El código ${code} ya es de «${other.name}»`, 'err');
+    const main = $('#pBarcode');
+    const alt = $('#pAltCodes');
+    const alts = String(alt.value).split(/[\s,;]+/).map((c) => c.trim()).filter(Boolean);
+    if (btn.dataset.scan === 'barcode') {
+      main.value = code;
+      if (alts.includes(code)) alt.value = alts.filter((c) => c !== code).join(', '); // no lo deja repetido en los otros
+    } else {
+      if (code === main.value.trim() || alts.includes(code)) return toast(`El código ${code} ya está en este producto`, '');
+      alt.value = [...alts, code].join(', ');
+    }
+    toast(`Código ${code} agregado`, 'ok');
+  })));
   // Perecedero: aparece en Perecederos y no lleva existencia. Los productos por kilo siempre lo son.
   const syncPerish = () => {
     const kg = isBulk({ unit: $('#pUnit').value });
@@ -5065,7 +5326,8 @@ const actions = {
     if (can('products_edit') && await ask(`El código ${code} no existe. ¿Crear producto?`)) productModal(null, { preset: { barcode: code } });
     else if (!can('products_edit')) toast(`No hay ningún producto con el código ${code}`, 'err');
   }),
-  'prod-filters-clear': () => { S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'all'; render(); },
+  'prod-filters-clear': () => { S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'all'; S.prodLimit = 0; render(); },
+  'prod-more': () => { S.prodLimit = (S.prodLimit || PROD_PAGE) + PROD_PAGE; updateProductList(); },
   'bulk-images': guard('products_edit', () => bulkImagesModal()),
   'cash-in': guard('cash_moves', () => cashMoveModal('in')),
   'cash-out': guard('cash_moves', () => cashMoveModal('out')),
@@ -5100,6 +5362,10 @@ const actions = {
     toast(`Viendo la app como ${previewStaff()?.name || 'cajero'}`, 'ok');
   },
   'preview-exit': () => { S.previewAs = null; S.cart = []; closeModal(); render(); toast('De vuelta como administrador', 'ok'); },
+  'go-view': (el) => goView(el.dataset.view),
+  'sched-week': (el) => { const d = Number(el.dataset.d); S.schedWeek = d ? schAdd(S.schedWeek || schMonday(), d) : schMonday(); render(); },
+  'shift-edit': (el) => shiftModal(el.dataset.id || '', el.dataset.day),
+  'sched-copy': () => copyPrevWeek(),
   'go-settings': () => { S.view = 'settings'; closeModal(); render(); window.scrollTo(0, 0); },
   'app-install': async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; render(); },
   'push-on': () => pushEnable(),
@@ -5115,6 +5381,9 @@ const actions = {
 
 // Después de una búsqueda, cualquier acción de la pantalla (agregar, editar, ajustar, abrir una ventana…) vacía la
 // búsqueda de Vender o de Productos. Devuelve true si había algo escrito.
+// Búsquedas que, mientras tienen el cursor, solo actualizan su lista al llegar datos de la nube
+const SEARCH_LISTS = { sellSearch: () => updateSellResults(), prodSearch: () => updateProductList(), cuSearch: () => updateCustomerList() };
+const KEEP_SEARCH = new Set(['prod-more']); // acciones que no vacían la búsqueda
 function clearSearchAfterAction() {
   if (S.view === 'sell' && S.search) { S.search = ''; S.resIdx = -1; const i = $('#sellSearch'); if (i) i.value = ''; return true; }
   if (S.view === 'products' && S.prodSearch) { S.prodSearch = ''; const i = $('#prodSearch'); if (i) i.value = ''; return true; }
@@ -5122,12 +5391,12 @@ function clearSearchAfterAction() {
 }
 document.addEventListener('click', (e) => {
   const nav = e.target.closest('#nav button');
-  if (nav) { S.view = nav.dataset.view; render(); window.scrollTo(0, 0); return; }
+  if (nav) { if (nav.id === 'navMore') navMoreMenu(); else goView(nav.dataset.view); return; }
   const el = e.target.closest('[data-action]');
   if (el && !el.disabled && actions[el.dataset.action]) {
     e.preventDefault();
     // Las acciones dentro de una ventana no cuentan; las de la pantalla sí
-    const cleared = !el.closest('#modal') && clearSearchAfterAction();
+    const cleared = !el.closest('#modal') && !KEEP_SEARCH.has(el.dataset.action) && clearSearchAfterAction();
     actions[el.dataset.action](el, e);
     if (cleared) render(); // la lista de atrás se actualiza (no toca la ventana que se haya abierto)
     return;
@@ -5500,7 +5769,13 @@ document.addEventListener('error', (e) => {
   // Primero se lee la sesión y la conexión guardadas: así la app nunca se dibuja en "modo local"
   // (sin nube y con todos los permisos) en un dispositivo que pertenece a la nube.
   await sync.init();
-  const openView = (url) => { const v = new URL(url, location.href).searchParams.get('v'); if (v && VIEW_ALLOWED[v]) { S.view = v; closeModal(); render(); } };
+  const openView = (url) => {
+    const q = new URL(url, location.href).searchParams;
+    const v = q.get('v');
+    if (!v || !VIEW_ALLOWED[v]) return;
+    if (v === 'schedule' && /^\d{4}-\d{2}-\d{2}$/.test(q.get('w') || '')) S.schedWeek = q.get('w'); // ?v=schedule&w=AAAA-MM-DD abre esa semana
+    S.view = v; closeModal(); render();
+  };
   openView(location.href);
   if (location.search) history.replaceState(null, '', location.pathname);
   navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'open') openView(e.data.url); });
@@ -5525,7 +5800,11 @@ document.addEventListener('error', (e) => {
   });
   sync.onData(async () => {
     const before = priceSnapshot();
-    if ($('#modal').classList.contains('hidden')) await refresh(); else await loadAll();
+    // Mientras se escribe en una búsqueda solo se actualiza su lista (redibujar todo cerraría el teclado del celular)
+    const typingIn = $('#modal').classList.contains('hidden') && SEARCH_LISTS[document.activeElement?.id];
+    if (typingIn) { await loadAll(); typingIn(); }
+    else if ($('#modal').classList.contains('hidden')) await refresh();
+    else await loadAll();
     lastMode = accessMode();
     priceNotices(before);
   });
