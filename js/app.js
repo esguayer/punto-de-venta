@@ -5301,7 +5301,7 @@ function viewSettings() {
     ${can('settings') ? `<section class="card"><h3>Terminal Mercado Pago Point</h3>
       ${S.settings.terminal_id ? `<p>Terminal seleccionada en este dispositivo: <b>${esc(S.settings.terminal_name || S.settings.terminal_id)}</b></p>` : '<p class="muted">Aún no hay terminal seleccionada en este dispositivo.</p>'}
       <div class="row gap wrap"><button class="btn" data-action="mp-terminals">Buscar mis terminales</button>${S.settings.terminal_id ? '<button class="btn danger ghost" data-action="mp-unlink"><i class="ic ic-x"></i> Desvincular de este dispositivo</button>' : ''}</div>
-      <p class="muted"><small>Desvincular de este dispositivo solo hace que aquí ya no se manden cobros a la terminal. Para que la terminal vuelva a cobrar por su cuenta (sin este sistema), usa <b>Quitar modo PDV</b> en la lista de terminales.</small></p>
+      <p class="muted"><small>Desvincular de este dispositivo solo hace que aquí ya no se manden cobros a la terminal. Para que la terminal vuelva a cobrar por su cuenta (sin este sistema), usa <b>Quitar modo PDV</b> en la lista de terminales. <b>Olvidar</b> (administrador) la quita de la lista en todos los dispositivos.</small></p>
       <div id="mpList"></div>
     </section>
 
@@ -5312,6 +5312,7 @@ function viewSettings() {
 }
 afterRender.settings = (main) => {
   fillHealth();
+  drawTerminals(); // la lista de terminales ya consultada no se pierde al volver a dibujar Ajustes
   fillPush();
   fillTelegram();
   fillQuickCountSettings();
@@ -5337,37 +5338,79 @@ async function saveSettings(patch) {
   S.settings = { ...S.settings, ...patch };
   await db.setMeta('settings', S.settings);
 }
+// Terminales olvidadas: no se muestran en la lista (Mercado Pago no permite quitarlas de la cuenta desde aquí).
+// Se guardan para todos los dispositivos en app_settings 'mp_hidden_terminals' = { ids: [...] } (solo el administrador).
+const hiddenTerms = () => { const v = S.appSettings.get('mp_hidden_terminals')?.value?.ids; return Array.isArray(v) ? v : []; };
+async function saveHiddenTerms(ids) {
+  const prev = S.appSettings.get('mp_hidden_terminals');
+  await saveMany([['app_settings', { ...(prev || {}), id: 'mp_hidden_terminals', value: { ids: [...new Set(ids)] }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }]]);
+}
 async function loadTerminals() {
   const box = $('#mpList');
   box.innerHTML = '<p><span class="spinner"></span> Consultando Mercado Pago…</p>';
   try {
     const res = await sync.callFunction('mp-point', { action: 'list_terminals' });
-    const list = res?.data?.terminals || [];
-    const place = (name, id, label) => (name ? esc(name) : id ? `${label} #${esc(id)}` : '<span class="muted">sin asignar</span>');
-    box.innerHTML = list.length ? `<div class="list">${list.map((t) => `<div class="list-row"><div><b>${esc(t.id)}</b>${t.id === S.settings.terminal_id ? ' <span class="badge received">En uso</span>' : ''}
+    S.mpTerms = res?.data?.terminals || [];
+    drawTerminals();
+  } catch (e) { box.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
+}
+// Dibuja la última lista consultada (se vuelve a dibujar sola al regresar a Ajustes)
+function drawTerminals() {
+  const box = $('#mpList');
+  if (!box || !S.mpTerms) return;
+  const list = S.mpTerms;
+  const hidden = hiddenTerms();
+  const showHidden = !!S.mpShowHidden;
+  const forgotten = list.filter((t) => hidden.includes(t.id));
+  const shown = list.filter((t) => showHidden || !hidden.includes(t.id));
+  const place = (name, id, label) => (name ? esc(name) : id ? `${label} #${esc(id)}` : '<span class="muted">sin asignar</span>');
+  const row = (t) => {
+    const gone = hidden.includes(t.id);
+    const btns = gone
+      ? (isAdmin() ? `<button class="btn sm" data-remember="${esc(t.id)}">Volver a mostrar</button>` : '')
+      : `${t.operating_mode !== 'PDV' ? `<button class="btn sm" data-pdv="${esc(t.id)}">Activar modo PDV</button>` : `<button class="btn sm danger ghost" data-standalone="${esc(t.id)}">Quitar modo PDV</button>`}${t.id === S.settings.terminal_id ? '<button class="btn sm danger ghost" data-action="mp-unlink">Desvincular</button>' : `<button class="btn sm primary" data-term="${esc(t.id)}">Usar esta</button>`}${isAdmin() ? `<button class="btn sm ghost" data-forget="${esc(t.id)}" title="Quitarla de esta lista en todos los dispositivos"><i class="ic ic-x"></i> Olvidar</button>` : ''}`;
+    return `<div class="list-row ${gone ? 'inactive' : ''}"><div><b>${esc(t.id)}</b>${t.id === S.settings.terminal_id ? ' <span class="badge received">En uso</span>' : ''}${gone ? ' <span class="badge">Olvidada</span>' : ''}
         <br><small class="term-where"><i class="ic ic-bank"></i> Tienda: <b>${place(t.store_name, t.store_id, 'Tienda')}</b> · Caja: <b>${place(t.pos_name, t.pos_id, 'Caja')}</b></small>
         <br><small class="muted">Modo: ${esc(t.operating_mode)}</small></div>
-      <div class="row gap wrap">${t.operating_mode !== 'PDV' ? `<button class="btn sm" data-pdv="${esc(t.id)}">Activar modo PDV</button>` : `<button class="btn sm danger ghost" data-standalone="${esc(t.id)}">Quitar modo PDV</button>`}${t.id === S.settings.terminal_id ? `<button class="btn sm danger ghost" data-action="mp-unlink">Desvincular</button>` : `<button class="btn sm primary" data-term="${esc(t.id)}">Usar esta</button>`}</div></div>`).join('')}</div>`
-      : '<p class="muted">No se encontraron terminales en tu cuenta de Mercado Pago.</p>';
-    $$('[data-term]', box).forEach((b) => b.addEventListener('click', async () => { await saveSettings({ terminal_id: b.dataset.term, terminal_name: b.dataset.term }); toast('Terminal seleccionada', 'ok'); render(); }));
-    $$('[data-pdv]', box).forEach((b) => b.addEventListener('click', async () => {
-      try { await sync.callFunction('mp-point', { action: 'set_pdv', terminal_id: b.dataset.pdv }); toast('Modo PDV activado. Reinicia la terminal si lo pide.', 'ok'); loadTerminals(); }
-      catch (e) { toast(e.message, 'err'); }
-    }));
-    // Quitar modo PDV: la terminal deja de recibir cobros de este sistema y vuelve a cobrar por su cuenta
-    $$('[data-standalone]', box).forEach((b) => b.addEventListener('click', async () => {
-      const id = b.dataset.standalone;
-      const here = id === S.settings.terminal_id;
-      if (!await ask(`¿Quitar el modo PDV a la terminal ${id}?\n\nDejará de recibir cobros desde esta app (en ningún dispositivo) y volverá a cobrar por su cuenta.${here ? ' También se desvincula de este dispositivo.' : ''} Se puede volver a activar después.`)) return;
-      try {
-        blockInPreview();
-        await sync.callFunction('mp-point', { action: 'set_standalone', terminal_id: id });
-        if (here) await saveSettings({ terminal_id: '', terminal_name: '' });
-        toast('Modo PDV quitado. Reinicia la terminal si lo pide.', 'ok');
-        if (here) render(); else loadTerminals();
-      } catch (e) { if (!(e instanceof PreviewBlocked)) toast(e.message, 'err'); }
-    }));
-  } catch (e) { box.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
+      <div class="row gap wrap">${btns}</div></div>`;
+  };
+  box.innerHTML = (!list.length ? '<p class="muted">No se encontraron terminales en tu cuenta de Mercado Pago.</p>'
+    : shown.length ? `<div class="list">${shown.map(row).join('')}</div>` : '<p class="muted">Todas las terminales de tu cuenta están olvidadas.</p>')
+    + (forgotten.length ? `<div class="row gap wrap"><button class="btn sm ghost" id="mpShowHidden">${showHidden ? 'Ocultar las olvidadas' : `Ver olvidadas (${forgotten.length})`}</button></div>` : '');
+  $('#mpShowHidden', box)?.addEventListener('click', () => { S.mpShowHidden = !showHidden; drawTerminals(); });
+  $$('[data-term]', box).forEach((b) => b.addEventListener('click', async () => { await saveSettings({ terminal_id: b.dataset.term, terminal_name: b.dataset.term }); toast('Terminal seleccionada', 'ok'); render(); }));
+  $$('[data-pdv]', box).forEach((b) => b.addEventListener('click', async () => {
+    try { await sync.callFunction('mp-point', { action: 'set_pdv', terminal_id: b.dataset.pdv }); toast('Modo PDV activado. Reinicia la terminal si lo pide.', 'ok'); loadTerminals(); }
+    catch (e) { toast(e.message, 'err'); }
+  }));
+  // Quitar modo PDV: la terminal deja de recibir cobros de este sistema y vuelve a cobrar por su cuenta
+  $$('[data-standalone]', box).forEach((b) => b.addEventListener('click', async () => {
+    const id = b.dataset.standalone;
+    const here = id === S.settings.terminal_id;
+    if (!await ask(`¿Quitar el modo PDV a la terminal ${id}?\n\nDejará de recibir cobros desde esta app (en ningún dispositivo) y volverá a cobrar por su cuenta.${here ? ' También se desvincula de este dispositivo.' : ''} Se puede volver a activar después.`)) return;
+    try {
+      blockInPreview();
+      await sync.callFunction('mp-point', { action: 'set_standalone', terminal_id: id });
+      if (here) await saveSettings({ terminal_id: '', terminal_name: '' });
+      toast('Modo PDV quitado. Reinicia la terminal si lo pide.', 'ok');
+      if (here) render(); else loadTerminals();
+    } catch (e) { if (!(e instanceof PreviewBlocked)) toast(e.message, 'err'); }
+  }));
+  // Olvidar: se quita de la lista (en todos los dispositivos). No cambia nada en Mercado Pago.
+  $$('[data-forget]', box).forEach((b) => b.addEventListener('click', async () => {
+    const t = list.find((x) => x.id === b.dataset.forget);
+    if (!t || !isAdmin()) return;
+    const here = t.id === S.settings.terminal_id;
+    if (!await ask(`¿Olvidar la terminal ${t.id}?\n\nYa no aparecerá en esta lista en ningún dispositivo${here ? ' y se desvincula de este' : ''}. En Mercado Pago no cambia nada${t.operating_mode === 'PDV' ? ' (sigue en modo PDV: si quieres que cobre por su cuenta, primero usa «Quitar modo PDV»)' : ''}. Para quitarla de tu cuenta hay que hacerlo desde la app de Mercado Pago.\n\nLa puedes volver a mostrar con «Ver olvidadas».`)) return;
+    try {
+      await saveHiddenTerms([...hiddenTerms(), t.id]);
+      if (here) { await saveSettings({ terminal_id: '', terminal_name: '' }); render(); }
+      toast('Terminal olvidada', 'ok');
+    } catch (e) { if (!(e instanceof PreviewBlocked)) toast(e.message, 'err'); }
+  }));
+  $$('[data-remember]', box).forEach((b) => b.addEventListener('click', async () => {
+    try { await saveHiddenTerms(hiddenTerms().filter((x) => x !== b.dataset.remember)); toast('La terminal vuelve a aparecer en la lista', 'ok'); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(e.message, 'err'); }
+  }));
 }
 // Desvincular la terminal de este dispositivo: aquí ya no se mandan cobros con "Tarjeta (Mercado Pago Point)"
 async function unlinkTerminal() {
