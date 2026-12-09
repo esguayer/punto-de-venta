@@ -5299,8 +5299,9 @@ function viewSettings() {
     </section>
 
     ${can('settings') ? `<section class="card"><h3>Terminal Mercado Pago Point</h3>
-      ${S.settings.terminal_id ? `<p>Terminal seleccionada: <b>${esc(S.settings.terminal_name || S.settings.terminal_id)}</b></p>` : '<p class="muted">Aún no hay terminal seleccionada.</p>'}
-      <div class="row gap wrap"><button class="btn" data-action="mp-terminals">Buscar mis terminales</button></div>
+      ${S.settings.terminal_id ? `<p>Terminal seleccionada en este dispositivo: <b>${esc(S.settings.terminal_name || S.settings.terminal_id)}</b></p>` : '<p class="muted">Aún no hay terminal seleccionada en este dispositivo.</p>'}
+      <div class="row gap wrap"><button class="btn" data-action="mp-terminals">Buscar mis terminales</button>${S.settings.terminal_id ? '<button class="btn danger ghost" data-action="mp-unlink"><i class="ic ic-x"></i> Desvincular de este dispositivo</button>' : ''}</div>
+      <p class="muted"><small>Desvincular de este dispositivo solo hace que aquí ya no se manden cobros a la terminal. Para que la terminal vuelva a cobrar por su cuenta (sin este sistema), usa <b>Quitar modo PDV</b> en la lista de terminales.</small></p>
       <div id="mpList"></div>
     </section>
 
@@ -5346,14 +5347,36 @@ async function loadTerminals() {
     box.innerHTML = list.length ? `<div class="list">${list.map((t) => `<div class="list-row"><div><b>${esc(t.id)}</b>${t.id === S.settings.terminal_id ? ' <span class="badge received">En uso</span>' : ''}
         <br><small class="term-where"><i class="ic ic-bank"></i> Tienda: <b>${place(t.store_name, t.store_id, 'Tienda')}</b> · Caja: <b>${place(t.pos_name, t.pos_id, 'Caja')}</b></small>
         <br><small class="muted">Modo: ${esc(t.operating_mode)}</small></div>
-      <div class="row gap">${t.operating_mode !== 'PDV' ? `<button class="btn sm" data-pdv="${esc(t.id)}">Activar modo PDV</button>` : ''}<button class="btn sm primary" data-term="${esc(t.id)}">Usar esta</button></div></div>`).join('')}</div>`
+      <div class="row gap wrap">${t.operating_mode !== 'PDV' ? `<button class="btn sm" data-pdv="${esc(t.id)}">Activar modo PDV</button>` : `<button class="btn sm danger ghost" data-standalone="${esc(t.id)}">Quitar modo PDV</button>`}${t.id === S.settings.terminal_id ? `<button class="btn sm danger ghost" data-action="mp-unlink">Desvincular</button>` : `<button class="btn sm primary" data-term="${esc(t.id)}">Usar esta</button>`}</div></div>`).join('')}</div>`
       : '<p class="muted">No se encontraron terminales en tu cuenta de Mercado Pago.</p>';
     $$('[data-term]', box).forEach((b) => b.addEventListener('click', async () => { await saveSettings({ terminal_id: b.dataset.term, terminal_name: b.dataset.term }); toast('Terminal seleccionada', 'ok'); render(); }));
     $$('[data-pdv]', box).forEach((b) => b.addEventListener('click', async () => {
       try { await sync.callFunction('mp-point', { action: 'set_pdv', terminal_id: b.dataset.pdv }); toast('Modo PDV activado. Reinicia la terminal si lo pide.', 'ok'); loadTerminals(); }
       catch (e) { toast(e.message, 'err'); }
     }));
+    // Quitar modo PDV: la terminal deja de recibir cobros de este sistema y vuelve a cobrar por su cuenta
+    $$('[data-standalone]', box).forEach((b) => b.addEventListener('click', async () => {
+      const id = b.dataset.standalone;
+      const here = id === S.settings.terminal_id;
+      if (!await ask(`¿Quitar el modo PDV a la terminal ${id}?\n\nDejará de recibir cobros desde esta app (en ningún dispositivo) y volverá a cobrar por su cuenta.${here ? ' También se desvincula de este dispositivo.' : ''} Se puede volver a activar después.`)) return;
+      try {
+        blockInPreview();
+        await sync.callFunction('mp-point', { action: 'set_standalone', terminal_id: id });
+        if (here) await saveSettings({ terminal_id: '', terminal_name: '' });
+        toast('Modo PDV quitado. Reinicia la terminal si lo pide.', 'ok');
+        if (here) render(); else loadTerminals();
+      } catch (e) { if (!(e instanceof PreviewBlocked)) toast(e.message, 'err'); }
+    }));
   } catch (e) { box.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
+}
+// Desvincular la terminal de este dispositivo: aquí ya no se mandan cobros con "Tarjeta (Mercado Pago Point)"
+async function unlinkTerminal() {
+  const name = S.settings.terminal_name || S.settings.terminal_id;
+  if (!name) return;
+  if (!await ask(`¿Desvincular la terminal ${name} de este dispositivo?\n\nAquí ya no se podrá cobrar con "Tarjeta (Mercado Pago Point)" hasta elegir una terminal otra vez. La terminal y los demás dispositivos no cambian.`)) return;
+  await saveSettings({ terminal_id: '', terminal_name: '' });
+  toast('Terminal desvinculada de este dispositivo', 'ok');
+  render();
 }
 
 // ---------- SESIÓN Y USUARIOS ----------
@@ -5830,6 +5853,7 @@ const actions = {
   'show-rejected': showRejected,
   'sync-now': () => { if (!sync.status.loggedIn) { S.view = 'settings'; render(); return; } sync.syncNow(); },
   'mp-terminals': guard('settings', loadTerminals),
+  'mp-unlink': guard('settings', unlinkTerminal),
   'backup': guard('settings', async () => download(`respaldo-pos-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(await db.exportAll()), 'application/json')),
 };
 
