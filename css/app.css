@@ -550,6 +550,12 @@ h3 kbd.sc { font-weight: 500; }
 
 /* Productos pendientes de alta (tickets con IA) */
 .badge.pend { background: #fef3c7; color: #92400e; font-weight: 600; }
+/* Compras y Gastos: insignia de gasto y filtros de la lista */
+.badge.exp { background: #ede9fe; color: #5b21b6; font-weight: 600; }
+.purch-filters { margin: 10px 0; align-items: center; }
+.purch-filters input[type=search] { min-width: 220px; flex: 1 1 260px; }
+.purch-filters select { width: auto; flex: 0 1 230px; max-width: 100%; }
+@media (max-width: 700px) { .purch-filters select { flex: 1 1 100%; } }
 /* Productos prioritarios en Existencia baja */
 .table tr.sg-prio td { background: #fff7d6; }
 .table tr.sg-prio .sg-name { font-weight: 700; color: #9a3412; }

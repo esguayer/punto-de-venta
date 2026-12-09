@@ -53,7 +53,7 @@ const PERMS = [
   ['products_edit', 'Crear y editar productos y precios'],
   ['stock_adjust', 'Ajustar existencias (conteos, mermas)'],
   ['import_products', 'Importar productos desde Excel'],
-  ['purchases', 'Órdenes de compra y recibir mercancía'],
+  ['purchases', 'Compras y gastos: órdenes de compra, recibir mercancía y registrar gastos'],
   ['ai_tickets', 'Analizar tickets de compra con IA'],
   ['settings', 'Configurar negocio, terminal y respaldos'],
 ];
@@ -101,10 +101,11 @@ const S = {
   cart: [], search: '', prodSearch: '', range: 'today', settings: {}, device: null,
   returns: [], returnsBySale: new Map(), appSettings: new Map(), salesSearch: '', salesRange: 'today', salesLimit: 100,
   customers: [], debtMoves: [], tortilla: [], counts: [], dayDate: '', balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1, shifts: [], schedWeek: '',
+  expenses: [], purchFilter: { q: '', sup: '', type: 'all' }, purchLimit: 100,
 };
 
 async function loadAll() {
-  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr, sco, ibx, wsh] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
+  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr, sco, ibx, wsh, exs] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
   S.products = p.filter((x) => !x.deleted).sort(byName);
   S.suppliers = su.filter((x) => !x.deleted).sort(byName);
   S.sales = sa.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -128,6 +129,7 @@ async function loadAll() {
   S.counts = sco.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
   S.inbox = (ibx || []).filter((x) => !x.deleted).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
   S.shifts = (wsh || []).filter((x) => !x.deleted);
+  S.expenses = (exs || []).filter((x) => !x.deleted);
   S.balances = new Map();
   for (const m of S.debtMoves) {
     const b = balanceOf(m.customer_id);
@@ -3090,7 +3092,7 @@ function viewCash() {
       <h3>Movimientos de efectivo</h3>
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Hora</th><th>Tipo</th><th>Motivo</th><th>Usuario</th><th class="r">Monto</th></tr></thead>
       <tbody>${sum.moves.slice().reverse().map((m) => `<tr><td><small>${dateTime(m.created_at)}</small></td>
-        <td>${m.type === 'in' ? (m.kind === 'debt' ? '<span class="mv mv-sale_return">Abono de deuda</span>' : '<span class="mv mv-purchase">Ingreso</span>') : m.kind === 'refund' ? '<span class="mv mv-sale_cancel">Devolución</span>' : m.kind === 'purchase' ? '<span class="mv mv-adjust">Pago de compra</span>' : m.kind === 'tortilla' ? '<span class="mv mv-adjust">Pago de tortilla</span>' : '<span class="mv mv-sale">Egreso</span>'}</td>
+        <td>${m.type === 'in' ? (m.kind === 'debt' ? '<span class="mv mv-sale_return">Abono de deuda</span>' : '<span class="mv mv-purchase">Ingreso</span>') : m.kind === 'refund' ? '<span class="mv mv-sale_cancel">Devolución</span>' : m.kind === 'purchase' ? '<span class="mv mv-adjust">Pago de compra</span>' : m.kind === 'tortilla' ? '<span class="mv mv-adjust">Pago de tortilla</span>' : m.kind === 'expense' ? '<span class="mv mv-adjust">Gasto</span>' : '<span class="mv mv-sale">Egreso</span>'}</td>
         <td>${esc(m.reason)}</td><td><small>${esc(m.user_name || '')}</small></td>
         <td class="r ${m.type === 'in' ? 'pos' : 'neg'}">${m.type === 'in' ? '+' : '−'}${fmt(m.amount)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Sin ingresos ni egresos.</td></tr>'}</tbody></table></div>
     </section>`;
@@ -3265,31 +3267,203 @@ function fillInboxThumbs(main) {
     try { await saveMany([['purchase_inbox', { ...t, status: 'discarded' }]]); toast('Ticket descartado', 'ok'); } catch (e) { if (!(e instanceof PreviewBlocked)) toast(e.message, 'err'); }
   }));
 }
+// ---------- lista de Compras y Gastos ----------
+// Órdenes de compra y gastos en una sola lista, del más reciente al más viejo. Se filtra por tipo, por proveedor
+// y por producto (nombre, clave o código; en los gastos busca en la categoría, el concepto y las notas).
+const EXP_PAY = { cash_box: 'Efectivo de la caja', cash: 'Efectivo (fuera de la caja)', transfer: 'Transferencia', card: 'Tarjeta', other: 'Otro' };
+const EXP_CATS = ['Renta', 'Luz', 'Agua', 'Gas', 'Teléfono e internet', 'Sueldos', 'Limpieza', 'Bolsas y empaque', 'Mantenimiento y reparaciones', 'Transporte y gasolina', 'Impuestos y trámites', 'Comisiones bancarias', 'Otros'];
+const expCats = () => [...new Set([...EXP_CATS, ...S.expenses.map((e) => e.category).filter(Boolean)])];
+const dayFmt = (ds) => { const [y, m, d] = String(ds || '').split('-').map(Number); return y ? new Date(y, m - 1, d).toLocaleDateString('es-MX', { dateStyle: 'short' }) : ''; };
+// Para ordenar: el gasto se ubica en su fecha (a la hora en que se capturó si fue el mismo día)
+function expenseTime(e) {
+  const [y, m, d] = String(e.expense_date || '').split('-').map(Number);
+  const at = Date.parse(e.created_at || '') || 0;
+  if (!y) return at;
+  return ymd(new Date(at)) === e.expense_date ? at : new Date(y, m - 1, d, 12).getTime();
+}
+// Renglones de una orden que coinciden con lo buscado (q ya normalizado)
+function poMatchLines(o, q) {
+  if (!q) return [];
+  return (o.items || []).filter((i) => {
+    if (isIgnoredLine(i)) return false;
+    const p = product(i.product_id);
+    return [p?.name, p?.sku, ...codesOf(p), i.name, i.ticket_name].some((v) => v && norm(v).includes(q));
+  });
+}
+const matchLinesHtml = (o, q) => {
+  const lines = poMatchLines(o, q);
+  return lines.length ? `<br><small class="muted">${lines.slice(0, 4).map((i) => `${esc(String(r2(num(i.qty))))} × ${esc(product(i.product_id)?.name || i.name || '')} a ${fmt(i.cost)}`).join('<br>')}${lines.length > 4 ? `<br>y ${lines.length - 4} más` : ''}</small>` : '';
+};
+const supMatches = (rec, sup) => rec.supplier_id === sup.id || (!rec.supplier_id && !!rec.supplier_name && norm(rec.supplier_name) === norm(sup.name));
+function purchaseRows() {
+  const f = S.purchFilter;
+  const q = norm(f.q.trim());
+  const sup = f.sup ? S.suppliers.find((x) => x.id === f.sup) : null;
+  const rows = [];
+  if (f.type !== 'exp') {
+    for (const o of S.pos) {
+      if (sup && !supMatches(o, sup)) continue;
+      if (q && !norm(o.folio).includes(q) && !poMatchLines(o, q).length) continue;
+      rows.push({ kind: 'po', rec: o, t: Date.parse(o.created_at || '') || 0 });
+    }
+  }
+  if (f.type !== 'po' && can('purchases')) {
+    for (const e of S.expenses) {
+      if (sup && !supMatches(e, sup)) continue;
+      if (q && ![e.folio, e.category, e.description, e.notes, e.supplier_name].some((v) => v && norm(v).includes(q))) continue;
+      rows.push({ kind: 'exp', rec: e, t: expenseTime(e) });
+    }
+  }
+  return rows.sort((a, b) => b.t - a.t);
+}
 function viewPurchases() {
+  const f = S.purchFilter;
+  const q = norm(f.q.trim());
+  const filtered = !!(q || f.sup || f.type !== 'all');
+  const rows = purchaseRows();
+  const shown = rows.slice(0, S.purchLimit);
+  const poTotal = r2(rows.filter((r) => r.kind === 'po' && r.rec.status !== 'cancelled').reduce((t, r) => t + num(r.rec.total), 0));
+  const expTotal = r2(rows.filter((r) => r.kind === 'exp').reduce((t, r) => t + num(r.rec.amount), 0));
+  const nPo = rows.filter((r) => r.kind === 'po').length;
+  const nExp = rows.length - nPo;
+  const empty = filtered ? 'Nada coincide con la búsqueda.' : 'Aún no hay órdenes de compra ni gastos.';
   return `<div class="page">
-    <div class="page-head"><h2>Órdenes de compra</h2>
+    <div class="page-head"><h2>Compras y Gastos</h2>
       <div class="row gap wrap">
-        ${can('purchases') ? '<button class="btn primary" data-action="po-new">+ Nueva orden</button>' : ''}
+        ${can('purchases') ? '<button class="btn primary" data-action="po-new">+ Nueva orden</button><button class="btn primary" data-action="exp-new"><i class="ic ic-wallet"></i> + Gasto</button>' : ''}
         ${can('ai_tickets') ? '<button class="btn accent" data-action="ticket-ai"><i class="ic ic-sparkles"></i> Analizar ticket con IA</button>' : ''}
         ${can('purchases') ? '<button class="btn" data-action="po-suggest">Existencia baja</button><button class="btn" data-action="suppliers">Proveedores</button>' : ''}
       </div></div>
     ${viewInbox()}
     ${pendingCount() && seesPending() ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> <b>${pendingCount()} producto(s) pendiente(s) de dar de alta</b> en ${pendingOrders().length} orden(es) creada(s) desde tickets: ${pendingOrders().map((o) => esc(o.folio)).join(', ')}.</span>${pendingOrders().length === 1 ? `<button class="btn sm primary" data-action="po-open" data-id="${pendingOrders()[0].id}">Resolver</button>` : ''}</div>` : ''}
+    <div class="row gap wrap purch-filters">
+      ${can('purchases') ? `<select id="pfType" title="Qué mostrar">${[['all', 'Compras y gastos'], ['po', 'Solo órdenes de compra'], ['exp', 'Solo gastos']].map(([v, l]) => `<option value="${v}" ${f.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
+      <select id="pfSup" title="Proveedor"><option value="">Todos los proveedores</option>${S.suppliers.map((s) => `<option value="${s.id}" ${s.id === f.sup ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+      <input id="pfSearch" class="grow" type="search" placeholder="Buscar producto, código, folio o concepto…" title="Producto (nombre, clave o código de barras), folio, o categoría y concepto del gasto" value="${esc(f.q)}">
+      ${filtered ? '<button class="btn ghost" id="pfClear">Quitar filtros</button>' : ''}
+    </div>
+    ${filtered && rows.length ? `<p class="muted"><small>${nPo ? `${nPo} orden${nPo === 1 ? '' : 'es'} de compra (${fmt(poTotal)}${S.pos.some((o) => o.status === 'cancelled') ? ', sin contar canceladas' : ''})` : ''}${nPo && nExp ? ' · ' : ''}${nExp ? `${nExp} gasto${nExp === 1 ? '' : 's'} (${fmt(expTotal)})` : ''}${q && nPo ? ' · bajo el proveedor se ven los productos que coinciden' : ''}</small></p>` : ''}
     <div class="table-wrap"><table class="table">
-      <thead><tr><th>Folio</th><th>Proveedor</th><th>Fecha</th><th>Estado</th><th class="r">Total</th><th></th></tr></thead>
-      <tbody>${S.pos.map((o) => `<tr>
+      <thead><tr><th>Folio</th><th>Proveedor / concepto</th><th>Fecha</th><th>Estado</th><th class="r">Total</th><th></th></tr></thead>
+      <tbody>${shown.map(({ kind, rec }) => (kind === 'po' ? ((o) => `<tr>
         <td>${esc(o.folio)}${o.source === 'ai_ticket' ? ' <span title="Creada desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${o.edited_at ? ` <span class="badge" title="Editada el ${esc(dateTime(o.edited_at))}${o.edited_by ? ` por ${esc(o.edited_by)}` : ''}">Editada</span>` : ''}${pendingLines(o).length && (o.status === 'draft' || o.status === 'sent') ? ` <span class="badge pend">${pendingLines(o).length} pendiente(s)</span>` : ''}</td>
-        <td>${esc(o.supplier_name || '—')}</td><td>${dateTime(o.created_at)}</td>
+        <td>${esc(o.supplier_name || '—')}${matchLinesHtml(o, q)}</td><td>${dateTime(o.created_at)}</td>
         <td><span class="badge ${o.status}">${PO_STATUS[o.status]}</span>${isAdmin() && o.status === 'received' && lowMarginLines(o).length ? ` <button class="badge pend lm-badge" data-lm="${o.id}" title="Productos con margen menor a ${pctFmt(MIN_MARGIN)}">Margen bajo: ${lowMarginLines(o).length}</button>` : ''}</td>
         <td class="r">${fmt(o.total)}${num(o.discount_amount) ? `<br><small class="muted">desc. ${esc(discLabel(o))}</small>` : ''}${num(o.tax_amount) ? `<br><small class="muted">imp. ${esc(taxLabel(o))}</small>` : ''}</td>
-        <td class="r">${can('purchases') ? `<button class="btn sm" data-action="po-open" data-id="${o.id}">Abrir</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aún no hay órdenes de compra.</td></tr>'}</tbody>
-    </table></div></div>`;
+        <td class="r">${can('purchases') ? `<button class="btn sm" data-action="po-open" data-id="${o.id}">Abrir</button>` : ''}</td></tr>`)(rec) : expenseRow(rec))).join('') || `<tr><td colspan="6" class="muted">${empty}</td></tr>`}</tbody>
+    </table></div>
+    ${rows.length > shown.length ? `<div class="row center"><button class="btn" id="pfMore">Mostrar más (${rows.length - shown.length})</button></div>` : ''}
+  </div>`;
+}
+function expenseRow(e) {
+  return `<tr>
+    <td>${esc(e.folio)} <span class="badge exp">Gasto</span>${e.edited_at ? ` <span class="badge" title="Editado el ${esc(dateTime(e.edited_at))}${e.edited_by ? ` por ${esc(e.edited_by)}` : ''}">Editado</span>` : ''}</td>
+    <td>${esc(e.category || 'Gasto')}${e.description ? ` · ${esc(e.description)}` : ''}${e.supplier_name ? `<br><small class="muted">${esc(e.supplier_name)}</small>` : ''}</td>
+    <td>${esc(dayFmt(e.expense_date))}</td>
+    <td><small>${esc(EXP_PAY[e.payment_method] || e.payment_method || '')}</small></td>
+    <td class="r">${fmt(e.amount)}</td>
+    <td class="r"><button class="btn sm" data-action="exp-open" data-id="${e.id}">Abrir</button></td></tr>`;
 }
 
 afterRender.purchases = (main) => {
   fillInboxThumbs(main);
   $$('[data-lm]', main).forEach((b) => b.addEventListener('click', () => { const o = S.pos.find((x) => x.id === b.dataset.lm); if (o) lowMarginModal(o, lowMarginLines(o)); }));
+  const set = (k, v) => { S.purchFilter[k] = v; S.purchLimit = 100; render(); };
+  $('#pfType', main)?.addEventListener('change', (e) => set('type', e.target.value));
+  $('#pfSup', main).addEventListener('change', (e) => set('sup', e.target.value));
+  $('#pfClear', main)?.addEventListener('click', () => { S.purchFilter = { q: '', sup: '', type: 'all' }; S.purchLimit = 100; render(); });
+  $('#pfMore', main)?.addEventListener('click', () => { S.purchLimit += 100; render(); });
+  const inp = $('#pfSearch', main);
+  inp.addEventListener('input', () => { S.purchFilter.q = inp.value; S.purchLimit = 100; const pos = inp.selectionStart; render(); const n = $('#pfSearch'); n.focus(); n.setSelectionRange(pos, pos); });
 };
+
+// ---------- GASTOS ----------
+// Lo que no es mercancía (renta, luz, sueldos…). No toca el inventario. Si se paga con efectivo de la caja se
+// registra el egreso (cash_movements kind 'expense'). Lo registra quien tiene permiso de Compras; corregirlo:
+// el administrador siempre y los demás solo el mismo día; eliminarlo, solo el administrador.
+const canEditExpense = (e) => isAdmin() || (can('purchases') && !!e.created_at && ymd(new Date(e.created_at)) === ymd(new Date()));
+function expenseModal(exp, draft) {
+  const isNew = !exp;
+  const e = draft || (exp ? { ...exp } : { id: uuid(), folio: '', expense_date: ymd(new Date()), category: '', description: '', amount: '', supplier_id: '', supplier_name: '', payment_method: '', cash_paid: 0, cash_session_id: null, notes: '' });
+  const locked = !isNew && !canEditExpense(exp);
+  const oldCash = isNew ? 0 : num(exp.cash_paid);
+  // El pago de caja solo se puede cambiar si salió de la caja que sigue abierta
+  const paidSess = oldCash > 0 ? S.cashSessions.find((x) => x.id === exp.cash_session_id) : null;
+  const cashFixed = oldCash > 0 && exp.cash_session_id !== S.session?.id;
+  const dis = locked ? 'disabled' : '';
+  openModal(`<h2><i class="ic ic-wallet"></i> ${isNew ? 'Nuevo gasto' : `Gasto ${esc(exp.folio)}`}</h2>
+    ${isNew ? '<p class="muted"><small>Para lo que no es mercancía: renta, luz, sueldos, limpieza… No suma nada al inventario.</small></p>' : `<p class="muted"><small>Registrado el ${esc(dateTime(exp.created_at))}${exp.user_name ? ` por ${esc(exp.user_name)}` : ''}${exp.edited_at ? ` · editado el ${esc(dateTime(exp.edited_at))}${exp.edited_by ? ` por ${esc(exp.edited_by)}` : ''}` : ''}</small></p>`}
+    <form id="exForm" class="form-grid">
+      <label>Categoría<input name="category" list="exCats" value="${esc(e.category)}" autocomplete="off" placeholder="Renta, luz, sueldos…" ${dis}></label>
+      <datalist id="exCats">${expCats().map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+      <label>Fecha<input name="expense_date" type="date" value="${esc(e.expense_date)}" max="${ymd(new Date())}" ${dis}></label>
+      <label class="span2">Concepto<input name="description" value="${esc(e.description)}" autocomplete="off" placeholder="p. ej. Recibo de luz de noviembre" ${dis}></label>
+      <label>Monto<input name="amount" class="num" inputmode="decimal" value="${e.amount === '' ? '' : esc(String(e.amount))}" placeholder="0.00" ${dis}></label>
+      <label>Proveedor<select name="supplier_id" ${dis}>${supplierOptions(e.supplier_id, e.supplier_name)}</select></label>
+      <label class="span2">Forma de pago<select name="payment_method" ${dis || (cashFixed ? 'disabled' : '')}><option value="">— Elige —</option>${Object.entries(EXP_PAY).map(([k, l]) => `<option value="${k}" ${e.payment_method === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="span2">Notas<input name="notes" value="${esc(e.notes || '')}" ${dis}></label>
+    </form>
+    <p class="muted" id="exCashInfo"></p>
+    ${locked ? '<p class="muted"><small><i class="ic ic-lock"></i> Ya pasó el día en que se registró: solo el administrador puede corregirlo.</small></p>' : ''}
+    <div class="row gap end wrap">${!isNew && isAdmin() ? '<button class="btn danger ghost" id="exDel">Eliminar</button><span class="grow"></span>' : ''}<button class="btn ghost" data-action="close">${locked ? 'Cerrar' : 'Cancelar'}</button>${locked ? '' : `<button class="btn primary" id="exSave">${isNew ? 'Registrar gasto' : 'Guardar cambios'}</button>`}</div>`);
+  const form = $('#exForm');
+  const read = () => { const f = Object.fromEntries(new FormData(form)); if (cashFixed) f.payment_method = exp.payment_method; return Object.assign(e, f); };
+  const info = () => {
+    const box = $('#exCashInfo');
+    const m = cashFixed ? exp.payment_method : form.payment_method.value;
+    if (cashFixed) box.innerHTML = `<small><i class="ic ic-lock"></i> Se pagaron ${fmt(oldCash)} con efectivo de la caja ${esc(paidSess?.folio || '')}, que ya se cerró: el monto y la forma de pago ya no se pueden cambiar.</small>`;
+    else if (m === 'cash_box') box.innerHTML = S.session ? `<small>Se registra un egreso en la caja ${esc(S.session.folio)} · efectivo esperado ${fmt(sessionSummary(S.session).expected)}</small>` : '<small class="low"><i class="ic ic-lock"></i> La caja está cerrada: para pagar con efectivo de la caja primero hay que abrirla.</small>';
+    else box.innerHTML = '';
+  };
+  info();
+  form.payment_method.addEventListener('change', info);
+  if (cashFixed) form.amount.disabled = true;
+  form.supplier_id.addEventListener('change', (ev) => {
+    if (ev.target.value !== '__new') return;
+    read(); e.supplier_id = '';
+    supplierModal(null, (s) => { e.supplier_id = s.id; e.supplier_name = s.name; expenseModal(exp, e); }, () => expenseModal(exp, e));
+  });
+  if (isNew) form.category.focus();
+
+  $('#exSave')?.addEventListener('click', async () => {
+    read();
+    const amount = cashFixed ? num(exp.amount) : r2(num(e.amount));
+    if (!String(e.category || '').trim()) return toast('Escribe o elige la categoría del gasto', 'err');
+    if (!e.expense_date) return toast('Elige la fecha del gasto', 'err');
+    if (!(amount > 0)) return toast('Escribe el monto del gasto', 'err');
+    if (!e.payment_method) return toast('Elige la forma de pago', 'err');
+    const newCash = e.payment_method === 'cash_box' ? amount : 0;
+    const d = r2(newCash - oldCash);
+    if (d && !S.session) return toast('La caja está cerrada. Ábrela para registrar el pago con efectivo.', 'err');
+    if (d > 0 && d > sessionSummary(S.session).expected && !await ask('El pago es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
+    const sup = S.suppliers.find((x) => x.id === e.supplier_id);
+    const rec = {
+      ...(exp || {}), id: e.id, expense_date: e.expense_date, category: e.category.trim(), description: String(e.description || '').trim(), amount,
+      supplier_id: e.supplier_id || null, supplier_name: sup?.name || (e.supplier_id ? exp?.supplier_name || '' : ''),
+      payment_method: e.payment_method, cash_paid: newCash, cash_session_id: newCash ? (d ? S.session.id : exp?.cash_session_id || S.session?.id) : null,
+      notes: String(e.notes || '').trim(),
+    };
+    try {
+      if (isNew) { rec.folio = await nextFolio('G'); rec.user_name = userName(); rec.device_id = S.device.id; } else { rec.edited_at = new Date().toISOString(); rec.edited_by = userName(); }
+      const what = `${rec.folio} · ${rec.category}${rec.description ? ` · ${rec.description}` : ''}`;
+      const pairs = [['expenses', rec]];
+      if (d) pairs.push(['cash_movements', { id: uuid(), session_id: S.session.id, type: d > 0 ? 'out' : 'in', kind: 'expense', amount: Math.abs(d), reason: `${isNew ? 'Gasto' : d > 0 ? 'Pago adicional de gasto' : 'Reembolso de gasto'} ${what}`, user_name: userName(), device_id: S.device.id }]);
+      closeModal();
+      await saveMany(pairs);
+      toast(`${isNew ? 'Gasto registrado' : 'Gasto actualizado'}: ${rec.folio} por ${fmt(amount)}${d > 0 ? ` · egreso de caja ${fmt(d)}` : d < 0 ? ` · regresan ${fmt(-d)} a la caja` : ''}`, 'ok');
+    } catch (err) { if (!(err instanceof PreviewBlocked)) toast(err.message, 'err'); }
+  });
+
+  $('#exDel')?.addEventListener('click', async () => {
+    if (!isAdmin()) return toast('Solo el administrador puede eliminar gastos', 'err');
+    const back = oldCash > 0 && !cashFixed && S.session;
+    const msg = `¿Eliminar el gasto ${exp.folio} por ${fmt(exp.amount)}?${oldCash > 0 ? (back ? `\n\nSe pagaron ${fmt(oldCash)} con efectivo de esta caja: se registra un ingreso para regresarlos.` : `\n\nSe pagaron ${fmt(oldCash)} con efectivo de la caja ${paidSess?.folio || ''}, que ya se cerró: ese corte no cambia.`) : ''}`;
+    if (!await ask(msg)) return;
+    const pairs = [['expenses', { ...exp, deleted: true, edited_at: new Date().toISOString(), edited_by: userName() }]];
+    if (back) pairs.push(['cash_movements', { id: uuid(), session_id: S.session.id, type: 'in', kind: 'expense', amount: oldCash, reason: `Gasto eliminado ${exp.folio} · ${exp.category || ''}`, user_name: userName(), device_id: S.device.id }]);
+    try { closeModal(); await saveMany(pairs); toast(`Gasto ${exp.folio} eliminado`, 'ok'); } catch (err) { if (!(err instanceof PreviewBlocked)) toast(err.message, 'err'); }
+  });
+}
 
 // fallbackName: nombre guardado en la orden, por si su proveedor ya se eliminó (así no se pierde al editarla)
 function supplierOptions(selected, fallbackName = '') {
@@ -4704,7 +4878,7 @@ afterRender.reports = (main) => { $('#rgSel', main).addEventListener('change', (
 // Todo lo que pasó en un día: cajas abiertas y cerradas (fondo de apertura y efectivo de cierre), ventas,
 // ingresos y egresos de efectivo, compras recibidas y tortilla.
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const CASH_KIND = { debt: 'Abono de deuda', refund: 'Devolución', purchase: 'Pago de compra', tortilla: 'Pago de tortilla' };
+const CASH_KIND = { debt: 'Abono de deuda', refund: 'Devolución', purchase: 'Pago de compra', tortilla: 'Pago de tortilla', expense: 'Gasto' };
 function dayRange(ds) {
   const [y, m, d] = ds.split('-').map(Number);
   return [new Date(y, m - 1, d).getTime(), new Date(y, m - 1, d + 1).getTime()];
@@ -4744,6 +4918,10 @@ function viewDay() {
   const buysAmt = r2(buys.reduce((s, o) => s + Number(o.total), 0));
   const buysCash = r2(buys.reduce((s, o) => s + num(o.cash_paid), 0));
 
+  const exps = S.expenses.filter((e) => e.expense_date === ds).sort((x, y) => String(x.created_at).localeCompare(String(y.created_at)));
+  const expsAmt = r2(exps.reduce((s, e) => s + num(e.amount), 0));
+  const expsCash = r2(exps.reduce((s, e) => s + num(e.cash_paid), 0));
+
   const tort = S.tortilla.filter((x) => inDay(x.created_at));
   const counts = S.counts.filter((x) => inDay(x.created_at)).sort((x, y) => x.created_at.localeCompare(y.created_at));
   const countsOff = counts.filter((c) => Number(c.difference) !== 0);
@@ -4770,6 +4948,7 @@ function viewDay() {
       <div class="stat"><span>Ingresos de efectivo</span><b class="pos">+${fmt(sumAmt(ins))}</b><small class="muted">${ins.length} movimiento${ins.length === 1 ? '' : 's'}</small></div>
       <div class="stat"><span>Egresos de efectivo</span><b class="neg">−${fmt(sumAmt(outs))}</b><small class="muted">${outs.length} movimiento${outs.length === 1 ? '' : 's'}</small></div>
       <div class="stat"><span>Compras recibidas</span><b>${fmt(buysAmt)}</b><small class="muted">${buys.length} orden${buys.length === 1 ? '' : 'es'} · de caja ${fmt(buysCash)}</small></div>
+      <div class="stat"><span>Gastos</span><b>${fmt(expsAmt)}</b><small class="muted">${exps.length} gasto${exps.length === 1 ? '' : 's'} · de caja ${fmt(expsCash)}</small></div>
       <div class="stat"><span>Dinero de cierre (contado)</span><b>${closed.length ? fmt(closingAmt) : '—'}</b><small class="${diffAmt < 0 ? 'neg' : diffAmt > 0 ? 'pos' : 'muted'}">${closed.length ? (diffAmt ? `${diffAmt < 0 ? 'Faltante' : 'Sobrante'} ${fmt(Math.abs(diffAmt))}` : 'Cuadró') : 'Sin cortes este día'}</small></div>
     </div>
 
@@ -4821,6 +5000,15 @@ function viewDay() {
         <td class="r"><button class="btn sm" data-action="po-open" data-id="${o.id}">Ver</button></td></tr>`).join('')}</tbody>
       <tfoot><tr><td colspan="3"><b>Total</b></td><td class="r"><b>${fmt(buysAmt)}</b></td><td class="r"><b>${fmt(buysCash)}</b></td><td></td></tr></tfoot></table></div>`
       : '<p class="muted">No se recibieron compras este día.</p>'}
+    </section>
+
+    <section class="card"><h3>Gastos</h3>
+      ${exps.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Gasto</th><th>Concepto</th><th>Pago</th><th class="r">Monto</th><th class="r">De caja</th><th></th></tr></thead>
+      <tbody>${exps.map((e) => `<tr><td>${esc(e.folio)}</td><td>${esc(e.category || '')}${e.description ? ` · ${esc(e.description)}` : ''}${e.supplier_name ? `<br><small class="muted">${esc(e.supplier_name)}</small>` : ''}</td>
+        <td><small>${esc(EXP_PAY[e.payment_method] || e.payment_method || '')}</small></td><td class="r">${fmt(e.amount)}</td><td class="r">${num(e.cash_paid) ? fmt(e.cash_paid) : '<small class="muted">No</small>'}</td>
+        <td class="r"><button class="btn sm" data-action="exp-open" data-id="${e.id}">Ver</button></td></tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="3"><b>Total</b></td><td class="r"><b>${fmt(expsAmt)}</b></td><td class="r"><b>${fmt(expsCash)}</b></td><td></td></tr></tfoot></table></div>`
+      : '<p class="muted">No se registraron gastos este día.</p>'}
     </section>
   </div>`;
 }
@@ -5569,6 +5757,8 @@ const actions = {
   'import-products': guard('import_products', () => importModal()),
   'import-template': downloadTemplate,
   'po-new': guard('purchases', () => poModal(null)),
+  'exp-new': guard('purchases', () => expenseModal(null)),
+  'exp-open': guard('purchases', (el) => { const e = S.expenses.find((x) => x.id === el.dataset.id); if (e) expenseModal(e); }),
   'purchases-go': () => { S.view = 'purchases'; render(); window.scrollTo(0, 0); },
   'po-open': guard('purchases', (el) => poModal(S.pos.find((o) => o.id === el.dataset.id))),
   'po-suggest': guard('purchases', () => suggestModal()),

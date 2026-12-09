@@ -3,7 +3,7 @@
 // a Supabase cuando haya conexión.
 
 const DB_NAME = 'pos-db';
-const DB_VERSION = 12;
+const DB_VERSION = 13;
 
 // Columnas de cada tabla (deben coincidir con supabase/schema.sql).
 export const COLUMNS = {
@@ -33,6 +33,9 @@ export const COLUMNS = {
   purchase_inbox: ['id', 'photo_path', 'source', 'sender_name', 'user_id', 'caption', 'status', 'po_id', 'created_at', 'updated_at', 'deleted'],
   // Horarios: un turno por fila (day = 'AAAA-MM-DD', horas 'HH:MM'); etiqueta libre y, si se quiere, un usuario (staff_id)
   work_shifts: ['id', 'day', 'start_time', 'end_time', 'label', 'staff_id', 'staff_name', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
+  // Gastos (Compras y Gastos): renta, luz, sueldos… lo que no es mercancía. Si se pagó con efectivo de la caja,
+  // cash_paid / cash_session_id dicen cuánto y de qué caja (el egreso es un cash_movement de kind 'expense').
+  expenses: ['id', 'folio', 'expense_date', 'category', 'description', 'amount', 'supplier_id', 'supplier_name', 'payment_method', 'cash_paid', 'cash_session_id', 'notes', 'edited_at', 'edited_by', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
 };
 export const TABLES = Object.keys(COLUMNS);
 // Tablas que solo se descargan (las administra el servidor): usuarios y permisos
@@ -87,6 +90,7 @@ const DEFAULTS = {
   tortilla_receipts: { price: 0, amount: 0 },
   stock_counts: { expected: 0, difference: 0 },
   purchase_inbox: { source: 'telegram', status: 'new' },
+  expenses: { amount: 0, cash_paid: 0 },
 };
 
 export function normalize(table, rec) {
