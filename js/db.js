@@ -135,10 +135,13 @@ export function mergeRemote(table, rows, pendingIds) {
     for (const row of rows) {
       if (pendingIds.has(row.id)) continue;
       const local = await p(st.get(row.id));
-      if (!local || String(row.updated_at) >= String(local.updated_at)) {
+      const newer = !local || String(row.updated_at) > String(local.updated_at);
+      if (newer || String(row.updated_at) === String(local.updated_at)) {
         delete row.server_updated_at;
         st.put(row);
-        changed++;
+        // Lo que vuelve a llegar igual (traslape de 2 minutos) se guarda pero no cuenta como cambio,
+        // para no recargar y redibujar toda la app en cada sincronización
+        if (newer) changed++;
       }
     }
     return changed;

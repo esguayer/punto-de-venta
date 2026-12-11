@@ -179,18 +179,25 @@ export async function logout({ force = false } = {}) {
   emit();
 }
 
+let refreshing = null;
 async function accessToken() {
   if (!session) throw new Error('Inicia sesión en Ajustes');
   if (Date.now() > session.expires_at - 60000) {
-    try {
-      const j = await authRequest('token?grant_type=refresh_token', { refresh_token: session.refresh_token });
-      await storeSession(j, session.email);
-    } catch (e) {
-      if (navigator.onLine && e.message && !/fetch/i.test(e.message)) { await logout({ force: true }); throw new Error('La sesión expiró, vuelve a iniciar sesión'); }
-      throw e;
-    }
+    // Las tablas se piden en paralelo: una sola renovación de sesión para todas
+    if (!refreshing) refreshing = refreshSession().finally(() => { refreshing = null; });
+    await refreshing;
   }
   return session.access_token;
+}
+
+async function refreshSession() {
+  try {
+    const j = await authRequest('token?grant_type=refresh_token', { refresh_token: session.refresh_token });
+    await storeSession(j, session.email);
+  } catch (e) {
+    if (navigator.onLine && e.message && !/fetch/i.test(e.message)) { await logout({ force: true }); throw new Error('La sesión expiró, vuelve a iniciar sesión'); }
+    throw e;
+  }
 }
 
 async function api(path, opts = {}) {
@@ -340,29 +347,39 @@ async function pull() {
   missing = [];
   let changed = 0;
   const pending = new Set((await db.listOutbox()).map((i) => i.record.id));
-  for (const table of db.PULL_TABLES) {
-    const cursor = (await db.getMeta(`cursor:${table}`)) || '1970-01-01T00:00:00Z';
-    // 2 minutos de traslape para no perder registros; volver a recibirlos no hace daño
-    const since = new Date(new Date(cursor).getTime() - 120000).toISOString();
-    let max = cursor;
-    const PAGE = 1000;
-    for (let offset = 0; ; offset += PAGE) {
-      let rows;
-      try {
-        rows = await api(`/rest/v1/${table}?select=*&server_updated_at=gt.${encodeURIComponent(since)}&order=server_updated_at.asc,id.asc&limit=${PAGE}&offset=${offset}`);
-      } catch (e) {
-        if (e.status === 404) {
-          if (db.PULL_ONLY.includes(table)) throw new Error('Falta actualizar la base de datos: vuelve a ejecutar supabase/schema.sql en Supabase');
-          missing.push(table); // tabla nueva que aún no existe en la nube: se sigue con las demás
-          break;
-        }
-        throw e;
+  await accessToken(); // renueva la sesión antes de pedir en paralelo
+  // Varias tablas a la vez (en el celular cada viaje a la nube tarda; una por una se sumaba)
+  const queue = [...db.PULL_TABLES];
+  const worker = async () => { for (let t; (t = queue.shift());) { const n = await pullTable(t, pending); changed += n; } };
+  const results = await Promise.allSettled(Array.from({ length: 6 }, worker));
+  const failed = results.find((r) => r.status === 'rejected');
+  if (failed) throw failed.reason;
+  return changed;
+}
+
+async function pullTable(table, pending) {
+  let changed = 0;
+  const cursor = (await db.getMeta(`cursor:${table}`)) || '1970-01-01T00:00:00Z';
+  // 2 minutos de traslape para no perder registros; volver a recibirlos no hace daño
+  const since = new Date(new Date(cursor).getTime() - 120000).toISOString();
+  let max = cursor;
+  const PAGE = 1000;
+  for (let offset = 0; ; offset += PAGE) {
+    let rows;
+    try {
+      rows = await api(`/rest/v1/${table}?select=*&server_updated_at=gt.${encodeURIComponent(since)}&order=server_updated_at.asc,id.asc&limit=${PAGE}&offset=${offset}`);
+    } catch (e) {
+      if (e.status === 404) {
+        if (db.PULL_ONLY.includes(table)) throw new Error('Falta actualizar la base de datos: vuelve a ejecutar supabase/schema.sql en Supabase');
+        missing.push(table); // tabla nueva que aún no existe en la nube: se sigue con las demás
+        break;
       }
-      for (const r of rows) if (r.server_updated_at > max) max = r.server_updated_at;
-      if (rows.length) changed += await db.mergeRemote(table, rows, pending);
-      if (rows.length < PAGE) break;
+      throw e;
     }
-    if (!missing.includes(table)) await db.setMeta(`cursor:${table}`, max);
+    for (const r of rows) if (r.server_updated_at > max) max = r.server_updated_at;
+    if (rows.length) changed += await db.mergeRemote(table, rows, pending);
+    if (rows.length < PAGE) break;
   }
+  if (!missing.includes(table)) await db.setMeta(`cursor:${table}`, max);
   return changed;
 }
