@@ -5293,7 +5293,7 @@ function viewSettings() {
       ${st.loggedIn ? `<p>Sesión iniciada como <b>${esc(st.email)}</b></p>
         <p class="muted">Pendientes por subir: <b>${st.pending}</b> · Última sincronización: ${st.lastSync ? dateTime(st.lastSync) : 'nunca'}${st.error ? `<br><span class="low">Error: ${esc(st.error)}</span>` : ''}</p>
         ${st.rejected && isAdmin() ? `<p class="warn">${st.rejected} cambio(s) fueron rechazados por el servidor porque quien los hizo no tenía permiso. <button class="btn sm" data-action="show-rejected">Ver</button></p>` : ''}
-        <div class="row gap"><button class="btn primary" data-action="sync-now">Sincronizar ahora</button><button class="btn ghost" data-action="logout">Cambiar de usuario</button></div>`
+        <div class="row gap"><button class="btn primary" data-action="sync-now">Sincronizar ahora</button><button class="btn ghost" data-action="logout"><i class="ic ic-logout"></i> Cerrar sesión</button></div>`
       : `<div class="form-grid"><label>Correo<input id="lgEmail" type="email" autocomplete="username"></label><label>Contraseña<input id="lgPass" type="password" autocomplete="current-password"></label></div>
         <div class="row gap"><button class="btn primary" data-action="login">Iniciar sesión</button><button class="btn" data-action="signup">Crear cuenta</button></div>`}
     </section>
@@ -5438,7 +5438,7 @@ function viewLock(mode) {
     ? `<div class="big-icon center"><span class="spinner"></span></div><h2 class="center">Cargando tus permisos…</h2><p class="muted center">${st.online ? 'Descargando datos del negocio.' : 'Necesitas internet la primera vez que entras en este dispositivo.'}</p>${st.error ? `<p class="warn">${esc(st.error)}</p>` : ''}`
     : `<div class="big-icon center err"><i class="ic ic-ban"></i></div><h2 class="center">Sin acceso</h2><p class="center">El usuario <b>${esc(st.email)}</b> no está dado de alta o fue desactivado.</p><p class="muted center">Pide al administrador que te dé acceso en <b>Ajustes → Usuarios y permisos</b>.</p>`;
   return `<div class="lock"><div class="card lock-card">${msg}
-    <div class="row gap end"><button class="btn" data-action="sync-now">Reintentar</button><button class="btn ghost" data-action="logout">Cambiar de usuario</button></div></div></div>`;
+    <div class="row gap end"><button class="btn" data-action="sync-now">Reintentar</button><button class="btn ghost" data-action="logout"><i class="ic ic-logout"></i> Cerrar sesión</button></div></div></div>`;
 }
 afterRender.lock = (main) => {
   $('#lockForm', main)?.addEventListener('submit', async (e) => {
@@ -5502,7 +5502,7 @@ function userMenu() {
     <h3>Puede:</h3><ul class="perm-list"><li>Vender</li>${perms.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
     ${cashiers.length ? `<h3>Ver la app como cajero</h3><p class="muted"><small>Para comprobar sus permisos sin cerrar tu sesión. No se guarda nada mientras lo ves.</small></p>
       <div class="row gap wrap">${cashiers.map((x) => `<button class="btn sm" data-action="preview-as" data-id="${x.id}">${esc(x.name || x.email)}</button>`).join('')}</div>` : ''}
-    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button><button class="btn" data-action="password">Cambiar contraseña</button><button class="btn" data-action="logout">Cambiar de usuario</button></div>`);
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button><button class="btn" data-action="password">Cambiar contraseña</button><button class="btn" data-action="logout"><i class="ic ic-logout"></i> Cerrar sesión</button></div>`);
 }
 
 function viewUsersSection() {

@@ -168,7 +168,7 @@ export async function logout({ force = false } = {}) {
   if (!force && session) {
     await syncNow();
     const n = await pendingCount();
-    if (n > 0) throw new Error(`Hay ${n} cambios sin subir. Conéctate a internet y espera a que se sincronicen antes de cambiar de usuario.`);
+    if (n > 0) throw new Error(`Hay ${n} cambios sin subir. Conéctate a internet y espera a que se sincronicen antes de cerrar sesión.`);
   }
   session = null;
   await db.setMeta('session', null);
