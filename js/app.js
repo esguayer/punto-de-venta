@@ -151,15 +151,18 @@ async function loadAll() {
   S.session = open[0] || null;
   S.otherOpen = open.slice(1);
   for (const m of S.movements) S.stock.set(m.product_id, r2((S.stock.get(m.product_id) || 0) + Number(m.qty)));
-  // Llevan existencia todos menos los perecederos; los que nunca tuvieron movimientos empiezan en 0
-  S.tracked = new Set(S.products.filter((p) => !isPerishable(p)).map((p) => p.id));
+  // Llevan existencia todos menos los perecederos y los marcados "No maneja inventario"; los que nunca tuvieron movimientos empiezan en 0
+  S.tracked = new Set(S.products.filter((p) => !isPerishable(p) && !noStock(p)).map((p) => p.id));
 }
 const stockOf = (id) => S.stock.get(id) || 0;
+// "No maneja inventario" (solo lo cambia el administrador; el servidor también lo exige). Sus ventas y compras siguen
+// dejando movimientos en el historial, pero la existencia no se muestra, no avisa y no se cuenta ni se ajusta.
+const noStock = (p) => p?.no_stock === true;
+const noStockToast = (p) => toast(`${p.name} no maneja inventario`, 'err');
 // Existencia baja: solo productos con control de existencia (algún movimiento) que estén en su mínimo o por debajo.
 // Los que nunca tuvieron movimientos (p. ej. "stock indefinido" en Mercado Pago) no cuentan.
 const isLow = (p) => p.active !== false && S.tracked.has(p.id) && stockOf(p.id) <= (Number(p.min_stock) || 0);
-// En negativo: se vendió más de lo que el sistema sabía que había. Los perecederos van aparte (perishNegatives): sus
-// compras pueden registrarse sin sumar inventario, así que bajan de cero aunque todo esté bien.
+// En negativo: se vendió más de lo que el sistema sabía que había (los que no llevan existencia no cuentan).
 const isNegative = (p) => p.active !== false && S.tracked.has(p.id) && stockOf(p.id) < 0;
 const product = (id) => S.products.find((x) => x.id === id);
 
@@ -1422,8 +1425,8 @@ function tortillaPayModal() {
 const QC_DEFAULT = ['huevo', 'cigarro rojo', 'cigarro mentolado'];
 function quickCountIds() {
   const st = S.appSettings.get('quick_count');
-  if (Array.isArray(st?.value?.product_ids)) return st.value.product_ids.filter((id) => product(id));
-  return QC_DEFAULT.map((n) => S.products.find((p) => norm(p.name).trim() === n && p.active !== false)?.id).filter(Boolean);
+  if (Array.isArray(st?.value?.product_ids)) return st.value.product_ids.filter((id) => product(id) && !noStock(product(id)));
+  return QC_DEFAULT.map((n) => S.products.find((p) => norm(p.name).trim() === n && p.active !== false && !noStock(p))?.id).filter(Boolean);
 }
 const lastCount = (id) => S.counts.find((c) => c.product_id === id); // S.counts va del más reciente al más antiguo
 function quickCountLine() {
@@ -1484,6 +1487,7 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
   if (matchMedia('(pointer:fine)').matches) (inputs.find((x) => x.value === '') || inputs[0])?.focus();
   // Agrega el producto al conteo (o lo regresa si era un sugerido quitado) y deja el cursor en su cantidad
   const addToCount = (p, v) => {
+    if (noStock(p)) { noStockToast(p); return quickCountModal(extra, v, hidden); }
     if (hidden.includes(p.id)) quickCountModal(extra, v, hidden.filter((x) => x !== p.id)); // un sugerido quitado vuelve
     else quickCountModal(ids.includes(p.id) ? extra : [...extra, p.id], v, hidden);
     const inp = $(`.qc-in[data-id="${p.id}"]`);
@@ -1556,8 +1560,7 @@ async function saveCounts(entries, title) {
 // vendido, con la causa probable según sus movimientos, y se corrigen contando (igual que el conteo rápido).
 const NEG_BATCH = 5; // cuántos agrega de una vez el conteo rápido
 const bySold = () => { const sold = salesByProduct(30); return (a, b) => (sold.get(b.id) || 0) - (sold.get(a.id) || 0) || stockOf(a.id) - stockOf(b.id) || byName(a, b); };
-const negatives = () => S.products.filter((p) => isNegative(p) && !isPerishable(p)).sort(bySold());
-const perishNegatives = () => S.products.filter((p) => isNegative(p) && isPerishable(p)).sort(bySold());
+const negatives = () => S.products.filter(isNegative).sort(bySold());
 function negReason(types) {
   if (types?.has('purchase') || types?.has('tortilla')) return 'Se vendió más de lo comprado: puede faltar una compra, o se compra por caja y se vende por pieza.';
   if (types?.has('import') || types?.has('initial') || types?.has('adjust') || types?.has('count')) return 'Se acabó lo que había registrado y no se anotó ninguna compra.';
@@ -1565,7 +1568,6 @@ function negReason(types) {
 }
 function negativesModal() {
   const list = negatives();
-  const per = perishNegatives();
   const sold = salesByProduct(30);
   const types = new Map();
   for (const m of S.movements) { if (!types.has(m.product_id)) types.set(m.product_id, new Set()); types.get(m.product_id).add(m.type); }
@@ -1575,11 +1577,10 @@ function negativesModal() {
       <label class="qc-count">Hay en tienda<input class="num ng-in" data-id="${p.id}" inputmode="decimal" placeholder="—" aria-label="Cuánto hay de ${esc(p.name)}"></label></div>`; };
   openModal(`<h2><i class="ic ic-alert"></i> Productos en negativo <small class="muted">(${list.length})</small></h2>
     <p class="muted"><small>Cuenta los que puedas y deja vacíos los demás: al guardar, la existencia queda en lo que contaste. Primero están los que más se venden.</small></p>
-    ${list.length || per.length ? '<input id="ngFind" type="search" placeholder="Buscar o escanear en esta lista…" aria-label="Buscar en esta lista">' : ''}
+    ${list.length ? '<input id="ngFind" type="search" placeholder="Buscar o escanear en esta lista…" aria-label="Buscar en esta lista">' : ''}
     <div class="qc-list neg-list">${list.map((p) => row(p, negReason(types.get(p.id)))).join('') || '<p class="muted">Ningún producto está en negativo.</p>'}
-      ${per.length ? `<details id="ngPer"><summary>Perecederos y a granel en negativo (${per.length})</summary><p class="muted"><small>Es normal que aparezcan aquí: sus compras se pueden registrar sin sumar inventario. Cuéntalos solo si quieres llevar su existencia.</small></p>${per.map((p) => row(p, '')).join('')}</details>` : ''}
       <p class="muted hidden" id="ngNone">Ningún producto de esta lista coincide.</p></div>
-    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button>${list.length || per.length ? '<button class="btn primary" id="ngSave">Guardar conteo</button>' : ''}</div>`, { wide: true });
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button>${list.length ? '<button class="btn primary" id="ngSave">Guardar conteo</button>' : ''}</div>`, { wide: true });
   const m = $('#modal');
   const visible = () => $$('.ng-in', m).filter((i) => i.offsetParent);
   const find = $('#ngFind', m);
@@ -1587,7 +1588,6 @@ function negativesModal() {
     const q = norm(find.value.trim());
     let n = 0;
     $$('.neg-row', m).forEach((r) => { const ok = !q || r.dataset.q.includes(q); r.classList.toggle('hidden', !ok); if (ok) n++; });
-    if (q && $('#ngPer', m)) $('#ngPer', m).open = true;
     $('#ngNone', m).classList.toggle('hidden', !!n || !q);
   };
   find?.addEventListener('input', filter);
@@ -1602,7 +1602,7 @@ function negativesModal() {
     const filled = $$('.ng-in', m).filter((i) => i.value.trim() !== '');
     if (!filled.length) return toast('Escribe lo contado de al menos un producto', 'err');
     const bad = filled.find((i) => !/^(\d+[.,]?\d*|[.,]\d+)$/.test(i.value.trim()));
-    if (bad) { find.value = ''; filter(); if ($('#ngPer', m)?.contains(bad)) $('#ngPer', m).open = true; bad.focus(); return toast('Revisa las cantidades: deben ser números de 0 en adelante', 'err'); }
+    if (bad) { find.value = ''; filter(); bad.focus(); return toast('Revisa las cantidades: deben ser números de 0 en adelante', 'err'); }
     await saveCounts(filled.map((i) => ({ p: product(i.dataset.id), counted: num(i.value) })), 'Productos en negativo');
   });
   if (isDesktop()) $('.ng-in', m)?.focus();
@@ -2404,11 +2404,13 @@ const STOCK_FILTERS = [
   ['out', 'Agotados (0 o menos)'],
   ['neg', 'En negativo'],
   ['untracked', 'Sin control de existencia'],
+  ['nostock', 'No maneja inventario'],
 ];
 const stockFilter = (p, f) => {
   if (f === 'all') return true;
   const tr = S.tracked.has(p.id);
   if (f === 'untracked') return !tr;
+  if (f === 'nostock') return noStock(p);
   if (!tr) return false;
   const st = stockOf(p.id);
   if (f === 'in') return st > 0;
@@ -2438,8 +2440,8 @@ function prodListHtml() {
         <td><div class="pcell">${p.image_path ? imgTag(p, 'thumb') : '<span class="thumb empty"></span>'}<div><a href="#" class="plink" data-action="product-card" data-id="${p.id}"><b>${esc(p.name)}</b></a><br><small class="muted">${esc(p.category || '')}</small></div></div></td>
         <td><small>${esc(p.sku || '')}<br>${esc(p.barcode || '')}${altCodes(p).length ? ` <span class="muted" title="${esc(altCodes(p).join(', '))}">+${altCodes(p).length}</span>` : ''}</small></td>
         <td class="r">${fmt(p.price)}</td>${can('see_costs') ? `<td class="r">${fmt(p.cost)}</td>` : ''}
-        <td class="r ${isLow(p) ? 'low' : ''}">${S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : '<small class="muted" title="Sin movimientos de existencia">sin control</small>'}</td>
-        <td class="r nowrap">${can('stock_adjust') ? `<button class="btn sm" data-action="stock-adjust" data-id="${p.id}">Ajustar</button>` : ''} ${can('products_edit') ? `<button class="btn sm" data-action="product-edit" data-id="${p.id}">Editar</button>` : ''}</td>
+        <td class="r ${isLow(p) ? 'low' : ''}">${S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : `<small class="muted">${noStock(p) ? 'no maneja' : 'sin control'}</small>`}</td>
+        <td class="r nowrap">${can('stock_adjust') && !noStock(p) ? `<button class="btn sm" data-action="stock-adjust" data-id="${p.id}">Ajustar</button>` : ''} ${can('products_edit') ? `<button class="btn sm" data-action="product-edit" data-id="${p.id}">Editar</button>` : ''}</td>
       </tr>`; }).join('') || `<tr><td colspan="7" class="muted">${S.products.length ? 'Ningún producto coincide.' : 'Aún no hay productos.'}</td></tr>`}</tbody>
     </table></div>
     ${rest > 0 ? `<p class="center"><button class="btn" data-action="prod-more">Mostrar ${Math.min(rest, PROD_PAGE)} más (faltan ${rest})</button></p>` : ''}`;
@@ -2491,7 +2493,7 @@ afterRender.products = (main) => {
 // Los productos en su existencia mínima o por debajo aparecen solos; además se agregan otros a mano (búsqueda, lector o
 // cámara), que se guardan en app_settings 'missing_list' = { items: [{ id, at, by }] } (compartida; la escriben el
 // administrador y quien tiene permiso de ajustar existencia). Ahí mismo se ajusta la existencia con un conteo físico.
-const missingSaved = () => { const v = S.appSettings.get('missing_list')?.value?.items; return Array.isArray(v) ? v.filter((x) => x && product(x.id)) : []; };
+const missingSaved = () => { const v = S.appSettings.get('missing_list')?.value?.items; return Array.isArray(v) ? v.filter((x) => x && product(x.id) && !noStock(product(x.id))) : []; };
 function missingListPair(items) {
   const prev = S.appSettings.get('missing_list');
   return ['app_settings', { ...(prev || {}), id: 'missing_list', value: { items }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }];
@@ -2524,6 +2526,7 @@ function missingModal({ focusId = '' } = {}) {
   const reopen = (id = '') => missingModal({ focusId: id });
   const add = async (p) => {
     if (!p) return;
+    if (noStock(p)) { noStockToast(p); return reopen(); }
     if (missingRows().some((r) => r.p.id === p.id)) { toast(`${p.name} ya está en la lista`, ''); return reopen(p.id); }
     await saveMany([missingListPair([{ id: p.id, at: new Date().toISOString(), by: userName() }, ...missingSaved()])]);
     toast(`${p.name} agregado a la lista`, 'ok');
@@ -2750,6 +2753,8 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
       <label class="stock-f">Existencia mínima<input name="min_stock" inputmode="decimal" value="${p.min_stock || 0}"></label>
       ${isNew ? '<label class="stock-f">Existencia inicial<input name="initial" inputmode="decimal" value="0"></label>' : ''}
       ${isAdmin() ? `<label class="check span2"><input type="checkbox" name="perishable" id="pPerish" ${isPerishable(p) ? 'checked' : ''}> <i class="ic ic-leaf"></i> Perecedero <small class="muted" id="pPerishNote"></small></label>` : ''}
+      ${isAdmin() ? `<label class="check span2" id="pNoStockRow"><input type="checkbox" name="no_stock" id="pNoStock" ${noStock(p) ? 'checked' : ''}> <i class="ic ic-box"></i> No maneja inventario <small class="muted">· se vende igual, sin existencia ni avisos</small></label>
+      ${!isNew && noStock(p) ? '<label class="span2 hidden" id="pNowRow">¿Cuánto hay ahora en la tienda?<input name="stock_now" id="pNow" inputmode="decimal" placeholder="Con esto empieza su inventario"></label>' : ''}` : ''}
       ${isAdmin() ? `<label class="check span2"><input type="checkbox" name="priority" ${p.priority === true ? 'checked' : ''}> <i class="ic ic-flag"></i> Prioritario <small class="muted">· se resalta en Compras → Existencia baja</small></label>` : ''}
       <label class="check"><input type="checkbox" name="is_favorite" ${p.is_favorite ? 'checked' : ''}> <i class="ic ic-star-fill"></i> Favorito (acceso rápido)</label>
       <label class="check"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> Activo</label>
@@ -2789,10 +2794,14 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
     if (chk) { if (kg) chk.checked = true; chk.disabled = kg; }
     const per = kg || (chk ? chk.checked : isPerishable(p));
     if ($('#pPerishNote')) $('#pPerishNote').textContent = kg ? '· los productos por kilo siempre son perecederos' : '· aparece en Perecederos y no lleva existencia';
-    $$('.stock-f').forEach((el) => el.classList.toggle('hidden', per));
+    const none = $('#pNoStock') ? $('#pNoStock').checked : noStock(p);
+    $('#pNoStockRow')?.classList.toggle('hidden', per); // un perecedero de por sí no lleva existencia
+    $('#pNowRow')?.classList.toggle('hidden', per || none);
+    $$('.stock-f').forEach((el) => el.classList.toggle('hidden', per || none));
   };
   $('#pUnit').addEventListener('change', syncPerish);
   $('#pPerish')?.addEventListener('change', syncPerish);
+  $('#pNoStock')?.addEventListener('change', syncPerish);
   syncPerish();
   let newImg = null;
   let removeImg = false;
@@ -2845,11 +2854,17 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
     const rec = { ...p, name, price: r2(num(f.get('price'))), cost: r2(num(f.get('cost'))), sku: String(f.get('sku') || '').trim(), barcode: bc, alt_barcodes: alts, category: String(f.get('category') || '').trim(), unit: String(f.get('unit') || 'pz').trim(), min_stock: num(f.get('min_stock')), is_favorite: f.get('is_favorite') === 'on', active: f.get('active') === 'on' };
     rec.perishable = isBulk(rec) || (isAdmin() ? f.get('perishable') === 'on' : p.perishable === true);
     rec.priority = isAdmin() ? f.get('priority') === 'on' : p.priority === true; // solo el administrador lo cambia
+    if (isAdmin()) rec.no_stock = f.get('no_stock') === 'on'; // igual; si no es administrador queda como estaba
+    // Al volver a manejar inventario se parte de lo que hay: lo acumulado mientras no se llevaba no sirve
+    const restart = !isNew && noStock(p) && !noStock(rec) && !rec.perishable;
+    const now = String(f.get('stock_now') || '').trim();
+    if (restart && !/^(\d+[.,]?\d*|[.,]\d+)$/.test(now)) { $('#pNow').focus(); return toast('Escribe cuánto hay ahora en la tienda (0 si no hay)', 'err'); }
     if (newImg) await attachImage(rec, newImg);
     else if (removeImg && rec.image_path) { await db.queueImage({ op: 'delete', path: rec.image_path }); rec.image_path = ''; }
     const pairs = [['products', rec]];
-    const ini = rec.perishable ? 0 : num(f.get('initial'));
+    const ini = rec.perishable || noStock(rec) ? 0 : num(f.get('initial'));
     if (isNew && ini) pairs.push(movement(rec.id, ini, 'initial', null, 'Existencia inicial'));
+    if (restart) { const d = r2(num(now) - stockOf(p.id)); if (d) pairs.push(movement(p.id, d, 'adjust', null, `Vuelve a manejar inventario: hay ${num(now)}`)); }
     modalClose = null; // guardar no es cancelar: no se llama onCancel
     closeModal();
     await saveMany(pairs);
@@ -2865,6 +2880,7 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
 }
 
 function stockAdjustModal(p, onDone) {
+  if (noStock(p)) return noStockToast(p);
   const st = stockOf(p.id);
   openModal(`<h2>Ajustar existencia</h2><p><b>${esc(p.name)}</b> · actual: <b>${st} ${esc(p.unit || 'pz')}</b></p>
     <div class="form-grid">
@@ -3263,8 +3279,8 @@ function productCard(p, tab = 'stock', limit = 100) {
   openModal(`<div class="row gap wrap">${imgTag(p, 'card-img')}<h2 class="grow">${esc(p.name)} ${p.is_favorite ? '<span class="pin-inline"><i class="ic ic-star-fill"></i></span>' : ''} ${p.active === false ? '<span class="badge cancelled">Inactivo</span>' : ''}</h2></div>
     <p class="muted">${[p.category, p.sku && `SKU ${p.sku}`, p.barcode && `Código ${p.barcode}`, altCodes(p).length && `Otros códigos ${altCodes(p).join(', ')}`, p.ext_code && `MP ${p.ext_code}`].filter(Boolean).map(esc).join(' · ') || 'Sin categoría ni códigos'}</p>
     <div class="facts">
-      ${fact('Existencia', S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : 'Sin control', isLow(p) ? 'low' : '')}
-      ${fact('Mínimo', `${p.min_stock || 0} ${esc(p.unit || 'pz')}`)}
+      ${fact('Existencia', S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : noStock(p) ? 'No maneja' : 'Sin control', isLow(p) ? 'low' : '')}
+      ${noStock(p) ? '' : fact('Mínimo', `${p.min_stock || 0} ${esc(p.unit || 'pz')}`)}
       ${fact('Precio de venta', fmt(p.price))}
       ${showCost ? fact('Costo', fmt(p.cost)) : ''}
       ${showCost ? fact('Margen', margin === null ? '—' : `${margin.toFixed(1)}%`, margin !== null && margin < 30 ? 'low' : '') : ''}
@@ -3280,7 +3296,7 @@ function productCard(p, tab = 'stock', limit = 100) {
     ${tab === 'stock' ? stockTable : tab === 'buys' ? buysTable : priceTable}
     <div class="row gap end wrap">
       <button class="btn" id="pcCsv"><i class="ic ic-download"></i> Exportar historial</button>
-      ${can('stock_adjust') ? '<button class="btn" id="pcAdjust">Ajustar existencia</button>' : ''}
+      ${can('stock_adjust') && !noStock(p) ? '<button class="btn" id="pcAdjust">Ajustar existencia</button>' : ''}
       ${can('products_edit') ? '<button class="btn primary" id="pcEdit">Editar producto</button>' : ''}
     </div>`, { wide: true, closeX: true });
   $$('.tab').forEach((b) => b.addEventListener('click', () => productCard(p, b.dataset.tab)));
@@ -4154,7 +4170,7 @@ function suggestModal() {
   const untracked = S.products.filter((p) => p.active !== false && !S.tracked.has(p.id)).length;
   if (!list.length) {
     return openModal(`<h2>Existencia baja</h2><p class="row gap"><span class="pos"><i class="ic ic-check"></i></span> No hay productos con existencia baja.</p>
-      <p class="muted">Se sugieren los productos que llevan control de existencia y están en su <b>existencia mínima</b> o por debajo. Para que un producto se sugiera, ponle su mínimo en <b>Productos → Editar</b>.${untracked ? ` Hay ${untracked} productos sin control de existencia (nunca han tenido entradas ni salidas); esos no se sugieren.` : ''}</p>
+      <p class="muted">Se sugieren los productos que llevan control de existencia y están en su <b>existencia mínima</b> o por debajo. Para que un producto se sugiera, ponle su mínimo en <b>Productos → Editar</b>.${untracked ? ` Hay ${untracked} productos sin control de existencia (perecederos o que no manejan inventario); esos no se sugieren.` : ''}</p>
       <div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>`);
   }
   const draw = () => {
@@ -5076,16 +5092,15 @@ function repStock() {
   const [a, b] = reportRange();
   const act = S.products.filter((p) => p.active !== false);
   const neg = negatives();
-  const per = perishNegatives().length;
   const untracked = act.filter((p) => !S.tracked.has(p.id)).length;
   const low = act.filter((p) => isLow(p) && stockOf(p.id) >= 0);
   const noCost = act.filter((p) => !(Number(p.cost) > 0)).length;
-  const invValue = r2(S.products.reduce((s, p) => s + Math.max(0, stockOf(p.id)) * (Number(p.cost) || 0), 0));
+  const invValue = r2(S.products.filter((p) => !noStock(p)).reduce((s, p) => s + Math.max(0, stockOf(p.id)) * (Number(p.cost) || 0), 0));
   const counts = S.counts.filter((c) => { const t = Date.parse(c.created_at); return t >= a && t < b; });
   const off = counts.filter((c) => Number(c.difference) !== 0);
   const good = counts.length - off.length;
   return `<div class="stats">
-      <div class="stat"><span>En negativo</span><b class="${neg.length ? 'neg' : ''}">${neg.length}</b>${per ? `<small class="muted">y ${per} perecedero${per === 1 ? '' : 's'} o a granel</small>` : ''}</div>
+      <div class="stat"><span>En negativo</span><b class="${neg.length ? 'neg' : ''}">${neg.length}</b></div>
       <div class="stat"><span>Sin control de existencia</span><b>${untracked}</b><small class="muted">de ${act.length} activos · <a href="#" data-action="rep-untracked">ver</a></small></div>
       <div class="stat"><span>Conteos que cuadraron</span><b>${counts.length ? esc(pctText(good / counts.length)) : '—'}</b><small class="muted">${counts.length ? `${good} de ${counts.length}` : 'sin conteos'} · ${rangeLabel().toLowerCase()}</small></div>
       ${can('see_costs') ? `<div class="stat"><span>Valor del inventario</span><b>${fmt(invValue)}</b>${noCost ? `<small class="muted">No incluye ${noCost} productos sin costo capturado</small>` : ''}</div>` : ''}
@@ -5571,6 +5586,7 @@ afterRender.settings = (main) => {
   bindCatalogSearch(main, 'qcSetSearch', async (_i, p) => {
     const inp = $('.qcSetSearch', main);
     inp.value = ''; inp.nextElementSibling.classList.add('hidden');
+    if (noStock(p)) return noStockToast(p);
     const ids = quickCountIds();
     if (ids.includes(p.id)) return toast(`${p.name} ya está en los sugeridos`);
     await saveQuickCountIds([...ids, p.id]);
@@ -5990,7 +6006,7 @@ async function runImport(plan, map, opts, fileName) {
       const rec = updatedRecord(u, map);
       if (rec) { pairs.push(['products', rec]); updated++; }
     }
-    if (opts.stock === 'all' && u.stock !== null) {
+    if (opts.stock === 'all' && u.stock !== null && !noStock(u.existing)) {
       const delta = r2(u.stock - stockOf(u.existing.id));
       if (delta) { pairs.push(movement(u.existing.id, delta, 'import', null, note)); movements++; }
     }
