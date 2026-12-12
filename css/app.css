@@ -941,3 +941,36 @@ button.sched-tag:hover { border-color: var(--c); }
 .ms-adj { display: flex; gap: 6px; margin-top: auto; }
 .ms-adj .msQty { flex: 1; min-width: 0; text-align: right; }
 @media (max-width: 700px) { .ms-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-height: none; } .ms-adj { flex-direction: column; } }
+
+/* Reportes: pestañas, periodo y gráfica de pastel */
+.rep-tabs { margin: 0 0 14px; overflow-x: auto; }
+.rep-tabs .tab { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.rep-dates input, .rep-head #rgSel { width: auto; }
+.rep-grid { align-items: start; }
+.pie-wrap details { margin: 0; }
+.rep-scroll { max-height: 420px; overflow: auto; }
+.p1 { --m: #257de0; } .p2 { --m: #f47230; } .p3 { --m: #00b894; } .p4 { --m: #f2a600; } .p5 { --m: #ee7fac; } .p6 { --m: #008a17; } .p7 { --m: #6a4ce2; } .p8 { --m: #ec4647; } .p0 { --m: #8a94a0; }
+.pie-wrap { display: flex; flex-direction: column; gap: 14px; }
+.pie { position: relative; width: 220px; max-width: 100%; margin: 4px auto 0; }
+.pie svg { display: block; width: 100%; overflow: visible; }
+.pie path { fill: var(--m); stroke: var(--card); stroke-width: 2; outline: none; }
+.pie path:hover, .pie path:focus-visible, .pie path.hover { filter: brightness(1.1); stroke: var(--text); }
+.pie text { fill: #0b0b0b; font-size: 12px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.pie text.p1, .pie text.p6, .pie text.p7 { fill: #fff; }
+.pie-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+.pie-center b { font-size: 1.05rem; }
+.pie-wrap .grow { min-width: 0; overflow-wrap: anywhere; }
+.pie-wrap summary.mrow { cursor: pointer; list-style: none; }
+.pie-wrap summary.mrow::-webkit-details-marker { display: none; }
+.pie-wrap summary.mrow::after { content: "▸"; color: var(--muted); }
+.pie-wrap details[open] > summary.mrow::after { content: "▾"; }
+.pie-detail { padding: 4px 0 8px 22px; }
+
+/* Productos en negativo */
+.neg-warn { background: #fee2e2; margin-bottom: 8px; }
+.neg-warn .ic { color: #b91c1c; }
+.neg-list { margin-top: 10px; }
+.neg-row { grid-template-columns: auto minmax(0, 1fr) 120px; }
+.neg-list details > .neg-row { margin-top: 8px; }
+.neg-list summary { cursor: pointer; padding: 8px 2px; }
+@media (max-width: 700px) { .neg-row { grid-template-columns: auto minmax(0, 1fr) 92px; } }

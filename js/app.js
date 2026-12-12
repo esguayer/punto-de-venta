@@ -101,6 +101,7 @@ const S = {
   cart: [], search: '', prodSearch: '', range: 'today', settings: {}, device: null,
   returns: [], returnsBySale: new Map(), appSettings: new Map(), salesSearch: '', salesRange: 'today', salesLimit: 100,
   customers: [], debtMoves: [], tortilla: [], counts: [], dayDate: '', balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1, shifts: [], schedWeek: '',
+  repTab: 'sales', repFrom: '', repTo: '', repOpen: new Set(),
   expenses: [], purchFilter: { q: '', sup: '', type: 'all' }, purchLimit: 100,
 };
 
@@ -157,6 +158,9 @@ const stockOf = (id) => S.stock.get(id) || 0;
 // Existencia baja: solo productos con control de existencia (algún movimiento) que estén en su mínimo o por debajo.
 // Los que nunca tuvieron movimientos (p. ej. "stock indefinido" en Mercado Pago) no cuentan.
 const isLow = (p) => p.active !== false && S.tracked.has(p.id) && stockOf(p.id) <= (Number(p.min_stock) || 0);
+// En negativo: se vendió más de lo que el sistema sabía que había. Los perecederos van aparte (perishNegatives): sus
+// compras pueden registrarse sin sumar inventario, así que bajan de cero aunque todo esté bien.
+const isNegative = (p) => p.active !== false && S.tracked.has(p.id) && stockOf(p.id) < 0;
 const product = (id) => S.products.find((x) => x.id === id);
 
 // ---------- fotos de productos ----------
@@ -1440,6 +1444,7 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
   const sug = quickCountIds();
   const ids = [...sug.filter((id) => !hidden.includes(id)), ...extra.filter((id) => !sug.includes(id) && product(id))];
   const admin = isAdmin();
+  const neg = negatives().filter((p) => !ids.includes(p.id));
   openModal(`<h2><i class="ic ic-clipboard"></i> Conteo rápido</h2>
     <p class="muted"><small>Cuenta lo que hay físicamente y escribe la cantidad. Al guardar, la existencia se ajusta a lo contado y la diferencia queda registrada. Deja vacío lo que no contaste.</small></p>
     ${ids.length ? `<div class="qc-list">${ids.map((id) => {
@@ -1455,6 +1460,7 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
       </div>`;
     }).join('')}</div>` : `<p class="muted">${hidden.length ? 'Quitaste los sugeridos de este conteo; volverán a aparecer la próxima vez.' : `No hay productos sugeridos.${admin ? ' Busca uno abajo y presiona <b>Agregar a sugeridos</b>.' : ' El administrador los elige.'}`}</p>`}
     <div class="qc-search">${catalogSearchBox(0, 'qcSearch', 'Contar otro producto: nombre, código de barras o SKU…')}${hasScanner() ? '<button type="button" class="btn icon" id="qcScan" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}</div>
+    ${neg.length ? `<p><button type="button" class="btn sm" id="qcNeg"><i class="ic ic-alert"></i> Agregar ${Math.min(NEG_BATCH, neg.length)} en negativo</button> <small class="muted">${neg.length} producto${neg.length === 1 ? '' : 's'} con existencia menor a cero</small></p>` : ''}
     <p class="muted"><small>La <b>✕</b> quita el producto solo de este conteo: la próxima vez vuelve a aparecer.${admin ? ' Los <b>sugeridos</b> aparecen siempre para todos los cajeros; para quitarlos de forma permanente ve a <b>Ajustes → Conteo rápido</b>.' : ''}</small></p>
     <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar ${sc('Esc')}</button><button class="btn primary" id="qcSave">Guardar conteo</button></div>`, { wide: true });
   const m = $('#modal');
@@ -1484,6 +1490,11 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
     inp?.focus(); inp?.select();
   };
   bindCatalogSearch(m, 'qcSearch', (_i, p) => addToCount(p, vals()));
+  $('#qcNeg', m)?.addEventListener('click', () => {
+    const add = neg.slice(0, NEG_BATCH).map((p) => p.id);
+    quickCountModal([...extra, ...add.filter((id) => !sug.includes(id))], vals(), hidden.filter((id) => !add.includes(id)));
+    $(`.qc-in[data-id="${add[0]}"]`)?.focus();
+  });
   $('#qcScan', m)?.addEventListener('click', () => {
     const v = vals(); // lo ya escrito se conserva al volver de la cámara
     scanCamera((code) => {
@@ -1510,30 +1521,91 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
     if (!filled.length) return toast('Escribe lo contado de al menos un producto', 'err');
     const bad = filled.find((i) => !Number.isFinite(parseFloat(i.value.replace(',', '.'))) || num(i.value) < 0);
     if (bad) { bad.focus(); return toast('Revisa las cantidades: deben ser números de 0 en adelante', 'err'); }
-    const batch = uuid();
-    const pairs = [];
-    const done = [];
-    for (const inp of filled) {
-      const p = product(inp.dataset.id);
-      const expected = r2(stockOf(p.id));
-      const counted = r2(num(inp.value));
-      const difference = r2(counted - expected);
-      const mv = difference !== 0 ? movement(p.id, difference, 'count', batch, `Conteo rápido: contado ${counted}, sistema ${expected}`) : null;
-      if (mv) pairs.push(mv);
-      const rec = { id: uuid(), batch_id: batch, product_id: p.id, product_name: p.name, unit: p.unit || 'pz', expected, counted, difference, movement_id: mv ? mv[1].id : null, session_id: S.session?.id || null, note: '', user_name: userName(), device_id: S.device.id };
-      pairs.push(['stock_counts', rec]);
-      done.push(rec);
-    }
-    closeModal();
-    await saveMany(pairs);
-    const off = done.filter((d) => d.difference !== 0);
-    openModal(`<div class="center"><div class="sale-done">${countSVG(currentTheme(), 'sale-done-art', !off.length)}</div>
-      <h2>Conteo guardado</h2><p>${off.length ? `${off.length} producto${off.length === 1 ? '' : 's'} con diferencia; la existencia ya se ajustó a lo contado.` : 'Todo cuadra con el sistema.'}</p></div>
-      <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Sistema</th><th class="r">Contado</th><th class="r">Diferencia</th></tr></thead>
-      <tbody>${done.map((d) => `<tr><td>${esc(d.product_name)}</td><td class="r">${qtyFmt(d.expected, d.unit)}</td><td class="r">${qtyFmt(d.counted, d.unit)}</td><td class="r">${diffHtml(d.difference, d.unit)}</td></tr>`).join('')}</tbody></table></div>
-      <div class="row end"><button class="btn primary" data-action="close">Listo ${sc('Enter')}</button></div>`);
-    $('#modal .btn.primary').focus();
+    await saveCounts(filled.map((i) => ({ p: product(i.dataset.id), counted: num(i.value) })), 'Conteo rápido');
   });
+}
+// Guarda lo contado ([{ p, counted }]): ajusta la existencia con un movimiento 'count' y deja el registro en stock_counts
+async function saveCounts(entries, title) {
+  const batch = uuid();
+  const pairs = [];
+  const done = [];
+  for (const { p, counted: c } of entries) {
+    const expected = r2(stockOf(p.id));
+    const counted = r2(c);
+    const difference = r2(counted - expected);
+    const mv = difference !== 0 ? movement(p.id, difference, 'count', batch, `${title}: contado ${counted}, sistema ${expected}`) : null;
+    if (mv) pairs.push(mv);
+    const rec = { id: uuid(), batch_id: batch, product_id: p.id, product_name: p.name, unit: p.unit || 'pz', expected, counted, difference, movement_id: mv ? mv[1].id : null, session_id: S.session?.id || null, note: '', user_name: userName(), device_id: S.device.id };
+    pairs.push(['stock_counts', rec]);
+    done.push(rec);
+  }
+  closeModal();
+  await saveMany(pairs);
+  const off = done.filter((d) => d.difference !== 0);
+  const left = negatives().length;
+  openModal(`<div class="center"><div class="sale-done">${countSVG(currentTheme(), 'sale-done-art', !off.length)}</div>
+    <h2>Conteo guardado</h2><p>${off.length ? `${off.length} producto${off.length === 1 ? '' : 's'} con diferencia; la existencia ya se ajustó a lo contado.` : 'Todo cuadra con el sistema.'}</p></div>
+    <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Sistema</th><th class="r">Contado</th><th class="r">Diferencia</th></tr></thead>
+    <tbody>${done.map((d) => `<tr><td>${esc(d.product_name)}</td><td class="r">${qtyFmt(d.expected, d.unit)}</td><td class="r">${qtyFmt(d.counted, d.unit)}</td><td class="r">${diffHtml(d.difference, d.unit)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="row gap end wrap">${left ? `<button class="btn" data-action="negatives">Quedan ${left} en negativo</button>` : ''}<button class="btn primary" data-action="close">Listo ${sc('Enter')}</button></div>`);
+  $('#modal .btn.primary').focus();
+}
+
+// ---------- PRODUCTOS EN NEGATIVO ----------
+// Una existencia menor a cero es un error de registro (nadie puede tener −5 piezas). Se listan del más vendido al menos
+// vendido, con la causa probable según sus movimientos, y se corrigen contando (igual que el conteo rápido).
+const NEG_BATCH = 5; // cuántos agrega de una vez el conteo rápido
+const bySold = () => { const sold = salesByProduct(30); return (a, b) => (sold.get(b.id) || 0) - (sold.get(a.id) || 0) || stockOf(a.id) - stockOf(b.id) || byName(a, b); };
+const negatives = () => S.products.filter((p) => isNegative(p) && !isPerishable(p)).sort(bySold());
+const perishNegatives = () => S.products.filter((p) => isNegative(p) && isPerishable(p)).sort(bySold());
+function negReason(types) {
+  if (types?.has('purchase') || types?.has('tortilla')) return 'Se vendió más de lo comprado: puede faltar una compra, o se compra por caja y se vende por pieza.';
+  if (types?.has('import') || types?.has('initial') || types?.has('adjust') || types?.has('count')) return 'Se acabó lo que había registrado y no se anotó ninguna compra.';
+  return 'Solo tiene ventas: nunca se anotó cuánto había.';
+}
+function negativesModal() {
+  const list = negatives();
+  const per = perishNegatives();
+  const sold = salesByProduct(30);
+  const types = new Map();
+  for (const m of S.movements) { if (!types.has(m.product_id)) types.set(m.product_id, new Set()); types.get(m.product_id).add(m.type); }
+  const row = (p, why) => { const src = imgSrc(p); return `<div class="qc-row neg-row" data-q="${esc(`${norm(p.name)} ${norm(p.sku)} ${codesOf(p).join(' ')}`)}">
+      ${src ? `<img class="thumb" src="${esc(src)}" alt="" loading="lazy">` : '<span class="thumb empty"></span>'}
+      <div class="qc-name"><b>${esc(p.name)}</b><br><small>Sistema: <b class="neg">${qtyFmt(stockOf(p.id), p.unit)}</b> · vendidos en 30 días: ${qtyFmt(sold.get(p.id) || 0, p.unit)}</small>${why ? `<br><small class="muted">${why}</small>` : ''}</div>
+      <label class="qc-count">Hay en tienda<input class="num ng-in" data-id="${p.id}" inputmode="decimal" placeholder="—" aria-label="Cuánto hay de ${esc(p.name)}"></label></div>`; };
+  openModal(`<h2><i class="ic ic-alert"></i> Productos en negativo <small class="muted">(${list.length})</small></h2>
+    <p class="muted"><small>Cuenta los que puedas y deja vacíos los demás: al guardar, la existencia queda en lo que contaste. Primero están los que más se venden.</small></p>
+    ${list.length || per.length ? '<input id="ngFind" type="search" placeholder="Buscar o escanear en esta lista…" aria-label="Buscar en esta lista">' : ''}
+    <div class="qc-list neg-list">${list.map((p) => row(p, negReason(types.get(p.id)))).join('') || '<p class="muted">Ningún producto está en negativo.</p>'}
+      ${per.length ? `<details id="ngPer"><summary>Perecederos y a granel en negativo (${per.length})</summary><p class="muted"><small>Es normal que aparezcan aquí: sus compras se pueden registrar sin sumar inventario. Cuéntalos solo si quieres llevar su existencia.</small></p>${per.map((p) => row(p, '')).join('')}</details>` : ''}
+      <p class="muted hidden" id="ngNone">Ningún producto de esta lista coincide.</p></div>
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button>${list.length || per.length ? '<button class="btn primary" id="ngSave">Guardar conteo</button>' : ''}</div>`, { wide: true });
+  const m = $('#modal');
+  const visible = () => $$('.ng-in', m).filter((i) => i.offsetParent);
+  const find = $('#ngFind', m);
+  const filter = () => {
+    const q = norm(find.value.trim());
+    let n = 0;
+    $$('.neg-row', m).forEach((r) => { const ok = !q || r.dataset.q.includes(q); r.classList.toggle('hidden', !ok); if (ok) n++; });
+    if (q && $('#ngPer', m)) $('#ngPer', m).open = true;
+    $('#ngNone', m).classList.toggle('hidden', !!n || !q);
+  };
+  find?.addEventListener('input', filter);
+  find?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); filter(); visible()[0]?.focus(); } });
+  // Enter pasa al siguiente; no guarda solo, para no cerrar la lista a medias
+  $$('.ng-in', m).forEach((inp) => inp.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); e.stopPropagation();
+    const v = visible(); (v[v.indexOf(inp) + 1] || $('#ngSave', m)).focus();
+  }));
+  $('#ngSave', m)?.addEventListener('click', async () => {
+    const filled = $$('.ng-in', m).filter((i) => i.value.trim() !== '');
+    if (!filled.length) return toast('Escribe lo contado de al menos un producto', 'err');
+    const bad = filled.find((i) => !/^(\d+[.,]?\d*|[.,]\d+)$/.test(i.value.trim()));
+    if (bad) { find.value = ''; filter(); if ($('#ngPer', m)?.contains(bad)) $('#ngPer', m).open = true; bad.focus(); return toast('Revisa las cantidades: deben ser números de 0 en adelante', 'err'); }
+    await saveCounts(filled.map((i) => ({ p: product(i.dataset.id), counted: num(i.value) })), 'Productos en negativo');
+  });
+  if (isDesktop()) $('.ng-in', m)?.focus();
 }
 
 // ---------- DEUDAS Y ENVASES ----------
@@ -2330,6 +2402,7 @@ const STOCK_FILTERS = [
   ['in', 'Con existencia'],
   ['low', 'Existencia baja'],
   ['out', 'Agotados (0 o menos)'],
+  ['neg', 'En negativo'],
   ['untracked', 'Sin control de existencia'],
 ];
 const stockFilter = (p, f) => {
@@ -2340,6 +2413,7 @@ const stockFilter = (p, f) => {
   const st = stockOf(p.id);
   if (f === 'in') return st > 0;
   if (f === 'out') return st <= 0;
+  if (f === 'neg') return st < 0;
   if (f === 'low') return isLow(p);
   return true;
 };
@@ -2382,6 +2456,7 @@ function viewProducts() {
   const sf = S.prodStock || 'all';
   const cats = [...new Set(S.products.map((p) => p.category || ''))].sort((a, b) => (a ? (b ? a.localeCompare(b, 'es') : -1) : 1));
   const low = S.products.filter(isLow).length;
+  const neg = negatives().length;
   return `<div class="page">
     <div class="page-head"><h2>Productos <small class="muted">(${S.products.length})</small></h2>
       <div class="row gap wrap">
@@ -2390,6 +2465,7 @@ function viewProducts() {
         ${isAdmin() ? '<button class="btn" data-action="categories"><i class="ic ic-tag"></i> Categorías</button>' : ''}
         ${!low && !missingSaved().length && can('stock_adjust') ? '<button class="btn" data-action="missing-list"><i class="ic ic-clipboard"></i> Lista de faltantes</button>' : ''}
         ${can('products_edit') ? '<button class="btn primary" data-action="product-new">+ Nuevo producto</button>' : ''}</div></div>
+    ${neg ? `<div class="warn neg-warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> <b>${neg} producto${neg === 1 ? '' : 's'} en negativo.</b> Se vendió más de lo que estaba registrado; cuéntalos para corregirlos.</span><button class="btn sm" data-action="negatives">Revisar</button></div>` : ''}
     ${low || missingSaved().length ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> ${low ? `${low} producto(s) con existencia baja.` : `${missingSaved().length} producto(s) en la lista de faltantes.`}</span><button class="btn sm" data-action="missing-list"><i class="ic ic-clipboard"></i> Lista de faltantes (${missingRows().length})</button></div>` : ''}
     ${!S.products.length && can('import_products') ? '<p class="warn">¿Ya tienes tu inventario en Excel (por ejemplo, exportado de Mercado Pago)? Usa <b><i class="ic ic-import"></i> Importar desde Excel</b>.</p>' : ''}
     <div class="prod-filters">
@@ -4723,7 +4799,59 @@ function rangeStart(r) {
   return d.toISOString();
 }
 
+// Periodo de Reportes: [inicio, fin) en milisegundos, en hora local. 'custom' usa S.repFrom / S.repTo (AAAA-MM-DD).
+const REP_RANGES = [['today', 'Hoy'], ['7d', 'Últimos 7 días'], ['30d', 'Últimos 30 días'], ['month', 'Este mes'], ['lastmonth', 'Mes pasado'], ['custom', 'Elegir fechas…']];
+function reportRange() {
+  const n = new Date();
+  if (S.range === 'lastmonth') return [new Date(n.getFullYear(), n.getMonth() - 1, 1).getTime(), new Date(n.getFullYear(), n.getMonth(), 1).getTime()];
+  if (S.range === 'custom') return [dayRange(S.repFrom)[0], dayRange(S.repTo)[1]];
+  return [Date.parse(rangeStart(S.range)), new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1).getTime()];
+}
+const rangeLabel = () => (S.range === 'custom' ? `${dayFmt(S.repFrom)} a ${dayFmt(S.repTo)}` : REP_RANGES.find(([v]) => v === S.range)[1]);
+
 // ---------- gráficas de Reportes ----------
+// Pastel: las PIE_MAX partes más grandes llevan color (orden validado para daltonismo) y las demás se juntan en gris.
+// Debajo va la lista completa con importe y porcentaje; si el renglón trae detalle, se abre al tocarlo.
+// rows: [{ key, label, amount, sub, detail }]
+const PIE_MAX = 7;
+const PIE_LIST = 12;
+const pctText = (f) => (f > 0 && f < 0.01 ? '<1%' : f < 1 && f > 0.99 ? '>99%' : `${Math.round(f * 100)}%`);
+function pieHtml(id, rows, { title, empty }) {
+  const list = rows.map((x) => ({ ...x, amount: r2(x.amount) })).filter((x) => x.amount > 0).sort((a, b) => b.amount - a.amount);
+  const total = r2(list.reduce((t, x) => t + x.amount, 0));
+  if (!total) return `<p class="muted">${empty}</p>`;
+  const top = list.length > PIE_MAX + 1 ? PIE_MAX : list.length; // nunca se junta una sola parte
+  const parts = list.slice(0, top).map((x, i) => ({ label: x.label, amount: x.amount, cls: `p${i + 1}` }));
+  const rest = list.slice(top);
+  if (rest.length) parts.push({ label: `Los demás (${rest.length})`, amount: r2(rest.reduce((t, x) => t + x.amount, 0)), cls: 'p0' });
+  const R = 98, r = 54;
+  const at = (a, q) => `${(100 + q * Math.sin(a)).toFixed(2)} ${(100 - q * Math.cos(a)).toFixed(2)}`;
+  let acc = 0;
+  const slices = parts.map((x) => {
+    const f = x.amount / total;
+    const a0 = acc * 2 * Math.PI; acc += f; const a1 = acc * 2 * Math.PI;
+    const big = f > 0.5 ? 1 : 0;
+    const d = parts.length === 1
+      ? `M${at(0, R)}A${R} ${R} 0 1 1 ${at(Math.PI, R)}A${R} ${R} 0 1 1 ${at(0, R)}ZM${at(0, r)}A${r} ${r} 0 1 0 ${at(Math.PI, r)}A${r} ${r} 0 1 0 ${at(0, r)}Z`
+      : `M${at(a0, R)}A${R} ${R} 0 ${big} 1 ${at(a1, R)}L${at(a1, r)}A${r} ${r} 0 ${big} 0 ${at(a0, r)}Z`;
+    const [tx, ty] = at((a0 + a1) / 2, (R + r) / 2).split(' ');
+    return {
+      path: `<path class="${x.cls}" d="${d}" tabindex="0" role="img" data-tip="${esc(`${x.label.replaceAll('|', '/')}|${fmt(x.amount)}|${pctText(f)} del total`)}" aria-label="${esc(`${x.label}: ${fmt(x.amount)}, ${pctText(f)}`)}"/>`,
+      text: f >= 0.07 ? `<text class="${x.cls}" x="${tx}" y="${ty}" aria-hidden="true">${esc(pctText(f))}</text>` : '',
+    };
+  });
+  const row = (x, i) => {
+    const head = `<span class="mkey ${i < top ? `p${i + 1}` : 'p0'}"></span><span class="grow">${esc(x.label)}${x.sub ? ` <small class="muted">${esc(x.sub)}</small>` : ''}</span><small class="muted mrow-pct">${esc(pctText(x.amount / total))}</small><b class="r mrow-amt">${fmt(x.amount)}</b>`;
+    const k = `${id}:${x.key}`;
+    return x.detail ? `<details data-rep="${esc(k)}" ${S.repOpen.has(k) ? 'open' : ''}><summary class="mrow">${head}</summary><div class="pie-detail">${x.detail}</div></details>` : `<div class="mrow">${head}</div>`;
+  };
+  const more = `${id}:+`;
+  return `<div class="pie-wrap"><div class="pie">
+      <svg viewBox="0 0 200 200" role="group" aria-label="${esc(title)}">${slices.map((x) => x.path).join('')}${slices.map((x) => x.text).join('')}</svg>
+      <div class="pie-center"><small class="muted">Total</small><b>${moneyShort(total)}</b></div><div class="chart-tip hidden"></div></div>
+    <div class="mlegend">${list.slice(0, PIE_LIST).map(row).join('')}
+      ${list.length > PIE_LIST ? `<details data-rep="${more}" ${S.repOpen.has(more) ? 'open' : ''}><summary class="mrow muted">Ver ${list.length - PIE_LIST} más</summary>${list.slice(PIE_LIST).map((x, i) => row(x, i + PIE_LIST)).join('')}</details>` : ''}</div></div>`;
+}
 // Clave de día en hora local (las ventas se guardan en UTC)
 const dayKey = (d) => { const x = new Date(d); return `${x.getFullYear()}-${x.getMonth() + 1}-${x.getDate()}`; };
 const DOW = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
@@ -4798,7 +4926,7 @@ function methodChartHtml(ok, byMethod) {
 }
 // Tooltip de las gráficas (al pasar el mouse o con el foco del teclado). Textos con textContent.
 function bindChartTips(main) {
-  for (const box of $$('.wk-plot, .mbar', main)) {
+  for (const box of $$('.wk-plot, .mbar, .pie', main)) {
     const tip = $('.chart-tip', box);
     const show = (el) => {
       const [t, v, sub] = el.dataset.tip.split('|');
@@ -4811,6 +4939,7 @@ function bindChartTips(main) {
       const r = el.getBoundingClientRect(); const br = box.getBoundingClientRect();
       const x = Math.min(Math.max(r.left - br.left + r.width / 2, 70), br.width - 70);
       tip.style.left = `${x}px`;
+      if (box.classList.contains('pie')) tip.style.top = `${r.top - br.top + r.height / 2 - 8}px`;
       el.classList.add('hover');
     };
     const hide = (el) => { tip.classList.add('hidden'); el.classList.remove('hover'); };
@@ -4823,10 +4952,28 @@ function bindChartTips(main) {
   }
 }
 function viewReports() {
-  const since = rangeStart(S.range);
-  const sales = S.sales.filter((s) => s.created_at >= since);
+  const tabs = [['sales', 'Ventas', 'tag'], ...(can('purchases') ? [['spend', 'Gastos y compras', 'wallet']] : []), ['stock', 'Inventario', 'box']];
+  const tab = tabs.some(([k]) => k === S.repTab) ? S.repTab : 'sales';
+  const body = { sales: repSales, spend: repSpend, stock: repStock }[tab]();
+  return `<div class="page">
+    <div class="page-head"><h2>Reportes</h2>
+      <div class="row gap wrap rep-head"><select id="rgSel" aria-label="Periodo">${REP_RANGES.map(([v, l]) => `<option value="${v}" ${S.range === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      ${S.range === 'custom' ? `<span class="row gap rep-dates"><input type="date" id="rgFrom" aria-label="Desde" value="${S.repFrom}" max="${ymd(new Date())}"><span class="muted">a</span><input type="date" id="rgTo" aria-label="Hasta" value="${S.repTo}" max="${ymd(new Date())}"></span>` : ''}
+      ${isAdmin() ? '<button class="btn primary" data-action="day-go"><i class="ic ic-calendar"></i> Resumen por día</button>' : ''}${tab === 'stock' ? '' : `<button class="btn" data-action="${tab === 'spend' ? 'export-spend' : 'export-sales'}">Exportar CSV</button>`}<button class="btn" data-action="cash-go"><i class="ic ic-wallet"></i> Caja y cortes</button></div></div>
+    <div class="tabs rep-tabs">${tabs.map(([k, l, ic]) => `<button class="tab ${k === tab ? 'active' : ''}" data-action="rep-tab" data-tab="${k}"><i class="ic ic-${ic}"></i> ${l}</button>`).join('')}</div>
+    ${body}</div>`;
+}
+// Ventas y devoluciones del periodo elegido
+function periodSales() {
+  const [a, b] = reportRange();
+  const inR = (x) => { const t = Date.parse(x.created_at); return t >= a && t < b; };
+  const sales = S.sales.filter(inR);
   const ok = sales.filter((s) => s.status === 'completed');
-  const rets = S.returns.filter((r) => r.created_at >= since);
+  const rets = S.returns.filter(inR);
+  return { sales, ok, rets, net: r2(ok.reduce((s, x) => s + Number(x.total), 0) - rets.reduce((s, r) => s + Number(r.amount), 0)) };
+}
+function repSales() {
+  const { sales, ok, rets } = periodSales();
   const retTotal = r2(rets.reduce((s, r) => s + Number(r.amount), 0));
   const total = r2(ok.reduce((s, x) => s + Number(x.total), 0) - retTotal);
   const byMethod = {};
@@ -4834,45 +4981,141 @@ function viewReports() {
   const bySeller = {};
   for (const s of ok) { const k = s.seller || 'Sin usuario'; bySeller[k] = bySeller[k] || { n: 0, total: 0 }; bySeller[k].n++; bySeller[k].total = r2(bySeller[k].total + Number(s.total)); }
   const prodAgg = new Map();
+  const byId = new Map(S.products.map((p) => [p.id, p]));
+  const catAgg = new Map();
+  let noCost = 0; // lo vendido de productos sin costo capturado: la utilidad lo cuenta como ganancia completa
+  const addCat = (i, sign) => {
+    const p = byId.get(i.product_id);
+    const k = p ? String(p.category || '').trim() || 'Sin categoría' : 'Monto libre y otros';
+    const amt = sign * i.qty * i.price;
+    catAgg.set(k, (catAgg.get(k) || 0) + amt);
+    if (!(Number(p?.cost) > 0)) noCost += amt;
+  };
   let costTotal = 0;
   for (const s of ok) for (const i of s.items) {
     const k = i.product_id || i.name;
     const a = prodAgg.get(k) || { name: i.name, qty: 0, amount: 0 };
     a.qty += Number(i.qty); a.amount += i.qty * i.price; prodAgg.set(k, a);
+    addCat(i, 1);
     costTotal += i.qty * (Number(product(i.product_id)?.cost) || 0);
   }
   for (const r of rets) for (const i of r.items) {
     const a = prodAgg.get(i.product_id || i.name);
     if (a) { a.qty -= Number(i.qty); a.amount -= i.qty * i.price; }
+    addCat(i, -1);
     costTotal -= i.qty * (Number(product(i.product_id)?.cost) || 0);
   }
   for (const r of rets) byMethod[r.refund_method] = r2((byMethod[r.refund_method] || 0) - Number(r.amount));
   const top = [...prodAgg.values()].sort((a, b) => b.amount - a.amount).slice(0, 15);
-  const low = S.products.filter(isLow);
-  const invValue = r2(S.products.reduce((s, p) => s + Math.max(0, stockOf(p.id)) * (Number(p.cost) || 0), 0));
-  return `<div class="page">
-    <div class="page-head"><h2>Reportes</h2>
-      <div class="row gap wrap"><select id="rgSel">${[['today', 'Hoy'], ['7d', 'Últimos 7 días'], ['30d', 'Últimos 30 días'], ['month', 'Este mes']].map(([v, l]) => `<option value="${v}" ${S.range === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      ${isAdmin() ? '<button class="btn primary" data-action="day-go"><i class="ic ic-calendar"></i> Resumen por día</button>' : ''}<button class="btn" data-action="export-sales">Exportar CSV</button><button class="btn" data-action="cash-go"><i class="ic ic-wallet"></i> Caja y cortes</button></div></div>
+  return `
     <div class="stats">
       <div class="stat"><span>Ventas${retTotal ? ' (netas)' : ''}</span><b>${fmt(total)}</b>${retTotal ? `<small class="muted">devoluciones −${fmt(retTotal)}</small>` : ''}</div>
       <div class="stat"><span>Tickets</span><b>${ok.length}</b></div>
       <div class="stat"><span>Ticket promedio</span><b>${fmt(ok.length ? total / ok.length : 0)}</b></div>
-      ${can('see_costs') ? `<div class="stat"><span>Utilidad bruta (aprox.)</span><b>${fmt(total - costTotal)}</b></div>
-      <div class="stat"><span>Valor del inventario</span><b>${fmt(invValue)}</b></div>` : ''}
+      ${can('see_costs') ? `<div class="stat"><span>Utilidad bruta (aprox.)</span><b>${fmt(total - costTotal)}</b>${noCost > 0.5 ? `<small class="muted">Sale más alta de lo real: ${fmt(noCost)} se vendieron de productos sin costo capturado</small>` : ''}</div>` : ''}
     </div>
     <div class="chart-row">
       <section class="card"><h3>Ventas de los últimos 7 días</h3><p class="muted chart-sub">Hoy comparado con los 6 días anteriores · importe neto</p>${weekChartHtml()}</section>
-      <section class="card"><h3>Ventas por método de pago</h3><p class="muted chart-sub">${{ today: 'Hoy', '7d': 'Últimos 7 días', '30d': 'Últimos 30 días', month: 'Este mes' }[S.range]} · número de ventas</p>${methodChartHtml(ok, byMethod)}</section>
+      <section class="card"><h3>Ventas por método de pago</h3><p class="muted chart-sub">${rangeLabel()} · número de ventas</p>${methodChartHtml(ok, byMethod)}</section>
     </div>
-    <div class="grid2">
+    <div class="grid2 rep-grid">
+      <section class="card"><h3>Ventas por categoría</h3><p class="muted chart-sub">${rangeLabel()} · menos devoluciones</p>${pieHtml('cat', [...catAgg].map(([k, amount]) => ({ key: k, label: k, amount })), { title: 'Ventas por categoría', empty: 'Sin ventas en este periodo.' })}</section>
       <section class="card"><h3>Por cajero</h3><table class="table compact">${Object.entries(bySeller).sort((a, b) => b[1].total - a[1].total).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="r">${v.n} ventas</td><td class="r">${fmt(v.total)}</td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
       <section class="card"><h3>Productos más vendidos</h3><table class="table compact">${top.map((t) => `<tr><td>${esc(t.name)}</td><td class="r">${r2(t.qty)}</td><td class="r">${fmt(t.amount)}</td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
-      <section class="card"><h3>Existencia baja</h3><table class="table compact">${low.map((p) => `<tr><td>${esc(p.name)}</td><td class="r low">${stockOf(p.id)} / mín ${p.min_stock || 0}</td></tr>`).join('') || '<tr><td class="muted">Todo en orden</td></tr>'}</table></section>
       <section class="card"><h3>Últimas ventas <button class="btn sm ghost" data-action="sales-go">Ver todas</button></h3><table class="table compact">${sales.slice(0, 30).map((s) => `<tr class="${s.status === 'cancelled' ? 'inactive' : ''}"><td>${esc(s.folio)}<br><small class="muted">${dateTime(s.created_at)}</small></td><td>${payChips(s)}</td><td class="r">${fmt(s.total)}</td><td class="r"><button class="btn sm" data-action="sale-open" data-id="${s.id}">Ver</button></td></tr>`).join('') || '<tr><td class="muted">Sin ventas</td></tr>'}</table></section>
-    </div></div>`;
+    </div>`;
 }
-afterRender.reports = (main) => { $('#rgSel', main).addEventListener('change', (e) => { S.range = e.target.value; render(); }); bindChartTips(main); };
+
+// Gastos y compras del periodo: los gastos cuentan por su fecha y las compras el día en que se recibieron
+function periodSpend() {
+  const [a, b] = reportRange();
+  const from = ymd(new Date(a)), to = ymd(new Date(b - 1));
+  return {
+    exps: S.expenses.filter((e) => e.expense_date >= from && e.expense_date <= to).sort((x, y) => expenseTime(y) - expenseTime(x)),
+    buys: S.pos.filter((o) => { const t = Date.parse(o.received_at || ''); return o.status === 'received' && t >= a && t < b; }).sort((x, y) => Date.parse(y.received_at) - Date.parse(x.received_at)),
+  };
+}
+// Junta por nombre (sin distinguir mayúsculas ni acentos) y deja el detalle de cada grupo
+const DETAIL_MAX = 50;
+function spendGroups(list, nameOf, amountOf, rowOf, unit) {
+  const g = new Map();
+  for (const x of list) {
+    const label = String(nameOf(x) || '').trim();
+    const k = norm(label);
+    if (!g.has(k)) g.set(k, { key: k, label, amount: 0, items: [] });
+    const r = g.get(k); r.amount += num(amountOf(x)); r.items.push(x);
+  }
+  return [...g.values()].map((r) => ({
+    ...r,
+    sub: `${r.items.length} ${unit}${r.items.length === 1 ? '' : 's'}`,
+    detail: `<table class="table compact">${r.items.slice(0, DETAIL_MAX).map(rowOf).join('')}</table>${r.items.length > DETAIL_MAX ? `<p class="muted"><small>Se muestran los ${DETAIL_MAX} más recientes; todos están en <b>Compras y Gastos</b>.</small></p>` : ''}`,
+  }));
+}
+function repSpend() {
+  const { exps, buys } = periodSpend();
+  const { net } = periodSales();
+  const expT = r2(exps.reduce((t, e) => t + num(e.amount), 0));
+  const buyT = r2(buys.reduce((t, o) => t + num(o.total), 0));
+  const left = r2(net - expT - buyT);
+  const byCat = spendGroups(exps, (e) => e.category || 'Sin categoría', (e) => e.amount, (e) => `<tr><td><small>${esc(dayFmt(e.expense_date))}</small></td><td>${esc(e.description || e.category || '')}${e.supplier_name ? `<br><small class="muted">${esc(e.supplier_name)}</small>` : ''}</td><td class="r">${fmt(e.amount)}</td><td class="r"><button class="btn sm" data-action="exp-open" data-id="${e.id}">Ver</button></td></tr>`, 'gasto');
+  const bySup = spendGroups(buys, (o) => S.suppliers.find((x) => x.id === o.supplier_id)?.name || o.supplier_name || 'Sin proveedor', (o) => o.total, (o) => `<tr><td><small>${esc(dayFmt(ymd(new Date(o.received_at))))}</small></td><td>${esc(o.folio)}</td><td class="r">${fmt(o.total)}</td><td class="r"><button class="btn sm" data-action="po-open" data-id="${o.id}">Ver</button></td></tr>`, 'compra');
+  const all = [...byCat.map((x) => ({ key: `g${x.key}`, label: x.label, amount: x.amount, sub: 'gasto' })), { key: 'merc', label: 'Mercancía', amount: buyT, sub: `${buys.length} compra${buys.length === 1 ? '' : 's'}` }];
+  return `<div class="stats">
+      <div class="stat"><span>Ventas netas</span><b>${fmt(net)}</b></div>
+      <div class="stat"><span>Compras de mercancía</span><b>${fmt(buyT)}</b><small class="muted">${buys.length} recibida${buys.length === 1 ? '' : 's'}</small></div>
+      <div class="stat"><span>Gastos</span><b>${fmt(expT)}</b><small class="muted">${exps.length} registrado${exps.length === 1 ? '' : 's'}</small></div>
+      <div class="stat"><span>Ventas menos compras y gastos</span><b class="${left < 0 ? 'neg' : ''}">${left < 0 ? '−' : ''}${fmt(Math.abs(left))}</b><small class="muted">No es la utilidad: parte de la mercancía sigue en la tienda</small></div>
+    </div>
+    <div class="grid2 rep-grid">
+      <section class="card"><h3>Gastos por categoría</h3><p class="muted chart-sub">${rangeLabel()} · toca una categoría para ver sus gastos</p>${pieHtml('exp', byCat, { title: 'Gastos por categoría', empty: 'No hay gastos registrados en este periodo. Se anotan en <b>Compras y Gastos → + Gasto</b>.' })}</section>
+      <section class="card"><h3>Compras por proveedor</h3><p class="muted chart-sub">${rangeLabel()} · mercancía recibida · toca un proveedor para ver sus compras</p>${pieHtml('sup', bySup, { title: 'Compras por proveedor', empty: 'No se recibieron compras en este periodo.' })}</section>
+      <section class="card"><h3>En qué se fue el dinero</h3><p class="muted chart-sub">${rangeLabel()} · mercancía y gastos juntos</p>${pieHtml('all', all, { title: 'En qué se fue el dinero', empty: 'Sin compras ni gastos en este periodo.' })}</section>
+    </div>`;
+}
+function repStock() {
+  const [a, b] = reportRange();
+  const act = S.products.filter((p) => p.active !== false);
+  const neg = negatives();
+  const per = perishNegatives().length;
+  const untracked = act.filter((p) => !S.tracked.has(p.id)).length;
+  const low = act.filter((p) => isLow(p) && stockOf(p.id) >= 0);
+  const noCost = act.filter((p) => !(Number(p.cost) > 0)).length;
+  const invValue = r2(S.products.reduce((s, p) => s + Math.max(0, stockOf(p.id)) * (Number(p.cost) || 0), 0));
+  const counts = S.counts.filter((c) => { const t = Date.parse(c.created_at); return t >= a && t < b; });
+  const off = counts.filter((c) => Number(c.difference) !== 0);
+  const good = counts.length - off.length;
+  return `<div class="stats">
+      <div class="stat"><span>En negativo</span><b class="${neg.length ? 'neg' : ''}">${neg.length}</b>${per ? `<small class="muted">y ${per} perecedero${per === 1 ? '' : 's'} o a granel</small>` : ''}</div>
+      <div class="stat"><span>Sin control de existencia</span><b>${untracked}</b><small class="muted">de ${act.length} activos · <a href="#" data-action="rep-untracked">ver</a></small></div>
+      <div class="stat"><span>Conteos que cuadraron</span><b>${counts.length ? esc(pctText(good / counts.length)) : '—'}</b><small class="muted">${counts.length ? `${good} de ${counts.length}` : 'sin conteos'} · ${rangeLabel().toLowerCase()}</small></div>
+      ${can('see_costs') ? `<div class="stat"><span>Valor del inventario</span><b>${fmt(invValue)}</b>${noCost ? `<small class="muted">No incluye ${noCost} productos sin costo capturado</small>` : ''}</div>` : ''}
+    </div>
+    <div class="grid2 rep-grid">
+      <section class="card"><h3 class="row gap">En negativo ${neg.length ? '<button class="btn sm" data-action="negatives">Revisar y contar</button>' : ''}</h3>
+        <p class="muted chart-sub">Los más vendidos primero</p>
+        <table class="table compact">${neg.slice(0, 15).map((p) => `<tr><td>${esc(p.name)}</td><td class="r low">${qtyFmt(stockOf(p.id), p.unit)}</td></tr>`).join('') || '<tr><td class="muted">Ninguno</td></tr>'}</table>${neg.length > 15 ? `<p class="muted"><small>y ${neg.length - 15} más</small></p>` : ''}</section>
+      <section class="card"><h3>Existencia baja</h3><p class="muted chart-sub">En su mínimo o por debajo, sin contar los negativos</p><div class="rep-scroll"><table class="table compact">${low.map((p) => `<tr><td>${esc(p.name)}</td><td class="r low">${stockOf(p.id)} / mín ${p.min_stock || 0}</td></tr>`).join('') || '<tr><td class="muted">Todo en orden</td></tr>'}</table></div></section>
+      <section class="card"><h3>Diferencias encontradas al contar</h3><p class="muted chart-sub">${rangeLabel()}${off.length > 30 ? ' · las 30 más recientes' : ''}</p>
+        ${off.length ? `<div class="table-wrap rep-scroll"><table class="table compact"><thead><tr><th>Fecha</th><th>Producto</th><th class="r">Sistema</th><th class="r">Contado</th><th class="r">Diferencia</th></tr></thead><tbody>${off.slice(0, 30).map((c) => `<tr><td><small>${dateTime(c.created_at)}<br>${esc(c.user_name || '')}</small></td><td>${esc(c.product_name || product(c.product_id)?.name || '')}</td><td class="r">${qtyFmt(c.expected, c.unit)}</td><td class="r">${qtyFmt(c.counted, c.unit)}</td><td class="r">${diffHtml(r2(c.difference), c.unit)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Sin diferencias en este periodo.</p>'}</section>
+    </div>`;
+}
+afterRender.reports = (main) => {
+  $('#rgSel', main).addEventListener('change', (e) => {
+    if (e.target.value === 'custom') { const [a, b] = reportRange(); S.repFrom = ymd(new Date(a)); S.repTo = ymd(new Date(b - 1)); } // parte del periodo que se estaba viendo
+    S.range = e.target.value; render();
+  });
+  const setDate = (key) => (e) => {
+    if (!e.target.value) return;
+    S[key] = e.target.value;
+    if (S.repFrom > S.repTo) S[key === 'repFrom' ? 'repTo' : 'repFrom'] = e.target.value;
+    render();
+  };
+  $('#rgFrom', main)?.addEventListener('change', setDate('repFrom'));
+  $('#rgTo', main)?.addEventListener('change', setDate('repTo'));
+  // Lo que se abrió sigue abierto cuando la pantalla se redibuja al sincronizar
+  $$('[data-rep]', main).forEach((d) => d.addEventListener('toggle', () => { if (d.open) S.repOpen.add(d.dataset.rep); else S.repOpen.delete(d.dataset.rep); }));
+  bindChartTips(main);
+};
 
 // ---------- RESUMEN POR DÍA (solo administrador) ----------
 // Todo lo que pasó en un día: cajas abiertas y cerradas (fondo de apertura y efectivo de cierre), ventas,
@@ -5049,12 +5292,21 @@ function download(name, content, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 function exportSalesCSV() {
-  const since = rangeStart(S.range);
+  const { sales, rets } = periodSales();
   const rows = [['folio', 'fecha', 'estado', 'metodo', 'producto', 'cantidad', 'precio', 'importe']];
-  for (const s of S.sales.filter((x) => x.created_at >= since)) for (const i of s.items) rows.push([s.folio, s.created_at, s.status, payLabel(s), i.name, i.qty, i.price, r2(i.qty * i.price)]);
-  for (const r of S.returns.filter((x) => x.created_at >= since)) for (const i of r.items) rows.push([`${r.folio} (venta ${r.sale_folio})`, r.created_at, 'devolucion', PAY[r.refund_method], i.name, -i.qty, i.price, -r2(i.qty * i.price)]);
+  for (const s of sales) for (const i of s.items) rows.push([s.folio, s.created_at, s.status, payLabel(s), i.name, i.qty, i.price, r2(i.qty * i.price)]);
+  for (const r of rets) for (const i of r.items) rows.push([`${r.folio} (venta ${r.sale_folio})`, r.created_at, 'devolucion', PAY[r.refund_method], i.name, -i.qty, i.price, -r2(i.qty * i.price)]);
+  downloadCSV('ventas', rows);
+}
+function exportSpendCSV() {
+  const { exps, buys } = periodSpend();
+  downloadCSV('gastos-y-compras', [['tipo', 'folio', 'fecha', 'categoria', 'proveedor', 'concepto', 'forma de pago', 'importe', 'pagado de caja'],
+    ...exps.map((e) => ['Gasto', e.folio, e.expense_date, e.category, e.supplier_name, e.description, EXP_PAY[e.payment_method] || e.payment_method, r2(e.amount), r2(e.cash_paid)]),
+    ...buys.map((o) => ['Compra', o.folio, ymd(new Date(o.received_at)), 'Mercancía', o.supplier_name, o.notes, '', r2(o.total), r2(o.cash_paid)])]);
+}
+function downloadCSV(name, rows) {
   const csv = rows.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-  download(`ventas-${S.range}.csv`, `﻿${csv}`, 'text/csv');
+  download(`${name}-${S.range === 'custom' ? `${S.repFrom}-a-${S.repTo}` : S.range}.csv`, `﻿${csv}`, 'text/csv');
 }
 
 // ---------- TEMAS DE TEMPORADA ----------
@@ -5884,6 +6136,10 @@ const actions = {
   'shift-edit': (el) => shiftModal(el.dataset.id || '', el.dataset.day),
   'shift-color': (el) => shiftColorModal(el.dataset.key, el.dataset.name),
   'missing-list': () => missingModal(),
+  'negatives': () => negativesModal(),
+  'rep-tab': (el) => { S.repTab = el.dataset.tab; render(); },
+  'rep-untracked': () => { S.view = 'products'; S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'untracked'; S.prodLimit = 0; render(); window.scrollTo(0, 0); },
+  'export-spend': guard('purchases', () => exportSpendCSV()),
   'calculator': () => calculatorModal(),
   'sched-copy': () => copyPrevWeek(),
   'go-settings': () => { S.view = 'settings'; closeModal(); render(); window.scrollTo(0, 0); },
@@ -5904,7 +6160,7 @@ const actions = {
 // búsqueda de Vender o de Productos. Devuelve true si había algo escrito.
 // Búsquedas que, mientras tienen el cursor, solo actualizan su lista al llegar datos de la nube
 const SEARCH_LISTS = { sellSearch: () => updateSellResults(), prodSearch: () => updateProductList(), cuSearch: () => updateCustomerList() };
-const KEEP_SEARCH = new Set(['prod-more', 'missing-list', 'calculator']); // acciones que no vacían la búsqueda
+const KEEP_SEARCH = new Set(['prod-more', 'missing-list', 'negatives', 'calculator']); // acciones que no vacían la búsqueda
 function clearSearchAfterAction() {
   if (S.view === 'sell' && S.search) { S.search = ''; S.resIdx = -1; const i = $('#sellSearch'); if (i) i.value = ''; return true; }
   if (S.view === 'products' && S.prodSearch) { S.prodSearch = ''; const i = $('#prodSearch'); if (i) i.value = ''; return true; }
