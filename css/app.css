@@ -421,6 +421,20 @@ tr.cut-group td { background: var(--bg); }
 
 /* Filtros de Productos */
 .prod-filters { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.prod-filters.has-cost { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)) auto; }
+.cost-in { width: 96px; text-align: right; }
+.cost-note { display: block; min-height: 1.2em; margin-top: 2px; white-space: nowrap; color: var(--muted); }
+.cost-note .ic { color: #16a34a; }
+.cost-help { background: var(--primary-l); padding: 10px 12px; border-radius: 10px; }
+@media (max-width: 700px) {
+  .prod-filters.has-cost { grid-template-columns: 1fr 1fr; }
+  /* Capturando costos en el celular: solo producto, precio y costo, para no deslizar la tabla */
+  .cost-edit th:nth-child(1), .cost-edit th:nth-child(3), .cost-edit th:nth-child(n+6),
+  .cost-edit tr:not(:has([colspan])) td:nth-child(1), .cost-edit td:nth-child(3), .cost-edit td:nth-child(n+6) { display: none; }
+  .cost-edit .thumb { display: none; }
+  .cost-in { width: 84px; }
+  .cost-note { white-space: normal; }
+}
 @media (max-width: 700px) { .prod-filters { grid-template-columns: 1fr 1fr; } .prod-filters .prod-search { grid-column: 1 / -1; } }
 .prod-search, .qc-search { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
 .prod-search input { flex: 1; min-width: 0; }

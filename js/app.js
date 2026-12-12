@@ -2501,27 +2501,67 @@ const stockFilter = (p, f) => {
   if (f === 'low') return isLow(p);
   return true;
 };
+// Filtro por costo (pide "Ver costos"): para completar los que faltan y corregir los equivocados, del más vendido al menos
+// vendido. Con permiso de editar productos, el costo se escribe en la misma lista.
+const COST_FILTERS = [['all', 'Todos los costos'], ['none', 'Sin costo declarado'], ['loss', 'Costo mayor al precio'], ['low', 'Margen menor a 35%']];
+const costF = () => (can('see_costs') ? S.prodCost || 'all' : 'all');
+const costFilter = (p, f) => {
+  if (f === 'all') return true;
+  if (p.active === false) return false;
+  if (f === 'none') return !(Number(p.cost) > 0);
+  const m = marginOf(p.price, p.cost);
+  return m !== null && (f === 'loss' ? m < 0 : m < MIN_MARGIN);
+};
+const costNote = (p, cost) => { const m = marginOf(p.price, cost); return m === null ? '' : `<span class="${m < MIN_MARGIN ? 'neg' : ''}">${m < 0 ? 'Pierdes' : 'Ganas'} ${fmt(Math.abs(p.price - cost))} · ${pctFmt(m)}</span>`; };
+const costCell = (p, edit) => (edit ? `<td class="r"><input class="cost-in" data-cost="${p.id}" inputmode="decimal" autocomplete="off" aria-label="Costo de ${esc(p.name)}" placeholder="Costo" value="${Number(p.cost) > 0 ? p.cost : ''}"><small class="cost-note">${costNote(p, p.cost)}</small></td>` : `<td class="r">${fmt(p.cost)}</td>`);
+const costLeft = () => { const f = costF(); const n = S.products.filter((p) => costFilter(p, f)).length; return n ? `Quedan ${n} en total.` : '¡Listo! Ya no queda ninguno.'; };
+// Guarda el costo sin redibujar la lista: la fila se queda a la vista con su margen y se puede seguir con la siguiente
+async function saveCost(el) {
+  const p = product(el.dataset.cost);
+  if (!p) return;
+  const cost = r2(num(el.value));
+  const back = () => { el.value = Number(p.cost) > 0 ? p.cost : ''; el.nextElementSibling.innerHTML = costNote(p, p.cost); };
+  if (cost === r2(p.cost)) return back();
+  if (!(cost > 0)) { toast('Escribe un costo mayor a cero', 'err'); return back(); }
+  // Si el costo anterior era mayor al precio y el nuevo ya no, es justo la corrección esperada: no se pregunta
+  const fixing = Number(p.cost) > Number(p.price) && cost <= Number(p.price);
+  if (!await sensible([oddCost(fixing ? { ...p, cost: 0 } : p, cost)])) { back(); el.focus(); el.select(); return; }
+  const pairs = [['products', { ...(product(p.id) || p), cost }]];
+  try { blockInPreview(); blockHugeNumbers(pairs); } catch (e) { back(); throw e; }
+  await db.saveMany(withHistory(pairs));
+  sync.schedule();
+  await loadAll();
+  el.value = cost;
+  el.nextElementSibling.innerHTML = `${costNote(p, cost)} <i class="ic ic-check" title="Guardado"></i>`;
+  const left = $('#costLeft');
+  if (left) left.textContent = costLeft();
+}
 // La lista se dibuja por partes (PROD_PAGE filas y "Mostrar más") y, al escribir en la búsqueda, solo se cambia la lista:
 // redibujar toda la pantalla reemplazaba el cuadro de búsqueda y en el celular se cerraba el teclado.
 const PROD_PAGE = 200;
-const prodFiltered = () => !!(norm(S.prodSearch) || S.prodCat || (S.prodStock || 'all') !== 'all');
+const prodFiltered = () => !!(norm(S.prodSearch) || S.prodCat || (S.prodStock || 'all') !== 'all' || costF() !== 'all');
 function prodListHtml() {
   const t = norm(S.prodSearch);
   const cat = S.prodCat || '';
   const sf = S.prodStock || 'all';
+  const cf = costF();
   const list = S.products.filter((p) => (!t || norm(p.name).includes(t) || norm(p.sku).includes(t) || codesOf(p).some((c) => c.includes(t)) || norm(p.category).includes(t))
-    && (cat === '' || (cat === '__none' ? !p.category : p.category === cat)) && stockFilter(p, sf));
+    && (cat === '' || (cat === '__none' ? !p.category : p.category === cat)) && stockFilter(p, sf) && costFilter(p, cf));
+  const edit = cf !== 'all' && can('products_edit');
+  const sold = cf !== 'all' ? salesByProduct(30) : null;
+  if (sold) list.sort((a, b) => (sold.get(b.id) || 0) - (sold.get(a.id) || 0) || byName(a, b));
   const limit = S.prodLimit || PROD_PAGE;
   const shown = list.slice(0, limit);
   const rest = list.length - shown.length;
-  return `${prodFiltered() ? `<p class="muted"><small>Mostrando ${list.length} de ${S.products.length} productos</small></p>` : ''}
-    <div class="table-wrap"><table class="table">
+  return `${prodFiltered() ? `<p class="muted"><small>Mostrando ${list.length} de ${S.products.length} productos${cf !== 'all' ? ' · los más vendidos primero' : ''}</small></p>` : ''}
+    ${edit && list.length ? `<p class="cost-help">Escribe el costo <b>por pieza o por kilo</b>, no el de la caja, y presiona <kbd>Enter</kbd> para pasar al siguiente. Se guarda solo. <b id="costLeft">${costLeft()}</b></p>` : ''}
+    <div class="table-wrap"><table class="table ${edit ? 'cost-edit' : ''}">
       <thead><tr><th></th><th>Producto</th><th>Código</th><th class="r">Precio</th>${can('see_costs') ? '<th class="r">Costo</th>' : ''}<th class="r">Existencia</th><th></th></tr></thead>
       <tbody>${shown.map((p) => { const st = stockOf(p.id); return `<tr class="${p.active === false ? 'inactive' : ''}">
         <td><button class="star ${p.is_favorite ? 'on' : ''}" ${can('products_edit') ? `data-action="toggle-fav" data-id="${p.id}"` : 'disabled'} title="Favorito"><i class="ic ic-star-fill"></i></button></td>
-        <td><div class="pcell">${p.image_path ? imgTag(p, 'thumb') : '<span class="thumb empty"></span>'}<div><a href="#" class="plink" data-action="product-card" data-id="${p.id}"><b>${esc(p.name)}</b></a><br><small class="muted">${esc(p.category || '')}</small></div></div></td>
+        <td><div class="pcell">${p.image_path ? imgTag(p, 'thumb') : '<span class="thumb empty"></span>'}<div><a href="#" class="plink" data-action="product-card" data-id="${p.id}"><b>${esc(p.name)}</b></a><br><small class="muted">${esc(p.category || '')}${sold ? `${p.category ? ' · ' : ''}${sold.get(p.id) > 0 ? `${qtyFmt(sold.get(p.id), p.unit)} vendidos en 30 días` : 'sin ventas en 30 días'}` : ''}</small></div></div></td>
         <td><small>${esc(p.sku || '')}<br>${esc(p.barcode || '')}${altCodes(p).length ? ` <span class="muted" title="${esc(altCodes(p).join(', '))}">+${altCodes(p).length}</span>` : ''}</small></td>
-        <td class="r">${fmt(p.price)}</td>${can('see_costs') ? `<td class="r">${fmt(p.cost)}</td>` : ''}
+        <td class="r">${fmt(p.price)}</td>${can('see_costs') ? costCell(p, edit) : ''}
         <td class="r ${isLow(p) ? 'low' : ''}">${S.tracked.has(p.id) ? `${st} ${esc(p.unit || 'pz')}` : `<small class="muted">${noStock(p) ? 'no maneja' : 'sin control'}</small>`}</td>
         <td class="r nowrap">${can('stock_adjust') && !noStock(p) ? `<button class="btn sm" data-action="stock-adjust" data-id="${p.id}">Ajustar</button>` : ''} ${can('products_edit') ? `<button class="btn sm" data-action="product-edit" data-id="${p.id}">Editar</button>` : ''}</td>
       </tr>`; }).join('') || `<tr><td colspan="7" class="muted">${S.products.length ? 'Ningún producto coincide.' : 'Aún no hay productos.'}</td></tr>`}</tbody>
@@ -2552,10 +2592,11 @@ function viewProducts() {
     ${neg ? `<div class="warn neg-warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> <b>${neg} producto${neg === 1 ? '' : 's'} en negativo.</b> Se vendió más de lo que estaba registrado; cuéntalos para corregirlos.</span><button class="btn sm" data-action="negatives">Revisar</button></div>` : ''}
     ${low || missingSaved().length ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> ${low ? `${low} producto(s) con existencia baja.` : `${missingSaved().length} producto(s) en la lista de faltantes.`}</span><button class="btn sm" data-action="missing-list"><i class="ic ic-clipboard"></i> Lista de faltantes (${missingRows().length})</button></div>` : ''}
     ${!S.products.length && can('import_products') ? '<p class="warn">¿Ya tienes tu inventario en Excel (por ejemplo, exportado de Mercado Pago)? Usa <b><i class="ic ic-import"></i> Importar desde Excel</b>.</p>' : ''}
-    <div class="prod-filters">
+    <div class="prod-filters ${can('see_costs') ? 'has-cost' : ''}">
       <div class="prod-search"><input id="prodSearch" type="search" placeholder="Buscar…" value="${esc(S.prodSearch)}">${hasScanner() ? '<button class="btn icon" data-action="prod-scan" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}</div>
       <select id="prodCat" aria-label="Categoría"><option value="">Todas las categorías</option>${cats.map((c) => `<option value="${c ? esc(c) : '__none'}" ${(c || '__none') === cat ? 'selected' : ''}>${c ? esc(c) : '(Sin categoría)'} (${S.products.filter((p) => (p.category || '') === c).length})</option>`).join('')}</select>
       <select id="prodStock" aria-label="Existencia">${STOCK_FILTERS.map(([v, l]) => `<option value="${v}" ${sf === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      ${can('see_costs') ? `<select id="prodCost" aria-label="Costo">${COST_FILTERS.map(([v, l]) => `<option value="${v}" ${costF() === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
       <button id="prodClear" class="btn ghost ${prodFiltered() ? '' : 'hidden'}" data-action="prod-filters-clear">Quitar filtros</button>
     </div>
     <div id="prodList">${prodListHtml()}</div></div>`;
@@ -2569,6 +2610,18 @@ afterRender.products = (main) => {
   });
   $('#prodCat', main).addEventListener('change', (e) => { S.prodCat = e.target.value; S.prodLimit = 0; updateProductList(); });
   $('#prodStock', main).addEventListener('change', (e) => { S.prodStock = e.target.value; S.prodLimit = 0; updateProductList(); });
+  $('#prodCost', main)?.addEventListener('change', (e) => { S.prodCost = e.target.value; S.prodLimit = 0; updateProductList(); });
+  // Costo en la lista: al escribir se ve el margen; al salir del cuadro se guarda; Enter pasa al siguiente
+  const box = $('#prodList', main);
+  box.addEventListener('input', (e) => { const p = e.target.dataset.cost && product(e.target.dataset.cost); if (p) e.target.nextElementSibling.innerHTML = costNote(p, r2(num(e.target.value))); });
+  box.addEventListener('change', (e) => { if (e.target.dataset.cost) saveCost(e.target); });
+  box.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !e.target.dataset.cost) return;
+    e.preventDefault();
+    const all = $$('[data-cost]', box), next = all[all.indexOf(e.target) + 1];
+    e.target.blur(); // aquí se guarda; si hay que confirmar algo, el cuadro de confirmación se queda con el teclado
+    if (next && !$('.dialog-msg')) { next.focus(); next.select(); }
+  });
 };
 
 // ---------- LISTA DE FALTANTES (Productos) ----------
@@ -5280,9 +5333,9 @@ function repMargin() {
       <div class="stat"><span>Utilidad de productos con costo</span><b class="${profit < 0 ? 'neg' : ''}">${profit < 0 ? '−' : ''}${fmt(Math.abs(profit))}</b><small class="muted">de ${fmt(t('withCost'))} vendidos</small></div>
       <div class="stat"><span>Margen promedio</span><b>${cost > 0 ? pctFmt(profit / cost) : '—'}</b><small class="muted">sobre el costo</small></div>
       <div class="stat"><span>Con margen menor a ${pctFmt(MIN_MARGIN)}</span><b class="${low ? 'neg' : ''}">${low}</b><small class="muted">de ${sold.length} productos vendidos${loss ? ` · ${loss} con pérdida` : ''}</small></div>
-      <div class="stat"><span>Ventas sin costo conocido</span><b>${fmt(noCost + d.other)}</b><small class="muted">no entran en la utilidad${noCostN ? ` · ${noCostN} producto${noCostN === 1 ? '' : 's'} sin costo` : ''}${Math.abs(d.other) >= 1 ? ` · ${fmt(d.other)} de monto libre o productos eliminados` : ''}</small></div>
+      <div class="stat"><span>Ventas sin costo conocido</span><b>${fmt(noCost + d.other)}</b><small class="muted">no entran en la utilidad${noCostN ? ` · ${noCostN} producto${noCostN === 1 ? '' : 's'} sin costo` : ''}${d.rows.some((x) => !x.hasCost) ? ` · <a href="#" data-action="cost-fix" data-f="none">${can('products_edit') ? 'capturar costos' : 'ver cuáles'}</a>` : ''}${Math.abs(d.other) >= 1 ? ` · ${fmt(d.other)} de monto libre o productos eliminados` : ''}</small></div>
     </div>
-    ${loss ? `<p class="warn"><i class="ic ic-alert"></i> <b>${loss} producto${loss === 1 ? ' tiene' : 's tienen'} un costo mayor a lo que se cobró</b> y ${loss === 1 ? 'baja' : 'bajan'} la utilidad ${fmt(-losing.reduce((s, x) => s + x.profit, 0))}. Casi siempre es porque se capturó el costo de la caja o paquete como si fuera de una pieza; al corregirlo, este reporte se ajusta solo. <button class="btn sm" data-action="mg-loss">Ver cuáles</button></p>` : ''}
+    ${loss ? `<p class="warn"><i class="ic ic-alert"></i> <b>${loss} producto${loss === 1 ? ' tiene' : 's tienen'} un costo mayor a lo que se cobró</b> y ${loss === 1 ? 'baja' : 'bajan'} la utilidad ${fmt(-losing.reduce((s, x) => s + x.profit, 0))}. Casi siempre es porque se capturó el costo de la caja o paquete como si fuera de una pieza; al corregirlo, este reporte se ajusta solo. <button class="btn sm" data-action="mg-loss">Ver cuáles</button>${can('products_edit') ? ' <button class="btn sm" data-action="cost-fix" data-f="loss">Corregir costos</button>' : ''}</p>` : ''}
     <section class="card"><h3>Margen por categoría</h3><p class="muted chart-sub">${rangeLabel()} · toca una categoría para ver sus productos</p>
       ${d.cats.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Categoría</th><th class="r">Ventas</th><th class="r">Utilidad</th><th class="r">Parte de la utilidad</th><th class="r">Margen</th></tr></thead><tbody>${d.cats.map((c) => `<tr><td><a href="#" data-action="mg-cat" data-cat="${esc(c.key)}">${esc(c.label)}</a><br><small class="muted">${c.n} producto${c.n === 1 ? '' : 's'}${c.low ? ` · ${c.low} con margen bajo` : ''}${c.noCost >= 0.5 ? ` · ${fmt(c.noCost)} sin costo` : ''}</small></td><td class="r">${fmt(c.amount)}</td><td class="r ${c.profit < 0 ? 'neg' : ''}">${c.cost > 0 ? `${c.profit < 0 ? '−' : ''}${fmt(Math.abs(c.profit))}` : '—'}</td><td class="r">${c.cost > 0 && profit > 0 && c.profit > 0 ? pctText(c.profit / profit) : '—'}</td>${marginCell(c.margin)}</tr>`).join('')}</tbody></table></div>` : '<p class="muted">Sin ventas en este periodo.</p>'}</section>
     <section class="card" id="mgProducts"><h3>Margen por producto</h3><p class="muted chart-sub">${rangeLabel()} · toca un producto para abrir su ficha</p>
@@ -6341,7 +6394,7 @@ const actions = {
     if (can('products_edit') && await ask(`El código ${code} no existe. ¿Crear producto?`)) productModal(null, { preset: { barcode: code } });
     else if (!can('products_edit')) toast(`No hay ningún producto con el código ${code}`, 'err');
   }),
-  'prod-filters-clear': () => { S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'all'; S.prodLimit = 0; render(); },
+  'prod-filters-clear': () => { S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'all'; S.prodCost = 'all'; S.prodLimit = 0; render(); },
   'prod-more': () => { S.prodLimit = (S.prodLimit || PROD_PAGE) + PROD_PAGE; updateProductList(); },
   'bulk-images': guard('products_edit', () => bulkImagesModal()),
   'cash-in': guard('cash_moves', () => cashMoveModal('in')),
@@ -6384,7 +6437,8 @@ const actions = {
   'missing-list': () => missingModal(),
   'negatives': () => negativesModal(),
   'rep-tab': (el) => { S.repTab = el.dataset.tab; render(); },
-  'rep-untracked': () => { S.view = 'products'; S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'untracked'; S.prodLimit = 0; render(); window.scrollTo(0, 0); },
+  'rep-untracked': () => { S.view = 'products'; S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'untracked'; S.prodCost = 'all'; S.prodLimit = 0; render(); window.scrollTo(0, 0); },
+  'cost-fix': (el) => { S.view = 'products'; S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'all'; S.prodCost = el.dataset.f; S.prodLimit = 0; render(); window.scrollTo(0, 0); },
   'export-spend': guard('purchases', () => exportSpendCSV()),
   'export-margin': guard('reports', guard('see_costs', () => exportMarginCSV())),
   'mg-cat': (el) => { S.mg = { ...S.mg, cat: el.dataset.cat, q: '', limit: 100 }; render(); $('#mgProducts')?.scrollIntoView({ block: 'start' }); },
@@ -6832,6 +6886,7 @@ document.addEventListener('error', (e) => {
     // Mientras se escribe en una búsqueda solo se actualiza su lista (redibujar todo cerraría el teclado del celular)
     const typingIn = $('#modal').classList.contains('hidden') && SEARCH_LISTS[document.activeElement?.id];
     if (typingIn) { await loadAll(); typingIn(); }
+    else if (document.activeElement?.dataset.cost) await loadAll(); // capturando costos: redibujar borraría lo escrito
     else if ($('#modal').classList.contains('hidden')) await refresh();
     else await loadAll();
     lastMode = accessMode();
