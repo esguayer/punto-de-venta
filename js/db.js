@@ -151,6 +151,8 @@ export function mergeRemote(table, rows, pendingIds) {
 
 export const listOutbox = () => run(['outbox'], 'readonly', (tx) => p(tx.objectStore('outbox').getAll()));
 export const outboxCount = () => run(['outbox'], 'readonly', (tx) => p(tx.objectStore('outbox').count()));
+// Devuelve a la cola registros que la nube había rechazado (sin cambiar su fecha)
+export const requeue = (items) => run(['outbox'], 'readwrite', (tx) => { const st = tx.objectStore('outbox'); items.forEach(({ table, row }) => st.add({ table, record: row })); });
 export const deleteOutbox = (seqs) => run(['outbox'], 'readwrite', (tx) => { const st = tx.objectStore('outbox'); seqs.forEach((s) => st.delete(s)); });
 
 // ---------- fotos ----------

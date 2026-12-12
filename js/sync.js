@@ -3,7 +3,7 @@
 import * as db from './db.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 
-export const status = { online: navigator.onLine, syncing: false, lastSync: null, error: '', pending: 0, configured: false, loggedIn: false, email: '', userId: '', bound: false, pulledOnce: false, rejected: 0 };
+export const status = { online: navigator.onLine, syncing: false, lastSync: null, error: '', pending: 0, configured: false, loggedIn: false, email: '', userId: '', bound: false, pulledOnce: false, rejected: 0, badData: 0, stuckSince: null };
 
 const statusListeners = new Set();
 const dataListeners = new Set();
@@ -26,7 +26,7 @@ export async function init() {
   status.userId = session ? (session.user_id || jwtSub(session.access_token)) : '';
   // Con conexión predeterminada (app publicada para el negocio) siempre se pide iniciar sesión
   status.bound = !!(await db.getMeta('bound')) || !!(SUPABASE_URL && SUPABASE_KEY);
-  status.rejected = (await db.getMeta('rejected'))?.length || 0;
+  countRejected((await db.getMeta('rejected')) || []);
   status.lastSync = await db.getMeta('lastSync');
   status.pending = await pendingCount();
   addEventListener('online', () => { status.online = true; emit(); syncNow(); });
@@ -40,6 +40,9 @@ export async function init() {
 export const config = () => cfg;
 export const IMAGE_BUCKET = 'product-images';
 export const imageUrl = (path) => (cfg?.url && path ? `${cfg.url}/storage/v1/object/public/${IMAGE_BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}` : '');
+const countRejected = (list) => { status.rejected = list.length; status.badData = list.filter((r) => r.why === 'data').length; };
+// Desde cuándo espera el cambio más antiguo de la cola (null si no hay). Si pasa mucho tiempo con internet y sesión, se avisa.
+const oldestPending = async () => (await db.listOutbox()).reduce((a, i) => (!a || String(i.record.updated_at) < a ? String(i.record.updated_at) : a), null);
 const pendingCount = async () => (await db.outboxCount()) + (await db.imageQueueCount());
 export const userEmail = () => session?.email || '';
 // Descarga un archivo de un bucket privado (p. ej. la foto de un ticket) con la sesión del usuario
@@ -212,6 +215,7 @@ async function api(path, opts = {}) {
     try { const j = JSON.parse(txt); msg = j.error || j.message || j.msg || txt; } catch { /* texto plano */ }
     const e = new Error(msg || `HTTP ${r.status}`);
     e.status = r.status;
+    try { e.code = JSON.parse(txt).code; } catch { /* texto plano */ }
     throw e;
   }
   const ct = r.headers.get('content-type') || '';
@@ -253,13 +257,14 @@ export function syncNow() {
       status.pulledOnce = true;
       await db.setMeta('lastSync', status.lastSync);
       status.error = missing.length ? 'Falta actualizar la base de datos: vuelve a ejecutar supabase/schema.sql en Supabase'
-        : status.rejected ? `${status.rejected} cambio(s) rechazados por falta de permisos` : '';
+        : status.rejected ? `${status.rejected} cambio(s) que la nube no aceptó` : '';
       if (changed) dataListeners.forEach((f) => f());
     } catch (e) {
       status.error = e.message || String(e);
     } finally {
       status.syncing = false;
       status.pending = await pendingCount();
+      status.stuckSince = await oldestPending();
       emit();
     }
   })().finally(() => {
@@ -294,12 +299,16 @@ async function pushImages() {
         if (it.op === 'upload' && e.status !== 404) {
           const prev = (await db.getMeta('rejected')) || [];
           await db.setMeta('rejected', [...prev, { table: 'fotos', row: { name: it.name || it.path }, at: new Date().toISOString(), user: session?.email }].slice(-500));
-          status.rejected = prev.length + 1;
+          countRejected((await db.getMeta('rejected')) || []);
         }
       } else throw e;
     }
   }
 }
+
+// Un registro que nunca va a entrar no debe detener a los demás: sin permiso (403) o con un dato que la base no acepta
+// (códigos 22xxx y 23xxx de Postgres, p. ej. una cantidad demasiado grande). Las demás fallas (internet, columna que falta) sí esperan.
+const rejectKind = (e) => (e.status === 403 ? 'perm' : /^2[23]/.test(String(e.code || '')) ? 'data' : '');
 
 async function push() {
   const items = await db.listOutbox();
@@ -323,24 +332,36 @@ async function push() {
         await upsert(table, chunk);
       } catch (e) {
         if (e.status === 404) throw new Error('Falta actualizar la base de datos: vuelve a ejecutar supabase/schema.sql en Supabase');
-        if (e.status !== 403) throw e;
-        // Sin permiso: se sube uno por uno y se apartan los rechazados para no trabar la cola
+        if (!rejectKind(e)) throw e;
+        // Se sube uno por uno y se apartan los rechazados para no trabar la cola
         for (const row of chunk) {
-          try { await upsert(table, [row]); } catch (e2) { if (e2.status !== 403) throw e2; rejected.push({ table, row, at: new Date().toISOString(), user: session?.email }); }
+          try { await upsert(table, [row]); } catch (e2) { const why = rejectKind(e2); if (!why) throw e2; rejected.push({ table, row, why, error: e2.message, at: new Date().toISOString(), user: session?.email }); }
         }
       }
     }
   }
   await db.deleteOutbox(items.map((i) => i.seq));
   if (rejected.length) {
-    const prev = (await db.getMeta('rejected')) || [];
-    await db.setMeta('rejected', [...prev, ...rejected].slice(-500));
-    status.rejected = prev.length + rejected.length;
+    // De cada registro queda solo el último intento; si ya se eliminó y tenía un dato inválido, no hay nada que conservar
+    const ids = new Set(rejected.map((r) => r.row.id));
+    const prev = ((await db.getMeta('rejected')) || []).filter((r) => !r.row?.id || !ids.has(r.row.id));
+    // (ni sus movimientos de existencia: el de alta y el de baja se cancelan y ninguno llegó a la nube)
+    const gone = new Set(rejected.filter((r) => r.why === 'data' && r.row.deleted).map((r) => r.row.id));
+    const list = [...prev, ...rejected].filter((r) => !gone.has(r.row?.id) && !(r.why === 'data' && gone.has(r.row?.ref_id))).slice(-500);
+    await db.setMeta('rejected', list);
+    countRejected(list);
   }
 }
 
 export const rejectedChanges = async () => (await db.getMeta('rejected')) || [];
-export async function clearRejected() { await db.setMeta('rejected', []); status.rejected = 0; emit(); }
+export async function clearRejected() { await db.setMeta('rejected', []); countRejected([]); emit(); }
+// Vuelve a poner en la cola lo rechazado (p. ej. tras dar el permiso que faltaba). Si hay un cambio más nuevo esperando, ese manda.
+export async function retryRejected() {
+  const waiting = new Set((await db.listOutbox()).map((i) => i.record.id));
+  await db.requeue((await rejectedChanges()).filter((r) => db.TABLES.includes(r.table) && r.row?.id && !waiting.has(r.row.id)));
+  await clearRejected();
+  return syncNow();
+}
 
 let missing = [];
 async function pull() {

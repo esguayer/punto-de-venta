@@ -429,7 +429,16 @@ function withHistory(pairs, ctx = {}) {
   }
   return [...pairs, ...extra];
 }
-async function saveMany(pairs, ctx) { blockInPreview(); await db.saveMany(withHistory(pairs, ctx)); sync.schedule(); await refresh(); }
+// Cantidades imposibles (casi siempre un código de barras escaneado en un campo de número): no se guardan, porque la nube no las acepta.
+const MAX_NUM = 1e7;
+const MAX_CASH = 1e6; // al cobrar se revisa antes, para que una venta nunca se quede a medias
+function blockHugeNumbers(pairs) {
+  if (pairs.some(([, r]) => r.deleted)) return; // quitar un registro malo siempre se permite
+  if (!pairs.some(([, r]) => Object.values(r).some((v) => typeof v === 'number' && Math.abs(v) >= MAX_NUM))) return;
+  toast('No se guardó: una cantidad es demasiado grande. Revisa que no se haya escaneado un código de barras en ese campo.', 'err');
+  throw new PreviewBlocked('cantidad demasiado grande');
+}
+async function saveMany(pairs, ctx) { blockInPreview(); blockHugeNumbers(pairs); await db.saveMany(withHistory(pairs, ctx)); sync.schedule(); await refresh(); }
 
 async function initDevice() {
   let d = await db.getMeta('device');
@@ -496,7 +505,8 @@ function dialog(html, { onKey } = {}) {
   document.body.append(wrap);
   return { wrap, close };
 }
-function ask(message, { yes = 'Sí', no = 'No', danger = DANGER_Q.test(message) } = {}) {
+// safe: el foco queda en "No" (para que un Enter de más, p. ej. del lector de códigos, no confirme)
+function ask(message, { yes = 'Sí', no = 'No', danger = DANGER_Q.test(message), safe = false } = {}) {
   return new Promise((resolve) => {
     let d;
     const done = (v) => { d.close(); resolve(v); };
@@ -508,9 +518,42 @@ function ask(message, { yes = 'Sí', no = 'No', danger = DANGER_Q.test(message) 
       },
     });
     d.wrap.addEventListener('click', (e) => { const b = e.target.closest('[data-r]'); if (b) done(b.dataset.r === '1'); else if (e.target === d.wrap) done(false); });
-    $('[data-r="1"]', d.wrap).focus();
+    $(`[data-r="${safe ? 0 : 1}"]`, d.wrap).focus();
   });
 }
+
+// ---------- cantidades que no hacen sentido ----------
+// Antes de guardar se compara lo escrito con lo normal de ese producto o de la tienda; si algo se ve raro se pregunta, y
+// quien captura decide. Los límites salen de los datos reales (dic 2026): 99.5 % de las ventas llevan 10 piezas o menos, y
+// nunca se ha vendido ni comprado una fracción de pieza.
+async function sensible(notes) {
+  const list = [...new Set(notes.flat().filter(Boolean))];
+  if (!list.length) return true;
+  return ask(`Revisa antes de guardar:\n\n${list.slice(0, 6).map((t) => `• ${t}`).join('\n')}${list.length > 6 ? `\n• y ${list.length - 6} más` : ''}\n\n¿Es correcto?`, { yes: 'Sí, es correcto', no: 'Corregir', danger: false, safe: true });
+}
+const maxBought = (id) => S.movements.reduce((m, x) => (x.product_id === id && x.type === 'purchase' ? Math.max(m, Number(x.qty)) : m), 0);
+const oddPiece = (p, q) => (!isBulk(p) && !Number.isInteger(r2(q)) ? `${p.name}: ${q} no es un número entero de piezas` : '');
+const oddSale = (i) => {
+  const p = product(i.product_id) || { name: i.name, unit: i.unit };
+  if (isBulk(p) || i.unit === 'kg') return i.qty > 20 ? `${i.name}: ${kgFmt(i.qty)} en una sola venta` : '';
+  return oddPiece(p, i.qty) || (i.qty > 30 ? `${i.name}: ${qtyFmt(i.qty, p.unit)} en una sola venta` : '');
+};
+// Existencia contada o ajustada: más de 100 y más de 5 veces lo que había o lo que se llega a comprar
+const oddStock = (p, q) => oddPiece(p, q) || (q > 100 && q > 5 * Math.max(20, stockOf(p.id), maxBought(p.id)) ? `${p.name}: ${qtyFmt(q, p.unit)} en existencia (el sistema tiene ${qtyFmt(stockOf(p.id), p.unit)})` : '');
+const oddCost = (p, c) => {
+  const prev = Number(p.cost) || 0;
+  if (prev > 0 && c > 0 && (c >= prev * 3 || c <= prev / 3)) return `${p.name}: costo de ${fmt(c)}; antes era ${fmt(prev)} (¿es por caja o por pieza?)`;
+  if (c > 2000) return `${p.name}: costo de ${fmt(c)}`;
+  return Number(p.price) > 0 && c > Number(p.price) ? `${p.name}: cuesta ${fmt(c)} y se vende en ${fmt(p.price)}` : '';
+};
+const oddBuy = (p, q, c) => [oddPiece(p, q) || (q > 100 && q > 3 * Math.max(20, maxBought(p.id)) ? `${p.name}: comprar ${qtyFmt(q, p.unit)} es mucho más de lo normal` : ''), oddCost(p, c)];
+const oddPrice = (prev, rec) => {
+  const a = Number(prev?.price) || 0, b = Number(rec.price) || 0;
+  if (b <= 0) return `${rec.name}: el precio de venta queda en $0`;
+  if (a > 0 && (b >= a * 3 || b <= a / 3)) return `${rec.name}: el precio cambia de ${fmt(a)} a ${fmt(b)}`;
+  return b > 1000 ? `${rec.name}: precio de ${fmt(b)}` : '';
+};
+const oddMoney = (what, n, limit) => (n > limit ? `${what}: ${fmt(n)} es una cantidad muy alta` : '');
 // Muestra un texto para copiarlo a mano (cuando el navegador no deja copiar solo)
 function showCopy(title, text) {
   const d = dialog(`<p class="dialog-msg">${esc(title)}</p><input class="dialog-copy" readonly value="${esc(text)}">
@@ -540,6 +583,7 @@ function closeModal() {
 }
 
 function renderSyncBadge(st) {
+  renderSyncBar(st);
   const b = $('#syncBadge');
   let txt, cls;
   if (!st.online) { txt = `Sin internet${st.pending ? ` · ${st.pending} por subir` : ''}`; cls = 'off'; }
@@ -552,6 +596,19 @@ function renderSyncBadge(st) {
   b.innerHTML = `<span>${esc(txt)}</span>`; // en un <span> para que se recorte con … si no cabe
   b.className = `sync-badge ${cls}`;
   b.title = st.error || (st.lastSync ? `Última sincronización: ${dateTime(st.lastSync)}` : '');
+}
+
+// Aviso grande si los cambios de este equipo llevan rato sin subir o si la nube no aceptó algún dato.
+const STUCK_MS = 10 * 60 * 1000;
+function renderSyncBar(st) {
+  let bar = $('#syncBar');
+  const stuck = st.online && st.loggedIn && st.pending && st.stuckSince && Date.now() - Date.parse(st.stuckSince) > STUCK_MS;
+  if (!stuck && !(st.loggedIn && st.badData)) return bar?.remove();
+  if (!bar) { bar = document.createElement('div'); bar.id = 'syncBar'; bar.setAttribute('role', 'alert'); $('#main').before(bar); }
+  const html = stuck
+    ? `<span><b>${st.pending} cambio(s) de este equipo no se han subido desde ${dateTime(st.stuckSince)}.</b> Las ventas están guardadas aquí: no borres los datos del navegador y avisa al administrador.</span><button class="btn sm" data-action="sync-now">Intentar ahora</button>`
+    : `<span><b>La nube no aceptó ${st.badData} registro(s) con un dato equivocado.</b> Lo demás sí se subió.</span><button class="btn sm" data-action="show-rejected">Ver cuál</button>`;
+  if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; }
 }
 
 function renderPreviewBar() {
@@ -841,8 +898,10 @@ function addToCart(p) {
   if (navigator.vibrate) navigator.vibrate(15);
 }
 
-function checkoutModal() {
+async function checkoutModal() {
   if (!S.session) { toast('Abre la caja para empezar a cobrar'); return openCashModal(checkoutModal); }
+  if (cartTotal() >= MAX_CASH || S.cart.some((i) => i.qty >= MAX_CASH)) return toast('La venta es demasiado grande: revisa las cantidades', 'err');
+  if (!await sensible(S.cart.map(oddSale))) return;
   sync.syncNow(); // por si la caja se cerró en otro dispositivo hace unos segundos
   const total = cartTotal();
   const term = S.settings.terminal_id;
@@ -885,9 +944,11 @@ function choosePay(method, total) {
     inp.select();
     upd();
     $$('[data-cash]', box).forEach((b) => b.addEventListener('click', () => { inp.value = b.dataset.cash; upd(); inp.focus(); inp.select(); }));
-    $('#payOk').addEventListener('click', () => {
+    $('#payOk').addEventListener('click', async () => {
       const rec = num(inp.value);
       if (rec < total) return toast('El monto recibido es menor al total', 'err');
+      if (rec >= MAX_CASH) { inp.select(); return toast('Revisa lo recibido: es demasiado (¿se escaneó un código?)', 'err'); }
+      if (!await sensible([rec - total > 1000 && `Recibiste ${fmt(rec)} y darías ${fmt(rec - total)} de cambio`])) { inp.focus(); inp.select(); return; }
       completeSale('cash', { cash_received: rec, change_given: r2(rec - total) });
     });
   } else if (method === 'split') {
@@ -973,7 +1034,7 @@ function splitPay(box, total) {
   }));
   $('.splitAmt', box).focus();
   upd();
-  $('#payOk').addEventListener('click', () => {
+  $('#payOk').addEventListener('click', async () => {
     const ps = parts();
     const paid = r2(ps.reduce((t, x) => t + x.amount, 0));
     if (Math.abs(paid - total) > 0.004) return toast(paid < total ? `Falta ${fmt(r2(total - paid))} por cubrir` : `Los montos suman ${fmt(r2(paid - total))} de más`, 'err');
@@ -983,6 +1044,8 @@ function splitPay(box, total) {
     if (cash) {
       const rec = r2(num($('#splitRecv', box).value));
       if (rec < cash) return toast('El efectivo recibido es menor a la parte en efectivo', 'err');
+      if (rec >= MAX_CASH) return toast('Revisa lo recibido: es demasiado (¿se escaneó un código?)', 'err');
+      if (!await sensible([rec - cash > 1000 && `Recibiste ${fmt(rec)} y darías ${fmt(rec - cash)} de cambio`])) return;
       extra.cash_received = rec; extra.change_given = r2(rec - cash);
     }
     const mp = amt('mp_point');
@@ -1198,6 +1261,7 @@ function fxModal() {
   $('#fxOk').addEventListener('click', async () => {
     const rate = r2(num($('#fxRate').value));
     if (rate <= 0) return toast('Escribe un valor válido', 'err');
+    if (!await sensible([(rate < 10 || rate > 30) && `Dólar a ${fmt(rate)}`])) return;
     const prev = usdRate();
     closeModal();
     await saveMany([['app_settings', { ...(prev || {}), id: 'usd_rate', value: { rate }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }]]);
@@ -1229,6 +1293,7 @@ function perishablesModal() {
     const price = r2(num(el.value));
     if (!p || price <= 0) { el.value = Number(p?.price || 0).toFixed(2); return toast('Escribe un precio válido', 'err'); }
     if (price === Number(p.price)) return;
+    if (!await sensible([oddPrice(p, { ...p, price })])) { el.value = Number(p.price).toFixed(2); return; }
     await saveMany([['products', { ...p, price }]], { source: 'manual', note: 'Cambio desde Perecederos' });
     el.value = price.toFixed(2);
     toast(`${p.name}: ${fmt(price)}${isBulk(p) ? '/kg' : ' c/u'}`, 'ok');
@@ -1294,6 +1359,7 @@ async function noticesModal() {
 // Cada entrega suma a la existencia del producto "Tortilla" (que se vende por pieza: 1 pieza = medio kilo),
 // con un movimiento de tipo 'tortilla'; si la entrega se quita, se resta con otro movimiento.
 const TORTILLA_PZ_PER_KG = 2;
+const TORTILLA_MAX_KG = 1000, TORTILLA_MAX_PRICE = 1000; // por encima es un error de captura
 const tortillaProduct = () => S.products.find((p) => norm(p.name).trim() === 'tortilla' && p.active !== false) || null;
 const tortillaPz = (kg) => r2(Number(kg) * TORTILLA_PZ_PER_KG);
 const pzFmt = (n) => `${r2(n).toLocaleString('es-MX')} pz`;
@@ -1353,6 +1419,12 @@ function tortillaModal() {
     const price = r2(num($('#toPrice').value));
     if (kg <= 0) { $('#toKg').focus(); return toast('Escribe los kilos recibidos', 'err'); }
     if (price <= 0) { $('#toPrice').focus(); return toast('Escribe el precio por kilo', 'err'); }
+    if (kg > TORTILLA_MAX_KG) { $('#toKg').select(); return toast(`${kgFmt(kg)} es demasiado: revisa los kilos (¿se escaneó un código?)`, 'err'); }
+    if (price > TORTILLA_MAX_PRICE) { $('#toPrice').select(); return toast(`${fmt(price)} por kilo es demasiado: revisa el precio (¿se escaneó un código?)`, 'err'); }
+    const usual = Math.max(...S.tortilla.slice(-30).map((t) => Number(t.kg)).filter((n) => n <= TORTILLA_MAX_KG), 35);
+    const lastP = tortillaLastPrice();
+    if (!await sensible([kg > usual * 2 && `${kgFmt(kg)} de tortilla; la entrega más grande ha sido de ${kgFmt(usual)}`,
+      lastP > 0 && lastP <= TORTILLA_MAX_PRICE && (price > lastP * 1.5 || price < lastP / 1.5) && `${fmt(price)} por kilo; el último precio fue ${fmt(lastP)}`])) return;
     const id = uuid();
     const prod = tortillaProduct();
     const pairs = [['tortilla_receipts', { id, kg, price, amount: r2(kg * price), note: $('#toNote').value.trim(), po_id: null, paid_at: null, paid_by: null, user_name: userName(), device_id: S.device.id }]];
@@ -1530,6 +1602,7 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
 }
 // Guarda lo contado ([{ p, counted }]): ajusta la existencia con un movimiento 'count' y deja el registro en stock_counts
 async function saveCounts(entries, title) {
+  if (!await sensible(entries.map(({ p, counted }) => oddStock(p, counted)))) return;
   const batch = uuid();
   const pairs = [];
   const done = [];
@@ -1843,6 +1916,7 @@ function debtEntryModal({ id = null, kind = 'money', type = 'charge' } = {}) {
     if (curKind === 'money') {
       const amount = r2(num($('#deAmt').value));
       if (amount <= 0) return toast('Escribe el monto', 'err');
+      if (!await sensible([oddMoney(isPay ? 'Abono' : 'Deuda', amount, 2000)])) return;
       mv.amount = amount;
       if (!isPay) {
         mv.method = 'manual';
@@ -1871,6 +1945,7 @@ function debtEntryModal({ id = null, kind = 'money', type = 'charge' } = {}) {
         const max = Number($('#deItem').selectedOptions[0]?.dataset.max) || 0;
         if (qty > max) return toast(`Solo debe ${max} de ese envase`, 'err');
       }
+      if (!await sensible([qty > 50 && `${pcs(qty)} es una cantidad muy alta`, !Number.isInteger(qty) && `${qty} no es un número entero de envases`])) return;
       mv.item = item;
       mv.amount = qty;
       msg = isPay ? `${acct.name} devolvió ${pcs(qty)}` : `${acct.name}: se le prestaron ${pcs(qty)}`;
@@ -2544,6 +2619,7 @@ function missingModal({ focusId = '' } = {}) {
     const st = stockOf(p.id);
     if (q < 0) return toast('La existencia no puede ser negativa', 'err');
     if (q === st && S.tracked.has(p.id)) { inp.value = ''; return toast(`${p.name}: la existencia ya es ${st}`, ''); }
+    if (!await sensible([oddStock(p, q)])) { inp.select(); return; }
     await saveMany([movement(p.id, r2(q - st), 'adjust', null, 'Lista de faltantes')]);
     toast(`${p.name}: existencia ${q} ${p.unit || 'pz'}`, 'ok');
     reopen();
@@ -2859,10 +2935,13 @@ function productModal(p, { onSaved, preset, onCancel } = {}) {
     const restart = !isNew && noStock(p) && !noStock(rec) && !rec.perishable;
     const now = String(f.get('stock_now') || '').trim();
     if (restart && !/^(\d+[.,]?\d*|[.,]\d+)$/.test(now)) { $('#pNow').focus(); return toast('Escribe cuánto hay ahora en la tienda (0 si no hay)', 'err'); }
+    const ini = rec.perishable || noStock(rec) || !isNew ? 0 : num(f.get('initial'));
+    const moved = isNew || rec.price !== r2(p.price) || rec.cost !== r2(p.cost); // si no cambió precio ni costo, no se vuelve a preguntar
+    if (!await sensible([moved && oddPrice(isNew ? null : p, rec), moved && rec.cost > 0 && oddCost({ name, cost: isNew ? 0 : p.cost, price: rec.price }, rec.cost),
+      ini && oddStock(rec, ini), restart && oddStock(rec, num(now))])) return;
     if (newImg) await attachImage(rec, newImg);
     else if (removeImg && rec.image_path) { await db.queueImage({ op: 'delete', path: rec.image_path }); rec.image_path = ''; }
     const pairs = [['products', rec]];
-    const ini = rec.perishable || noStock(rec) ? 0 : num(f.get('initial'));
     if (isNew && ini) pairs.push(movement(rec.id, ini, 'initial', null, 'Existencia inicial'));
     if (restart) { const d = r2(num(now) - stockOf(p.id)); if (d) pairs.push(movement(p.id, d, 'adjust', null, `Vuelve a manejar inventario: hay ${num(now)}`)); }
     modalClose = null; // guardar no es cancelar: no se llama onCancel
@@ -2896,6 +2975,7 @@ function stockAdjustModal(p, onDone) {
     const delta = mode === 'set' ? q - st : mode === 'add' ? q : -q;
     const note = $('#adjNote').value.trim() || { set: 'Conteo físico', add: 'Entrada', sub: 'Salida' }[mode];
     if (!delta) return closeModal();
+    if (!await sensible([oddStock(p, r2(st + delta)), oddPiece(p, q), r2(st + delta) < 0 && delta < 0 && `${p.name}: la existencia quedaría en ${qtyFmt(st + delta, p.unit)}`])) return;
     closeModal();
     await saveMany([movement(p.id, delta, 'adjust', null, note)]);
     toast('Existencia actualizada', 'ok');
@@ -3003,6 +3083,7 @@ async function openCashModal(then) {
   $('#openOk').addEventListener('click', async () => {
     const amount = r2(num($('#openAmt').value));
     if (amount < 0) return toast('El fondo no puede ser negativo', 'err');
+    if (!await sensible([oddMoney('Fondo inicial', amount, 30000)])) return;
     const sess = {
       id: uuid(), folio: await nextFolio('C'), device_id: S.device.id, status: 'open',
       opened_by: userName(), opened_at: new Date().toISOString(), opening_amount: amount,
@@ -3027,6 +3108,7 @@ function cashMoveModal(type) {
     const reason = $('#mvReason').value.trim();
     if (amount <= 0) return toast('Escribe el monto', 'err');
     if (!reason) return toast('Escribe el motivo', 'err');
+    if (!await sensible([oddMoney(type === 'in' ? 'Ingreso' : 'Egreso', amount, 20000)])) return;
     if (type === 'out' && amount > sessionSummary(S.session).expected && !await ask('El egreso es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
     closeModal();
     await saveMany([['cash_movements', { id: uuid(), session_id: S.session.id, type, kind: 'manual', amount, reason, user_name: userName(), device_id: S.device.id }]]);
@@ -3524,6 +3606,7 @@ function expenseModal(exp, draft) {
     if (!e.expense_date) return toast('Elige la fecha del gasto', 'err');
     if (!(amount > 0)) return toast('Escribe el monto del gasto', 'err');
     if (!e.payment_method) return toast('Elige la forma de pago', 'err');
+    if (!await sensible([oddMoney('Gasto', amount, 20000)])) return;
     const newCash = e.payment_method === 'cash_box' ? amount : 0;
     const d = r2(newCash - oldCash);
     if (d && !S.session) return toast('La caja está cerrada. Ábrela para registrar el pago con efectivo.', 'err');
@@ -3964,6 +4047,9 @@ function poModal(order, opts = {}) {
       if (o.tax_type === 'pct' && num(o.tax_value) > 100) return 'Los impuestos no pueden ser mayores a 100%';
       return '';
     };
+    // Solo los renglones que cambiaron respecto a lo ya guardado (al editar una orden recibida)
+    const oddLines = (prev = []) => o.items.filter((i) => i.product_id && product(i.product_id) && !prev.some((x) => x.product_id === i.product_id && num(x.qty) === num(i.qty) && num(x.cost) === num(i.cost)))
+      .map((i) => oddBuy(product(i.product_id), num(i.qty), r2(netCost(o, i))));
     const persist = async (status, { cashPaid = 0 } = {}) => {
       if (status === 'cancelled') {
         // Una orden nueva que nunca se guardó solo se descarta: no gasta folio ni deja registro
@@ -4081,6 +4167,7 @@ function poModal(order, opts = {}) {
         const d = r2(paid - oldPaid);
         if (d && !S.session) return toast('La caja está cerrada. Ábrela para registrar el ajuste del pago con efectivo.', 'err');
         if (d > 0 && d > sessionSummary(S.session).expected && !await ask('El pago adicional es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
+        if (!await sensible(oddLines(original.items))) return;
         persistEdit({ paid, updateCost: $('#peCost').checked });
       });
     };
@@ -4149,6 +4236,7 @@ function poModal(order, opts = {}) {
       const pay = readCashPay(total);
       if (pay.error) return toast(pay.error, 'err');
       if (pay.amount && pay.amount > sessionSummary(S.session).expected && !await ask('El pago es mayor al efectivo que debería haber en caja. ¿Registrarlo de todos modos?')) return;
+      if (!await sensible(oddLines())) return;
       persist('received', { cashPaid: pay.amount });
     });
     };
@@ -5559,7 +5647,7 @@ function viewSettings() {
       <hr>` : ''}
       ${st.loggedIn ? `<p>Sesión iniciada como <b>${esc(st.email)}</b></p>
         <p class="muted">Pendientes por subir: <b>${st.pending}</b> · Última sincronización: ${st.lastSync ? dateTime(st.lastSync) : 'nunca'}${st.error ? `<br><span class="low">Error: ${esc(st.error)}</span>` : ''}</p>
-        ${st.rejected && isAdmin() ? `<p class="warn">${st.rejected} cambio(s) fueron rechazados por el servidor porque quien los hizo no tenía permiso. <button class="btn sm" data-action="show-rejected">Ver</button></p>` : ''}
+        ${st.rejected && isAdmin() ? `<p class="warn">${st.rejected} cambio(s) no fueron aceptados por la nube. <button class="btn sm" data-action="show-rejected">Ver</button></p>` : ''}
         <div class="row gap"><button class="btn primary" data-action="sync-now">Sincronizar ahora</button><button class="btn ghost" data-action="logout"><i class="ic ic-logout"></i> Cerrar sesión</button></div>`
       : `<div class="form-grid"><label>Correo<input id="lgEmail" type="email" autocomplete="username"></label><label>Contraseña<input id="lgPass" type="password" autocomplete="current-password"></label></div>
         <div class="row gap"><button class="btn primary" data-action="login">Iniciar sesión</button><button class="btn" data-action="signup">Crear cuenta</button></div>`}
@@ -5865,12 +5953,13 @@ function staffModal(x) {
 
 async function showRejected() {
   const list = await sync.rejectedChanges();
-  const desc = (r) => r.row.name || r.row.folio || `${r.row.type || ''} ${r.row.qty ?? ''}`.trim() || r.row.id;
-  openModal(`<h2>Cambios rechazados</h2><p class="muted">El servidor no aceptó estos cambios porque el usuario que los hizo no tenía permiso. No se aplicaron en la nube.</p>
-    <div class="table-wrap"><table class="table compact"><thead><tr><th>Fecha</th><th>Usuario</th><th>Tabla</th><th>Detalle</th></tr></thead>
-    <tbody>${list.slice().reverse().map((r) => `<tr><td><small>${dateTime(r.at)}</small></td><td><small>${esc(r.user || '')}</small></td><td>${esc(r.table)}</td><td>${esc(desc(r))}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nada</td></tr>'}</tbody></table></div>
-    <div class="row gap end"><button class="btn ghost" data-action="close">Cerrar</button><button class="btn" id="rjClear">Limpiar lista</button></div>`, { wide: true });
-  $('#rjClear').addEventListener('click', async () => { await sync.clearRejected(); closeModal(); render(); });
+  const desc = (r) => (r.table === 'tortilla_receipts' ? `Entrega de tortilla: ${r.row.kg} kg × ${r.row.price}` : '') || r.row.name || r.row.folio || `${r.row.type || ''} ${r.row.qty ?? ''}`.trim() || r.row.id;
+  openModal(`<h2>Cambios rechazados</h2><p class="muted">La nube no aceptó estos cambios; lo demás sí se subió. Si es una entrega de tortilla equivocada, quítala con la ✕ en <b>Vender → Tortilla</b>.</p>
+    <div class="table-wrap"><table class="table compact"><thead><tr><th>Fecha</th><th>Usuario</th><th>Tabla</th><th>Detalle</th><th>Motivo</th></tr></thead>
+    <tbody>${list.slice().reverse().map((r) => `<tr><td><small>${dateTime(r.at)}</small></td><td><small>${esc(r.user || '')}</small></td><td>${esc(r.table)}</td><td>${esc(desc(r))}</td><td><small>${r.why === 'data' ? `Dato no válido: ${esc(r.error || '')}` : 'Sin permiso'}</small></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nada</td></tr>'}</tbody></table></div>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cerrar</button>${isAdmin() ? '<button class="btn" id="rjClear">Limpiar lista</button>' : ''}${list.length ? '<button class="btn primary" id="rjRetry">Volver a intentar</button>' : ''}</div>`, { wide: true });
+  $('#rjRetry')?.addEventListener('click', async () => { closeModal(); await sync.retryRejected(); toast(sync.status.rejected ? `${sync.status.rejected} siguen sin aceptarse` : sync.status.error || 'Listo: se subieron', sync.status.rejected || sync.status.error ? 'err' : 'ok'); render(); });
+  $('#rjClear')?.addEventListener('click', async () => { await sync.clearRejected(); closeModal(); render(); });
 }
 
 // ---------- IMPORTAR PRODUCTOS ----------
@@ -5986,6 +6075,9 @@ function updatedRecord(u, map) {
 }
 
 async function runImport(plan, map, opts, fileName) {
+  const rows = [...plan.creates, ...plan.updates];
+  if (!await sensible(rows.map((c) => [opts.stock !== 'none' && c.stock > 300 && `Fila ${c.row}, ${c.name}: existencia de ${c.stock}`, c.price > 1000 && `Fila ${c.row}, ${c.name}: precio de ${fmt(c.price)}`,
+    c.cost > 0 && c.price > 0 && c.cost > c.price && `Fila ${c.row}, ${c.name}: cuesta ${fmt(c.cost)} y se vende en ${fmt(c.price)}`]))) return;
   const btn = $('#impGo');
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span> Importando…';
@@ -6327,8 +6419,8 @@ const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!VAPID_PUBLIC_KEY;
 const canNotify = () => sync.status.loggedIn && can('reports');
-const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)'], ['low_margin', 'Productos comprados con margen menor a 35% (solo administradores)'], ['purchase_edited', 'Cambios a una compra ya recibida (solo administradores)'], ['cash_move', 'Cada ingreso o egreso de efectivo de la caja (solo administradores)']];
-const pushEvents = async () => ({ cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, ...((await db.getMeta('pushEvents')) || {}) });
+const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)'], ['low_margin', 'Productos comprados con margen menor a 35% (solo administradores)'], ['purchase_edited', 'Cambios a una compra ya recibida (solo administradores)'], ['cash_move', 'Cada ingreso o egreso de efectivo de la caja (solo administradores)'], ['no_sales', 'Hora y media sin ventas, de 7 a. m. a 12 a. m. (solo administradores)']];
+const pushEvents = async () => ({ cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, no_sales: true, ...((await db.getMeta('pushEvents')) || {}) });
 async function pushSub() {
   if (!pushSupported()) return null;
   const reg = await navigator.serviceWorker.ready;
@@ -6488,7 +6580,7 @@ async function fillTgBot(kind) {
     box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${who}. Mándale fotos de tickets al bot y aparecerán en <b>Compras → Tickets recibidos</b>.</p>
       <div class="row gap wrap"><button class="btn ghost" id="${id('off')}">Desactivar</button></div>`;
   } else {
-    const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, ...(cur.events || {}) };
+    const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, no_sales: true, ...(cur.events || {}) };
     box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${who}. Avisar de:</p>
       ${PUSH_EVENTS.map(([k, l]) => `<label class="check"><input type="checkbox" class="tgEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}
       <div class="row gap wrap"><button class="btn" id="${id('test')}">Enviar prueba</button><button class="btn ghost" id="${id('off')}">Desactivar</button></div>`;

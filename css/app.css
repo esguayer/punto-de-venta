@@ -974,3 +974,7 @@ button.sched-tag:hover { border-color: var(--c); }
 .neg-list details > .neg-row { margin-top: 8px; }
 .neg-list summary { cursor: pointer; padding: 8px 2px; }
 @media (max-width: 700px) { .neg-row { grid-template-columns: auto minmax(0, 1fr) 92px; } }
+/* Cambios sin subir desde hace rato, o un dato que la nube no aceptó */
+#syncBar { margin-left: var(--nav-w); display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; padding: 8px 12px; background: #991b1b; color: #fff; font-size: .9rem; }
+#syncBar .btn { background: #fff; color: #991b1b; }
+@media (max-width: 700px) { #syncBar { margin-left: 0; } }
