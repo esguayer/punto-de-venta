@@ -166,6 +166,13 @@ export const deleteImageQueue = (seq) => run(['image_queue'], 'readwrite', (tx) 
 
 export const getMeta = (key) => run(['meta'], 'readonly', async (tx) => (await p(tx.objectStore('meta').get(key)))?.value ?? null);
 export const setMeta = (key, value) => run(['meta'], 'readwrite', (tx) => { tx.objectStore('meta').put({ key, value }); });
+// Lee y cambia un valor en un solo paso: si la app está abierta en dos ventanas, la segunda espera a que termine la primera
+export const updateMeta = (key, fn) => run(['meta'], 'readwrite', async (tx) => {
+  const st = tx.objectStore('meta');
+  const value = fn((await p(st.get(key)))?.value ?? null);
+  st.put({ key, value });
+  return value;
+});
 
 // Respaldo completo en JSON
 export async function exportAll() {

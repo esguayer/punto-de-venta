@@ -949,6 +949,14 @@ button.sched-tag:hover { border-color: var(--c); }
 .rep-grid { align-items: start; }
 .pie-wrap details { margin: 0; }
 .rep-scroll { max-height: 420px; overflow: auto; }
+#mgList { margin-top: 10px; }
+.mg-filters select { width: auto; max-width: 100%; }
+.mg-filters input { flex: 1 1 180px; width: auto; }
+.ins-head { border-left: 5px solid var(--muted); }
+.ins-head.ok { border-left-color: #16a34a; } .ins-head.mid { border-left-color: #f59e0b; } .ins-head.bad { border-left-color: var(--danger); }
+.ins-head p { margin: 6px 0 0; }
+.ins-item { padding: 10px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.ins-item p { margin: 4px 0 0; font-size: .9rem; }
 .p1 { --m: #257de0; } .p2 { --m: #f47230; } .p3 { --m: #00b894; } .p4 { --m: #f2a600; } .p5 { --m: #ee7fac; } .p6 { --m: #008a17; } .p7 { --m: #6a4ce2; } .p8 { --m: #ec4647; } .p0 { --m: #8a94a0; }
 .pie-wrap { display: flex; flex-direction: column; gap: 14px; }
 .pie { position: relative; width: 220px; max-width: 100%; margin: 4px auto 0; }

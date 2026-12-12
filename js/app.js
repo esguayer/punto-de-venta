@@ -4,6 +4,7 @@ import * as imp from './importer.js';
 import { VAPID_PUBLIC_KEY } from './config.js';
 import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG, registerSVG, countSVG, boxSVG } from './themes.js';
 import qrcode from './qrcode.js';
+import { analyze, clock } from './analysis.js';
 
 // ---------- utilidades ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -101,7 +102,7 @@ const S = {
   cart: [], search: '', prodSearch: '', range: 'today', settings: {}, device: null,
   returns: [], returnsBySale: new Map(), appSettings: new Map(), salesSearch: '', salesRange: 'today', salesLimit: 100,
   customers: [], debtMoves: [], tortilla: [], counts: [], dayDate: '', balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1, shifts: [], schedWeek: '',
-  repTab: 'sales', repFrom: '', repTo: '', repOpen: new Set(),
+  repTab: 'sales', repFrom: '', repTo: '', repOpen: new Set(), mg: { q: '', cat: null, sort: 'profit', scope: 'sold', limit: 100 },
   expenses: [], purchFilter: { q: '', sup: '', type: 'all' }, purchLimit: 100,
 };
 
@@ -441,20 +442,26 @@ function blockHugeNumbers(pairs) {
 async function saveMany(pairs, ctx) { blockInPreview(); blockHugeNumbers(pairs); await db.saveMany(withHistory(pairs, ctx)); sync.schedule(); await refresh(); }
 
 async function initDevice() {
-  let d = await db.getMeta('device');
-  if (!d) {
-    d = { id: uuid(), prefix: Math.random().toString(36).slice(2, 5).toUpperCase(), counter: 0 };
-    await db.setMeta('device', d);
-  }
-  S.device = d;
+  S.device = await db.updateMeta('device', (d) => d || { id: uuid(), prefix: Math.random().toString(36).slice(2, 5).toUpperCase(), counter: 0 });
   S.settings = (await db.getMeta('settings')) || { business_name: DEFAULT_NAME, ticket_footer: '¡Gracias por su compra!' };
   // Los dispositivos que se quedaron con el nombre genérico anterior toman el del negocio
   if (!S.settings.business_name || S.settings.business_name === 'Mi Negocio') { S.settings.business_name = DEFAULT_NAME; await db.setMeta('settings', S.settings); }
 }
+// El folio más alto ya usado por este dispositivo (ventas, compras, devoluciones, cajas y gastos comparten el contador)
+function topFolio() {
+  const re = new RegExp(`^[A-Z]+${S.device.prefix}-(\\d+)$`);
+  return [S.sales, S.pos, S.returns, S.cashSessions, S.expenses].flat()
+    .reduce((top, r) => Math.max(top, Number(re.exec(r.folio || '')?.[1] || 0)), 0);
+}
+// El contador guardado pudo quedar atrás de los folios ya usados (dos ventanas con versiones anteriores): se pone al día al abrir
+async function fixFolioCounter() {
+  const top = topFolio();
+  S.device = await db.updateMeta('device', (d) => ({ ...(d || S.device), counter: Math.max(d?.counter || 0, S.device.counter, top) }));
+}
 async function nextFolio(kind) {
   blockInPreview(); // en vista previa no se gastan folios
-  S.device.counter += 1;
-  await db.setMeta('device', S.device);
+  // Se toma el contador guardado y no el de la memoria: otra ventana de la app pudo haber avanzado
+  S.device = await db.updateMeta('device', (d) => ({ ...(d || S.device), counter: Math.max(d?.counter || 0, S.device.counter) + 1 }));
   return `${kind}${S.device.prefix}-${String(S.device.counter).padStart(5, '0')}`;
 }
 const movement = (product_id, qty, type, ref_id, note) => ['stock_movements', { id: uuid(), product_id, qty: r2(qty), type, ref_id, note, user_name: userName(), device_id: S.device.id }];
@@ -5056,14 +5063,14 @@ function bindChartTips(main) {
   }
 }
 function viewReports() {
-  const tabs = [['sales', 'Ventas', 'tag'], ...(can('purchases') ? [['spend', 'Gastos y compras', 'wallet']] : []), ['stock', 'Inventario', 'box']];
+  const tabs = [['sales', 'Ventas', 'tag'], ...(can('purchases') ? [['spend', 'Gastos y compras', 'wallet']] : []), ['stock', 'Inventario', 'box'], ...(can('see_costs') ? [['margin', 'Márgenes', 'coins']] : []), ['insight', 'Análisis', 'trending']];
   const tab = tabs.some(([k]) => k === S.repTab) ? S.repTab : 'sales';
-  const body = { sales: repSales, spend: repSpend, stock: repStock }[tab]();
+  const body = { sales: repSales, spend: repSpend, stock: repStock, margin: repMargin, insight: repInsight }[tab]();
   return `<div class="page">
     <div class="page-head"><h2>Reportes</h2>
       <div class="row gap wrap rep-head"><select id="rgSel" aria-label="Periodo">${REP_RANGES.map(([v, l]) => `<option value="${v}" ${S.range === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
       ${S.range === 'custom' ? `<span class="row gap rep-dates"><input type="date" id="rgFrom" aria-label="Desde" value="${S.repFrom}" max="${ymd(new Date())}"><span class="muted">a</span><input type="date" id="rgTo" aria-label="Hasta" value="${S.repTo}" max="${ymd(new Date())}"></span>` : ''}
-      ${isAdmin() ? '<button class="btn primary" data-action="day-go"><i class="ic ic-calendar"></i> Resumen por día</button>' : ''}${tab === 'stock' ? '' : `<button class="btn" data-action="${tab === 'spend' ? 'export-spend' : 'export-sales'}">Exportar CSV</button>`}<button class="btn" data-action="cash-go"><i class="ic ic-wallet"></i> Caja y cortes</button></div></div>
+      ${isAdmin() ? '<button class="btn primary" data-action="day-go"><i class="ic ic-calendar"></i> Resumen por día</button>' : ''}${['stock', 'insight'].includes(tab) ? '' : `<button class="btn" data-action="${{ spend: 'export-spend', margin: 'export-margin' }[tab] || 'export-sales'}">Exportar CSV</button>`}<button class="btn" data-action="cash-go"><i class="ic ic-wallet"></i> Caja y cortes</button></div></div>
     <div class="tabs rep-tabs">${tabs.map(([k, l, ic]) => `<button class="tab ${k === tab ? 'active' : ''}" data-action="rep-tab" data-tab="${k}"><i class="ic ic-${ic}"></i> ${l}</button>`).join('')}</div>
     ${body}</div>`;
 }
@@ -5202,6 +5209,135 @@ function repStock() {
         ${off.length ? `<div class="table-wrap rep-scroll"><table class="table compact"><thead><tr><th>Fecha</th><th>Producto</th><th class="r">Sistema</th><th class="r">Contado</th><th class="r">Diferencia</th></tr></thead><tbody>${off.slice(0, 30).map((c) => `<tr><td><small>${dateTime(c.created_at)}<br>${esc(c.user_name || '')}</small></td><td>${esc(c.product_name || product(c.product_id)?.name || '')}</td><td class="r">${qtyFmt(c.expected, c.unit)}</td><td class="r">${qtyFmt(c.counted, c.unit)}</td><td class="r">${diffHtml(r2(c.difference), c.unit)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Sin diferencias en este periodo.</p>'}</section>
     </div>`;
 }
+// Márgenes por categoría y por producto (pide "Ver costos"). Igual que en el resto de la app, el margen es sobre el costo:
+// (venta − costo) ÷ costo. La venta es lo cobrado en el periodo (menos devoluciones) y el costo, el actual de cada producto.
+const MG_SORT = [['profit', 'Mayor utilidad'], ['low', 'Menor margen'], ['high', 'Mayor margen'], ['amount', 'Más vendidos'], ['name', 'Nombre']];
+const catOf = (p) => String(p.category || '').trim() || 'Sin categoría';
+function marginData() {
+  const { ok, rets } = periodSales();
+  const byId = new Map(S.products.map((p) => [p.id, p]));
+  const sold = new Map();
+  let other = 0; // monto libre y productos eliminados: no se les conoce costo
+  const addItem = (i, sign) => {
+    const amt = sign * num(i.qty) * num(i.price);
+    if (!byId.has(i.product_id)) { other += amt; return; }
+    const x = sold.get(i.product_id) || { qty: 0, amount: 0 };
+    x.qty += sign * num(i.qty); x.amount += amt; sold.set(i.product_id, x);
+  };
+  for (const s of ok) for (const i of s.items || []) addItem(i, 1);
+  for (const r of rets) for (const i of r.items || []) addItem(i, -1);
+  const rows = S.products.filter((p) => p.active !== false || sold.has(p.id)).map((p) => {
+    const x = sold.get(p.id);
+    const qty = x ? Math.round(x.qty * 1000) / 1000 : 0, amount = x ? r2(x.amount) : 0;
+    const isSold = qty > 0 && amount > 0, hasCost = num(p.cost) > 0;
+    const cost = r2(qty * num(p.cost));
+    return { p, cat: catOf(p), qty, amount, cost, isSold, hasCost, profit: isSold && hasCost ? r2(amount - cost) : 0,
+      // Vendido: con lo que de verdad se cobró. Sin ventas en el periodo: con el precio actual.
+      margin: !hasCost ? null : isSold ? (cost > 0 ? (amount - cost) / cost : null) : marginOf(p.price, p.cost) };
+  });
+  const cats = new Map();
+  for (const x of rows) {
+    if (!x.isSold) continue;
+    const k = norm(x.cat);
+    const c = cats.get(k) || { key: k, label: x.cat, n: 0, amount: 0, withCost: 0, cost: 0, profit: 0, noCost: 0, low: 0 };
+    c.n++; c.amount += x.amount;
+    if (x.hasCost) { c.withCost += x.amount; c.cost += x.cost; c.profit += x.profit; if (x.margin !== null && x.margin < MIN_MARGIN) c.low++; } else c.noCost += x.amount;
+    cats.set(k, c);
+  }
+  const list = [...cats.values()].map((c) => ({ ...c, margin: c.cost > 0 ? c.profit / c.cost : null })).sort((a, b) => b.profit - a.profit);
+  return { rows, cats: list, other: r2(other) };
+}
+function marginRows(rows) {
+  const { q, cat, sort, scope } = S.mg;
+  const words = norm(q).split(/\s+/).filter(Boolean);
+  const list = rows.filter((x) => (scope === 'all' || x.isSold) && (cat === null || norm(x.cat) === cat) && words.every((w) => norm(`${x.p.name} ${x.p.barcode || ''} ${x.p.sku || ''}`).includes(w)));
+  const nul = (f) => (a, b) => (a.margin === null) - (b.margin === null) || f(a, b); // los que no tienen costo, al final
+  const by = { profit: (a, b) => b.profit - a.profit, low: nul((a, b) => a.margin - b.margin), high: nul((a, b) => b.margin - a.margin), amount: (a, b) => b.amount - a.amount, name: () => 0 }[sort];
+  return list.sort((a, b) => by(a, b) || byName(a.p, b.p));
+}
+const marginCell = (m) => `<td class="r nowrap ${m !== null && m < MIN_MARGIN ? 'neg' : ''}">${m === null ? '<small class="muted">sin costo</small>' : `<b>${pctFmt(m)}</b>`}</td>`;
+function marginTable(rows) {
+  const list = marginRows(rows);
+  if (!list.length) return '<p class="muted">Ningún producto con estos filtros.</p>';
+  return `<div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Costo</th><th class="r">Precio</th><th class="r">Vendidos</th><th class="r">Ventas</th><th class="r">Utilidad</th><th class="r">Margen</th></tr></thead>
+    <tbody>${list.slice(0, S.mg.limit).map((x) => `<tr><td><a href="#" data-action="mg-product" data-id="${x.p.id}">${esc(x.p.name)}</a><br><small class="muted">${esc(x.cat)}${x.margin !== null && x.margin < 0 ? ' · <span class="neg">costo mayor al precio: revisa el costo</span>' : x.margin !== null && x.margin < MIN_MARGIN ? ` · para ${pctFmt(MIN_MARGIN)}: ${fmt(Math.ceil(num(x.p.cost) * (1 + MIN_MARGIN) * 2) / 2)}` : ''}</small></td>
+      <td class="r">${x.hasCost ? fmt(x.p.cost) : '—'}</td><td class="r">${fmt(x.p.price)}</td><td class="r nowrap">${x.isSold ? qtyFmt(x.qty, x.p.unit) : '—'}</td><td class="r">${x.isSold ? fmt(x.amount) : '—'}</td>
+      <td class="r ${x.profit < 0 ? 'neg' : ''}">${x.isSold && x.hasCost ? `${x.profit < 0 ? '−' : ''}${fmt(Math.abs(x.profit))}` : '—'}</td>${marginCell(x.margin)}</tr>`).join('')}</tbody></table></div>
+    <p class="muted"><small>${Math.min(list.length, S.mg.limit)} de ${list.length} productos</small>${list.length > S.mg.limit ? ' <button class="btn sm" data-action="mg-more">Mostrar más</button>' : ''}</p>`;
+}
+function updateMarginList() { const el = $('#mgList'); if (el) el.innerHTML = marginTable(marginData().rows); }
+function repMargin() {
+  const d = marginData();
+  const t = (f) => r2(d.cats.reduce((s, c) => s + c[f], 0));
+  const profit = t('profit'), cost = t('cost'), noCost = t('noCost');
+  const sold = d.rows.filter((x) => x.isSold);
+  const low = sold.filter((x) => x.margin !== null && x.margin < MIN_MARGIN).length, losing = sold.filter((x) => x.hasCost && x.profit < 0), loss = losing.length;
+  const noCostN = sold.filter((x) => !x.hasCost).length;
+  if (S.mg.cat !== null && !d.rows.some((x) => norm(x.cat) === S.mg.cat)) S.mg.cat = null;
+  const allCats = [...new Map(d.rows.map((x) => [norm(x.cat), x.cat]))].sort((a, b) => a[1].localeCompare(b[1], 'es'));
+  const opts = (list, cur) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  return `<div class="stats">
+      <div class="stat"><span>Utilidad de productos con costo</span><b class="${profit < 0 ? 'neg' : ''}">${profit < 0 ? '−' : ''}${fmt(Math.abs(profit))}</b><small class="muted">de ${fmt(t('withCost'))} vendidos</small></div>
+      <div class="stat"><span>Margen promedio</span><b>${cost > 0 ? pctFmt(profit / cost) : '—'}</b><small class="muted">sobre el costo</small></div>
+      <div class="stat"><span>Con margen menor a ${pctFmt(MIN_MARGIN)}</span><b class="${low ? 'neg' : ''}">${low}</b><small class="muted">de ${sold.length} productos vendidos${loss ? ` · ${loss} con pérdida` : ''}</small></div>
+      <div class="stat"><span>Ventas sin costo conocido</span><b>${fmt(noCost + d.other)}</b><small class="muted">no entran en la utilidad${noCostN ? ` · ${noCostN} producto${noCostN === 1 ? '' : 's'} sin costo` : ''}${Math.abs(d.other) >= 1 ? ` · ${fmt(d.other)} de monto libre o productos eliminados` : ''}</small></div>
+    </div>
+    ${loss ? `<p class="warn"><i class="ic ic-alert"></i> <b>${loss} producto${loss === 1 ? ' tiene' : 's tienen'} un costo mayor a lo que se cobró</b> y ${loss === 1 ? 'baja' : 'bajan'} la utilidad ${fmt(-losing.reduce((s, x) => s + x.profit, 0))}. Casi siempre es porque se capturó el costo de la caja o paquete como si fuera de una pieza; al corregirlo, este reporte se ajusta solo. <button class="btn sm" data-action="mg-loss">Ver cuáles</button></p>` : ''}
+    <section class="card"><h3>Margen por categoría</h3><p class="muted chart-sub">${rangeLabel()} · toca una categoría para ver sus productos</p>
+      ${d.cats.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Categoría</th><th class="r">Ventas</th><th class="r">Utilidad</th><th class="r">Parte de la utilidad</th><th class="r">Margen</th></tr></thead><tbody>${d.cats.map((c) => `<tr><td><a href="#" data-action="mg-cat" data-cat="${esc(c.key)}">${esc(c.label)}</a><br><small class="muted">${c.n} producto${c.n === 1 ? '' : 's'}${c.low ? ` · ${c.low} con margen bajo` : ''}${c.noCost >= 0.5 ? ` · ${fmt(c.noCost)} sin costo` : ''}</small></td><td class="r">${fmt(c.amount)}</td><td class="r ${c.profit < 0 ? 'neg' : ''}">${c.cost > 0 ? `${c.profit < 0 ? '−' : ''}${fmt(Math.abs(c.profit))}` : '—'}</td><td class="r">${c.cost > 0 && profit > 0 && c.profit > 0 ? pctText(c.profit / profit) : '—'}</td>${marginCell(c.margin)}</tr>`).join('')}</tbody></table></div>` : '<p class="muted">Sin ventas en este periodo.</p>'}</section>
+    <section class="card" id="mgProducts"><h3>Margen por producto</h3><p class="muted chart-sub">${rangeLabel()} · toca un producto para abrir su ficha</p>
+      <div class="row gap wrap mg-filters"><input type="search" id="mgSearch" placeholder="Buscar producto…" aria-label="Buscar producto" value="${esc(S.mg.q)}">
+        <select id="mgCat" aria-label="Categoría"><option value="*">Todas las categorías</option>${opts(allCats, S.mg.cat)}</select>
+        <select id="mgSort" aria-label="Orden">${opts(MG_SORT, S.mg.sort)}</select>
+        <select id="mgScope" aria-label="Productos">${opts([['sold', 'Solo los vendidos en el periodo'], ['all', 'Todo el catálogo']], S.mg.scope)}</select></div>
+      <div id="mgList">${marginTable(d.rows)}</div></section>
+    <p class="muted"><small>Margen = (venta − costo) ÷ costo. Se usa el costo actual de cada producto, aunque antes haya sido otro. No descuenta gastos como renta, luz o sueldos. Los que no se vendieron muestran el margen de su precio actual.</small></p>`;
+}
+function exportMarginCSV() {
+  downloadCSV('margenes', [['producto', 'categoria', 'costo actual', 'precio actual', 'vendidos', 'ventas', 'costo de lo vendido', 'utilidad', 'margen sobre costo %'],
+    ...marginRows(marginData().rows).map((x) => [x.p.name, x.cat, x.hasCost ? r2(x.p.cost) : '', r2(x.p.price), x.qty, x.amount, x.hasCost ? x.cost : '', x.isSold && x.hasCost ? x.profit : '', x.margin === null ? '' : Math.round(x.margin * 1000) / 10])]);
+}
+
+// Análisis: interpreta las ventas del periodo y señala qué de la gestión pudo bajarlas (las cuentas están en analysis.js)
+const LEVEL = {
+  up: ['Por arriba de lo normal', 'ok'], normal: ['Dentro de lo normal', 'ok'],
+  low: ['Algo bajas, pero dentro de lo que varía un día común', 'mid'], verylow: ['Claramente más bajas de lo normal', 'bad'],
+};
+function repInsight() {
+  const a = analyze({ sales: S.sales, returns: S.returns, changes: S.changes, sessions: S.cashSessions, products: S.products, stock: S.stock, tracked: S.tracked }, reportRange(), { fmt, dayFmt });
+  if (!a.ok) return `<section class="card"><h3>Aún no se puede comparar</h3><p class="muted">Se necesitan al menos 3 días con ventas antes del periodo elegido${a.have ? ` y solo hay ${a.have}` : ''}. Elige un periodo más reciente, por ejemplo <b>Hoy</b> o <b>Últimos 7 días</b>.</p></section>`;
+  const pct = (f) => `${f > 0 ? '+' : f < 0 ? '−' : ''}${Math.abs(Math.round(f * 100))}%`;
+  const [label, cls] = LEVEL[a.level];
+  const period = a.split ? `${dayFmt(a.target[0])} a ${dayFmt(a.target[a.target.length - 1])}` : rangeLabel();
+  const strong = a.findings.filter((f) => f.strong);
+  // Qué pesó más: cuántas ventas hubo o de cuánto fue cada una
+  const why = !a.down ? '' : a.byCount < a.byTicket * 2 ? 'Sobre todo hubo <b>menos ventas</b> (menos clientes que compraron).'
+    : a.byTicket < a.byCount * 2 ? 'Hubo casi las mismas ventas, pero <b>cada compra fue más pequeña</b>.' : 'Hubo <b>menos ventas</b> y además <b>compras más pequeñas</b>.';
+  const verdict = !a.down ? (a.findings.length ? 'Las ventas no están bajas, pero hay puntos que conviene revisar.' : 'Las ventas no están bajas y no se encontró nada que revisar.')
+    : strong.length ? `Hay <b>${strong.length} ${strong.length === 1 ? 'señal clara' : 'señales claras'} de gestión</b> que conviene revisar primero.`
+      : a.findings.length ? 'No hay una señal clara de gestión; solo <b>posibles factores</b> por confirmar.'
+        : '<b>No se encontró ningún factor de gestión</b> en los datos: lo más probable es que hayan llegado menos clientes.';
+  return `
+    <section class="card ins-head ${cls}"><h3>${label}</h3>
+      <p>${esc(period)}${a.partial !== null ? ` (${a.target.length === 1 ? '' : 'hoy '}hasta las ${clock(a.partial)})` : ''}: <b>${fmt(a.actual)}</b>; lo normal serían <b>${fmt(a.expected)}</b> (${pct(a.pct)}). ${why}</p>
+      <p>${verdict}</p>
+      <p class="muted"><small>Comparado con el promedio de ${a.base.length} días${a.split ? ' del inicio del periodo, porque aún no hay ventas anteriores' : ' anteriores'}${a.partial !== null && a.target.length === 1 ? ', hasta la misma hora' : ''}${a.odd.length ? `, sin contar ${a.odd.length === 1 ? `una venta extraordinaria de ${fmt(a.odd[0].total)} (${dayFmt(a.odd[0].k)})` : `${a.odd.length} ventas extraordinarias`}` : ''}. En esos días se vendió entre ${fmt(a.low)} y ${fmt(a.high)}${a.target.length === 1 ? '' : ' por día'}.${a.base.length < 14 ? ' Con pocos días de historia el resultado es aproximado.' : ''}</small></p></section>
+    <div class="stats">
+      <div class="stat"><span>Diferencia</span><b class="${a.diff < 0 ? 'neg' : ''}">${a.diff < 0 ? '−' : '+'}${fmt(Math.abs(a.diff))}</b><small class="muted">contra lo normal</small></div>
+      <div class="stat"><span>Número de ventas</span><b>${a.n}</b><small class="muted">lo normal: ${Math.round(a.nExp)}</small></div>
+      <div class="stat"><span>Promedio por venta</span><b>${fmt(a.avg)}</b><small class="muted">lo normal: ${fmt(a.avgExp)}</small></div>
+    </div>
+    <div class="grid2 rep-grid">
+      <section class="card"><h3>Factores de gestión</h3><p class="muted chart-sub">Lo que sí depende de la tienda · primero lo más claro</p>
+        ${a.findings.map((f) => `<div class="ins-item"><div class="row between gap"><b>${esc(f.title)}</b><span class="badge ${f.strong ? 'pend' : ''}">${f.strong ? 'Señal clara' : 'Posible'}</span></div>
+          <p>${esc(f.text)}</p>${f.impact >= 1 ? `<p class="muted"><small>Dinero relacionado: cerca de ${fmt(Math.round(f.impact))}</small></p>` : ''}<p class="ins-todo"><b>Qué hacer:</b> ${esc(f.todo)}</p></div>`).join('') || '<p class="muted">No se encontró ninguno: horario, existencias, precios, terminal y caja se ven normales.</p>'}
+        ${a.findings.length > 1 ? '<p class="muted"><small>Los montos son aproximados y pueden encimarse: no se deben sumar.</small></p>' : ''}</section>
+      <section class="card"><h3>A qué hora se vendió menos</h3><p class="muted chart-sub">Comparado con las mismas horas de otros días</p>
+        ${a.bands.map((b) => `<div class="ins-item"><b>De ${b.from}:00 a ${a.partial !== null && a.target.length === 1 && b.to * 60 > a.partial ? clock(a.partial) : `${b.to}:00`}</b><p>${fmt(b.got)} de unos ${fmt(b.exp)} · ${b.why} (${b.n} de ~${Math.round(b.nExp)})</p></div>`).join('') || `<p class="muted">${a.down ? 'La baja está repartida en todo el día, sin una hora que destaque.' : 'Ninguna hora destaca por baja.'}</p>`}
+        <details><summary>Ver todas las horas</summary><div class="table-wrap"><table class="table compact"><thead><tr><th>Hora</th><th class="r">Ventas</th><th class="r">Importe</th><th class="r">Lo normal</th></tr></thead><tbody>${a.hours.map((h) => `<tr><td>${h.h}:00</td><td class="r">${h.n}</td><td class="r">${fmt(h.got)}</td><td class="r">${fmt(h.exp)}</td></tr>`).join('')}</tbody></table></div></details></section>
+      <section class="card"><h3>Lo que estos datos no dicen</h3><p class="muted">El análisis no conoce el clima, las quincenas, los días festivos ni la competencia, y no sabe si un cliente se fue sin comprar. Señala coincidencias, no culpables: antes de decidir, platícalo con quien estuvo en la caja. Si hay un dispositivo sin sincronizar, sus ventas faltan aquí.</p></section>
+    </div>`;
+}
 afterRender.reports = (main) => {
   $('#rgSel', main).addEventListener('change', (e) => {
     if (e.target.value === 'custom') { const [a, b] = reportRange(); S.repFrom = ymd(new Date(a)); S.repTo = ymd(new Date(b - 1)); } // parte del periodo que se estaba viendo
@@ -5215,6 +5351,8 @@ afterRender.reports = (main) => {
   };
   $('#rgFrom', main)?.addEventListener('change', setDate('repFrom'));
   $('#rgTo', main)?.addEventListener('change', setDate('repTo'));
+  $('#mgSearch', main)?.addEventListener('input', (e) => { S.mg.q = e.target.value; S.mg.limit = 100; updateMarginList(); });
+  for (const [id, k] of [['#mgCat', 'cat'], ['#mgSort', 'sort'], ['#mgScope', 'scope']]) $(id, main)?.addEventListener('change', (e) => { S.mg[k] = e.target.value === '*' ? null : e.target.value; S.mg.limit = 100; updateMarginList(); });
   // Lo que se abrió sigue abierto cuando la pantalla se redibuja al sincronizar
   $$('[data-rep]', main).forEach((d) => d.addEventListener('toggle', () => { if (d.open) S.repOpen.add(d.dataset.rep); else S.repOpen.delete(d.dataset.rep); }));
   bindChartTips(main);
@@ -6248,6 +6386,11 @@ const actions = {
   'rep-tab': (el) => { S.repTab = el.dataset.tab; render(); },
   'rep-untracked': () => { S.view = 'products'; S.prodSearch = ''; S.prodCat = ''; S.prodStock = 'untracked'; S.prodLimit = 0; render(); window.scrollTo(0, 0); },
   'export-spend': guard('purchases', () => exportSpendCSV()),
+  'export-margin': guard('reports', guard('see_costs', () => exportMarginCSV())),
+  'mg-cat': (el) => { S.mg = { ...S.mg, cat: el.dataset.cat, q: '', limit: 100 }; render(); $('#mgProducts')?.scrollIntoView({ block: 'start' }); },
+  'mg-loss': () => { S.mg = { ...S.mg, cat: null, q: '', sort: 'low', scope: 'sold', limit: 100 }; render(); $('#mgProducts')?.scrollIntoView({ block: 'start' }); },
+  'mg-more': () => { S.mg.limit += 200; updateMarginList(); },
+  'mg-product': (el) => { const p = product(el.dataset.id); if (p) productCard(p); },
   'calculator': () => calculatorModal(),
   'sched-copy': () => copyPrevWeek(),
   'go-settings': () => { S.view = 'settings'; closeModal(); render(); window.scrollTo(0, 0); },
@@ -6267,7 +6410,7 @@ const actions = {
 // Después de una búsqueda, cualquier acción de la pantalla (agregar, editar, ajustar, abrir una ventana…) vacía la
 // búsqueda de Vender o de Productos. Devuelve true si había algo escrito.
 // Búsquedas que, mientras tienen el cursor, solo actualizan su lista al llegar datos de la nube
-const SEARCH_LISTS = { sellSearch: () => updateSellResults(), prodSearch: () => updateProductList(), cuSearch: () => updateCustomerList() };
+const SEARCH_LISTS = { sellSearch: () => updateSellResults(), prodSearch: () => updateProductList(), cuSearch: () => updateCustomerList(), mgSearch: () => updateMarginList() };
 const KEEP_SEARCH = new Set(['prod-more', 'missing-list', 'negatives', 'calculator']); // acciones que no vacían la búsqueda
 function clearSearchAfterAction() {
   if (S.view === 'sell' && S.search) { S.search = ''; S.resIdx = -1; const i = $('#sellSearch'); if (i) i.value = ''; return true; }
@@ -6651,6 +6794,7 @@ document.addEventListener('error', (e) => {
   if (navigator.storage?.persist) navigator.storage.persist();
   await initDevice();
   await loadAll();
+  await fixFolioCounter();
   // Primero se lee la sesión y la conexión guardadas: así la app nunca se dibuja en "modo local"
   // (sin nube y con todos los permisos) en un dispositivo que pertenece a la nube.
   await sync.init();
