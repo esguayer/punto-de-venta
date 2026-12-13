@@ -3,7 +3,7 @@
 import * as db from './db.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 
-export const status = { online: navigator.onLine, syncing: false, lastSync: null, error: '', pending: 0, configured: false, loggedIn: false, email: '', userId: '', bound: false, pulledOnce: false, rejected: 0, badData: 0, stuckSince: null };
+export const status = { online: navigator.onLine, syncing: false, lastSync: null, error: '', pending: 0, configured: false, loggedIn: false, email: '', userId: '', bound: false, pulledOnce: false, rejected: 0, badData: 0, stuckSince: null, failSince: null };
 
 const statusListeners = new Set();
 const dataListeners = new Set();
@@ -11,7 +11,20 @@ let cfg = null;
 let session = null;
 let timer = null;
 let running = null;
+let runningAt = 0;
 let again = false;
+const RETRY_MS = 30000; // se intenta siempre, cada 30 segundos, aunque el equipo crea que no hay internet
+// Ninguna petición puede quedarse esperando para siempre: antes, una conexión "colgada" dejaba la sincronización parada
+// hasta recargar la app (p. ej. el 12 dic 2026, 3 h 40 min sin subir ventas).
+const NET_TIMEOUT = 60000;
+const FN_TIMEOUT = 150000; // las funciones (IA, terminal) tardan más
+// Falla de comunicación (sin internet, sin respuesta): se marca con net y un mensaje claro
+function netError(e) {
+  if (e?.status || !['TypeError', 'TimeoutError', 'AbortError', 'NetworkError'].includes(e?.name)) return e;
+  const x = new Error(e.name === 'TypeError' || e.name === 'NetworkError' ? 'No hay comunicación con la nube' : 'La nube tardó demasiado en responder');
+  x.name = e.name; x.net = true;
+  return x;
+}
 
 export const onStatus = (fn) => statusListeners.add(fn);
 export const onData = (fn) => dataListeners.add(fn);
@@ -32,10 +45,19 @@ export async function init() {
   addEventListener('online', () => { status.online = true; emit(); syncNow(); });
   addEventListener('offline', () => { status.online = false; emit(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
-  setInterval(syncNow, 30000);
+  setInterval(tick, RETRY_MS);
   emit();
   syncNow();
 }
+
+// Intento periódico. Si una sincronización lleva más de 10 minutos sin terminar, se deja de esperar y se empieza otra
+// (volver a subir lo mismo no duplica nada: cada registro se guarda por su id).
+function tick() {
+  if (running && Date.now() - runningAt > 10 * 60 * 1000) { running = null; again = false; }
+  return syncNow();
+}
+// Sin internet de verdad: el navegador lo dice y tampoco se ha logrado conectar (en algunas PC navigator.onLine se equivoca)
+const offline = () => !navigator.onLine && !status.online;
 
 export const config = () => cfg;
 export const IMAGE_BUCKET = 'product-images';
@@ -47,7 +69,7 @@ const pendingCount = async () => (await db.outboxCount()) + (await db.imageQueue
 export const userEmail = () => session?.email || '';
 // Descarga un archivo de un bucket privado (p. ej. la foto de un ticket) con la sesión del usuario
 export async function privateFile(bucket, path) {
-  if (!navigator.onLine) throw new Error('Sin conexión a internet');
+  if (offline()) throw new Error('Sin conexión a internet');
   const t = await accessToken();
   const r = await fetch(`${cfg.url}/storage/v1/object/authenticated/${bucket}/${path.split('/').map(encodeURIComponent).join('/')}`, { headers: { apikey: cfg.anonKey, Authorization: `Bearer ${t}` } });
   if (!r.ok) throw new Error(r.status === 404 || r.status === 400 ? 'La foto ya no existe (se borró por antigüedad)' : `No se pudo descargar la foto (${r.status})`);
@@ -55,7 +77,7 @@ export async function privateFile(bucket, path) {
 }
 // Sube un archivo a un bucket privado (p. ej. la foto de un ticket tomada en la app). No reemplaza uno existente.
 export async function uploadPrivateFile(bucket, path, blob, timeoutMs = 20000) {
-  if (!navigator.onLine) throw new Error('Sin conexión a internet');
+  if (offline()) throw new Error('Sin conexión a internet');
   return api(`/storage/v1/object/${bucket}/${path.split('/').map(encodeURIComponent).join('/')}`, {
     method: 'POST',
     headers: { 'Content-Type': blob.type || 'image/jpeg', 'x-upsert': 'false' },
@@ -81,8 +103,9 @@ async function authRequest(path, body) {
     method: 'POST',
     headers: { apikey: cfg.anonKey, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  });
-  const j = await r.json().catch(() => ({}));
+    signal: AbortSignal.timeout(NET_TIMEOUT),
+  }).catch((e) => { throw netError(e); });
+  const j = await r.json().catch((e) => { if (r.ok) throw netError(e); return {}; });
   if (!r.ok) {
     const raw = j.error_description || j.msg || j.message || `Error ${r.status}`;
     const es = [
@@ -94,7 +117,11 @@ async function authRequest(path, body) {
       [/password should be at least/i, 'La contraseña debe tener al menos 6 caracteres'],
       [/already registered/i, 'Ya existe una cuenta con ese correo'],
     ].find(([re]) => re.test(raw));
-    throw new Error(es ? es[1] : raw);
+    const err = new Error(es ? es[1] : raw);
+    err.status = r.status;
+    // Solo cuenta como "sesión rechazada" si lo dice el servidor de sesiones (no una falla pasajera ni la página de un wifi)
+    err.denied = [400, 401, 403, 422].includes(r.status) && !!(j.error || j.error_code || j.code || j.msg);
+    throw err;
   }
   return j;
 }
@@ -140,7 +167,7 @@ export async function signUp(email, password) {
 
 // Cambia la contraseña de quien tiene la sesión. Primero se comprueba la contraseña actual.
 export async function changePassword(current, next) {
-  if (!navigator.onLine) throw new Error('Se necesita internet para cambiar la contraseña');
+  if (offline()) throw new Error('Se necesita internet para cambiar la contraseña');
   if (!session) throw new Error('Inicia sesión primero');
   try {
     const j = await authRequest('token?grant_type=password', { email: session.email, password: current });
@@ -194,21 +221,41 @@ async function accessToken() {
 }
 
 async function refreshSession() {
-  try {
-    const j = await authRequest('token?grant_type=refresh_token', { refresh_token: session.refresh_token });
-    await storeSession(j, session.email);
-  } catch (e) {
-    if (navigator.onLine && e.message && !/fetch/i.test(e.message)) { await logout({ force: true }); throw new Error('La sesión expiró, vuelve a iniciar sesión'); }
-    throw e;
-  }
+  const renew = async () => {
+    // Con dos ventanas abiertas, la otra pudo haberla renovado ya: se usa esa (repetir la clave vieja cerraba la sesión)
+    const saved = await db.getMeta('session');
+    if (session && saved && saved.user_id === session.user_id && saved.access_token !== session.access_token && saved.expires_at >= session.expires_at) {
+      session = saved;
+      if (Date.now() < session.expires_at - 60000) return;
+    }
+    if (!session) throw new Error('Inicia sesión en Ajustes');
+    try {
+      const j = await authRequest('token?grant_type=refresh_token', { refresh_token: session.refresh_token });
+      await storeSession(j, session.email);
+    } catch (e) {
+      // Solo se cierra la sesión si el servidor la rechazó; con cualquier otra falla se conserva y se vuelve a intentar
+      if (e.denied) { await logout({ force: true }); throw new Error('La sesión expiró, vuelve a iniciar sesión'); }
+      throw e;
+    }
+  };
+  return navigator.locks?.request ? navigator.locks.request('pos-session', renew) : renew();
 }
 
 async function api(path, opts = {}) {
+  try { return await request(path, opts); } catch (e) { throw netError(e); }
+}
+async function request(path, { timeout = NET_TIMEOUT, renewed = false, ...opts } = {}) {
   const t = await accessToken();
   const r = await fetch(cfg.url + path, {
+    signal: AbortSignal.timeout(timeout),
     ...opts,
     headers: { apikey: cfg.anonKey, Authorization: `Bearer ${t}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
   });
+  // La nube ya no acepta la sesión aunque aquí parezca vigente (p. ej. la hora del equipo está mal): se renueva una vez
+  if (r.status === 401 && !renewed && session) {
+    if (session.access_token === t) session.expires_at = 0;
+    return request(path, { timeout, renewed: true, ...opts });
+  }
   if (!r.ok) {
     const txt = await r.text();
     let msg = txt;
@@ -224,15 +271,15 @@ async function api(path, opts = {}) {
 
 // Llama a una función SQL (RPC) del servidor
 export async function rpc(name, args = {}) {
-  if (!navigator.onLine) throw new Error('Sin conexión a internet');
+  if (offline()) throw new Error('Sin conexión a internet');
   return api(`/rest/v1/rpc/${name}`, { method: 'POST', body: JSON.stringify(args) });
 }
 
 // Llama a una Edge Function de Supabase (Mercado Pago, IA)
 export async function callFunction(name, body) {
-  if (!navigator.onLine) throw new Error('Sin conexión a internet');
+  if (offline()) throw new Error('Sin conexión a internet');
   if (!status.configured) throw new Error('Configura Supabase en Ajustes');
-  return api(`/functions/v1/${name}`, { method: 'POST', body: JSON.stringify(body) });
+  return api(`/functions/v1/${name}`, { method: 'POST', body: JSON.stringify(body), timeout: FN_TIMEOUT });
 }
 
 export function schedule() {
@@ -243,34 +290,46 @@ export function schedule() {
 
 export function syncNow() {
   if (running) { again = true; return running; }
-  running = (async () => {
-    status.pending = await pendingCount();
-    status.online = navigator.onLine;
-    if (!status.configured || !session || !navigator.onLine) { emit(); return; }
-    status.syncing = true;
-    emit();
+  runningAt = Date.now();
+  const mine = (async () => {
     try {
-      await pushImages();
-      await push();
-      const changed = await pull();
+      status.pending = await pendingCount();
+      if (navigator.onLine) status.online = true;
+      if (!status.configured || !session) { status.failSince = null; return; }
+      status.syncing = true;
+      emit();
+      // Una parte que falla no detiene a las demás: si una foto o una tabla no suben, las ventas sí, y también se descarga.
+      // Solo si no hay comunicación se deja todo para el siguiente intento.
+      const errors = [];
+      const step = async (fn) => { try { return await fn(); } catch (e) { if (e.net || !session) throw e; errors.push(e); return 0; } };
+      let imgError = null;
+      await pushImages().catch((e) => { imgError = e; });
+      await step(push);
+      const changed = await step(async () => { const n = await pull(); status.pulledOnce = true; return n; });
+      if (changed) dataListeners.forEach((f) => f());
+      if (imgError) errors.push(imgError);
+      status.online = true;
+      if (errors.length) throw errors[0];
       status.lastSync = new Date().toISOString();
-      status.pulledOnce = true;
+      status.failSince = null;
       await db.setMeta('lastSync', status.lastSync);
       status.error = missing.length ? 'Falta actualizar la base de datos: vuelve a ejecutar supabase/schema.sql en Supabase'
         : status.rejected ? `${status.rejected} cambio(s) que la nube no aceptó` : '';
-      if (changed) dataListeners.forEach((f) => f());
     } catch (e) {
       status.error = e.message || String(e);
+      if (e.net) status.online = navigator.onLine;
+      status.failSince = session ? status.failSince || new Date().toISOString() : null;
     } finally {
       status.syncing = false;
-      status.pending = await pendingCount();
-      status.stuckSince = await oldestPending();
+      try { status.pending = await pendingCount(); status.stuckSince = await oldestPending(); } catch { /* se vuelve a leer en el siguiente intento */ }
       emit();
     }
   })().finally(() => {
+    if (running !== mine) return; // se dejó de esperar a esta y ya hay otra
     running = null;
     if (again) { again = false; syncNow(); }
   });
+  running = mine;
   return running;
 }
 
@@ -324,23 +383,32 @@ async function push() {
     body: JSON.stringify(rows),
   });
   const rejected = [];
+  let failed = null;
+  // Cada tabla se sube y sale de la cola por separado: si una falla, las demás (p. ej. las ventas) sí se suben
   for (const [table, map] of byTable) {
-    const rows = [...map.values()].map((r) => db.normalize(table, r));
-    for (let i = 0; i < rows.length; i += 500) {
-      const chunk = rows.slice(i, i + 500);
-      try {
-        await upsert(table, chunk);
-      } catch (e) {
-        if (e.status === 404) throw new Error('Falta actualizar la base de datos: vuelve a ejecutar supabase/schema.sql en Supabase');
-        if (!rejectKind(e)) throw e;
-        // Se sube uno por uno y se apartan los rechazados para no trabar la cola
-        for (const row of chunk) {
-          try { await upsert(table, [row]); } catch (e2) { const why = rejectKind(e2); if (!why) throw e2; rejected.push({ table, row, why, error: e2.message, at: new Date().toISOString(), user: session?.email }); }
+    const bad = [];
+    try {
+      const rows = [...map.values()].map((r) => db.normalize(table, r));
+      for (let i = 0; i < rows.length; i += 500) {
+        const chunk = rows.slice(i, i + 500);
+        try {
+          await upsert(table, chunk);
+        } catch (e) {
+          if (e.status === 404) throw new Error('Falta actualizar la base de datos: vuelve a ejecutar supabase/schema.sql en Supabase');
+          if (!rejectKind(e)) throw e;
+          // Se sube uno por uno y se apartan los rechazados para no trabar la cola
+          for (const row of chunk) {
+            try { await upsert(table, [row]); } catch (e2) { const why = rejectKind(e2); if (!why) throw e2; bad.push({ table, row, why, error: e2.message, at: new Date().toISOString(), user: session?.email }); }
+          }
         }
       }
+      await db.deleteOutbox(items.filter((i) => i.table === table).map((i) => i.seq));
+      rejected.push(...bad);
+    } catch (e) {
+      failed = failed || e;
+      if (e.net || !session) break; // sin comunicación no tiene caso seguir con las demás
     }
   }
-  await db.deleteOutbox(items.map((i) => i.seq));
   if (rejected.length) {
     // De cada registro queda solo el último intento; si ya se eliminó y tenía un dato inválido, no hay nada que conservar
     const ids = new Set(rejected.map((r) => r.row.id));
@@ -351,6 +419,7 @@ async function push() {
     await db.setMeta('rejected', list);
     countRejected(list);
   }
+  if (failed) throw failed;
 }
 
 export const rejectedChanges = async () => (await db.getMeta('rejected')) || [];

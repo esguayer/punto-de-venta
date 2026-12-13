@@ -52,7 +52,7 @@ const PERMS = [
   ['reports', 'Ver reportes de todas las ventas'],
   ['see_costs', 'Ver costos y utilidad'],
   ['products_edit', 'Crear y editar productos y precios'],
-  ['stock_adjust', 'Ajustar existencias (conteos, mermas)'],
+  ['stock_adjust', 'Ajustar existencias (conteos, mermas) y fabricar'],
   ['import_products', 'Importar productos desde Excel'],
   ['purchases', 'Compras y gastos: órdenes de compra, recibir mercancía y registrar gastos'],
   ['ai_tickets', 'Analizar tickets de compra con IA'],
@@ -93,6 +93,7 @@ const VIEW_ALLOWED = {
   purchases: () => can('purchases') || can('ai_tickets'),
   reports: () => can('reports'),
   day: () => isAdmin(),
+  make: () => can('stock_adjust'),
   schedule: () => true, // todos ven los horarios; solo el administrador los cambia
 };
 
@@ -466,6 +467,9 @@ async function nextFolio(kind) {
 }
 const movement = (product_id, qty, type, ref_id, note) => ['stock_movements', { id: uuid(), product_id, qty: r2(qty), type, ref_id, note, user_name: userName(), device_id: S.device.id }];
 
+// Para botones que guardan: mientras la primera vez no termina, los demás clics (o Enter) no hacen nada
+const once = (fn) => { let busy = false; return async (...a) => { if (busy) return; busy = true; try { return await fn(...a); } finally { busy = false; } }; };
+
 // ---------- UI base ----------
 function toast(msg, kind = '', action) {
   const el = document.createElement('div');
@@ -605,16 +609,27 @@ function renderSyncBadge(st) {
   b.title = st.error || (st.lastSync ? `Última sincronización: ${dateTime(st.lastSync)}` : '');
 }
 
-// Aviso grande si los cambios de este equipo llevan rato sin subir o si la nube no aceptó algún dato.
+// Aviso grande arriba de la pantalla: no se ha podido sincronizar (sin internet, la nube no responde, un error), hay ventas
+// esperando sin sesión, los cambios llevan rato sin subir o la nube no aceptó algún dato. La app sigue intentando sola.
 const STUCK_MS = 10 * 60 * 1000;
+const FAIL_MS = 60 * 1000; // una falla de un momento no se avisa
+let syncFailing = false;
 function renderSyncBar(st) {
   let bar = $('#syncBar');
-  const stuck = st.online && st.loggedIn && st.pending && st.stuckSince && Date.now() - Date.parse(st.stuckSince) > STUCK_MS;
-  if (!stuck && !(st.loggedIn && st.badData)) return bar?.remove();
+  const old = (iso, ms) => !!iso && Date.now() - Date.parse(iso) > ms;
+  const failing = st.loggedIn && old(st.failSince, FAIL_MS);
+  const noSession = st.configured && !st.loggedIn && st.pending > 0;
+  const stuck = st.loggedIn && st.pending && old(st.stuckSince, STUCK_MS);
+  if (syncFailing && !st.failSince && st.loggedIn) toast('Se volvió a sincronizar', 'ok');
+  syncFailing = failing;
+  const waiting = st.pending ? `<b>${st.pending} cambio(s)</b> esperan guardados en este equipo: no borres los datos del navegador.` : '';
+  const html = failing
+    ? `<span><i class="ic ic-alert"></i> <b>No se ha podido sincronizar${st.lastSync ? ` desde: ${dateTime(st.lastSync)}` : '.'}</b><br>${st.online ? `${esc(st.error || 'La nube no responde').replace(/[.\s]+$/, '')}.` : 'Este equipo no tiene internet.'} Puedes seguir vendiendo; la app lo sigue intentando cada 30 segundos. ${waiting}</span><button class="btn sm" data-action="sync-now">Intentar ahora</button>`
+    : noSession ? `<span><i class="ic ic-alert"></i> <b>${st.pending} cambio(s) sin subir:</b> inicia sesión para sincronizarlos.</span>`
+      : stuck ? `<span><b>${st.pending} cambio(s) de este equipo no se han subido desde ${dateTime(st.stuckSince)}.</b> Las ventas están guardadas aquí: no borres los datos del navegador y avisa al administrador.</span><button class="btn sm" data-action="sync-now">Intentar ahora</button>`
+        : st.loggedIn && st.badData ? `<span><b>La nube no aceptó ${st.badData} registro(s) con un dato equivocado.</b> Lo demás sí se subió.</span><button class="btn sm" data-action="show-rejected">Ver cuál</button>` : '';
+  if (!html) return bar?.remove();
   if (!bar) { bar = document.createElement('div'); bar.id = 'syncBar'; bar.setAttribute('role', 'alert'); $('#main').before(bar); }
-  const html = stuck
-    ? `<span><b>${st.pending} cambio(s) de este equipo no se han subido desde ${dateTime(st.stuckSince)}.</b> Las ventas están guardadas aquí: no borres los datos del navegador y avisa al administrador.</span><button class="btn sm" data-action="sync-now">Intentar ahora</button>`
-    : `<span><b>La nube no aceptó ${st.badData} registro(s) con un dato equivocado.</b> Lo demás sí se subió.</span><button class="btn sm" data-action="show-rejected">Ver cuál</button>`;
   if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; }
 }
 
@@ -652,7 +667,7 @@ function render() {
   const u = me();
   $('#userChip').innerHTML = `<i class="ic ic-user"></i> <span>${esc(mode === 'local' ? 'Administrador (local)' : u ? `${u.name || u.email}${u.role === 'admin' ? ' · Administrador' : ''}` : sync.status.email || 'Sin sesión')}</span>`;
   if (locked) { $('#main').innerHTML = viewLock(mode); afterRender.lock($('#main')); return; }
-  const views = { day: viewDay, sell: viewSell, sales: viewSales, cash: viewCash, customers: viewCustomers, products: viewProducts, purchases: viewPurchases, reports: viewReports, schedule: viewSchedule, settings: viewSettings };
+  const views = { day: viewDay, sell: viewSell, sales: viewSales, cash: viewCash, customers: viewCustomers, products: viewProducts, purchases: viewPurchases, reports: viewReports, schedule: viewSchedule, make: viewMake, settings: viewSettings };
   const main = $('#main');
   main.innerHTML = views[S.view]();
   afterRender[S.view]?.(main);
@@ -740,7 +755,7 @@ function counterModal() {
   $$('.ctOn').forEach((c) => c.addEventListener('change', count));
   $('#ctAll').addEventListener('click', () => { $$('.ctOn').forEach((c) => { if (!c.closest('label').hidden) c.checked = true; }); count(); });
   $('#ctNone').addEventListener('click', () => { $$('.ctOn').forEach((c) => { if (!c.closest('label').hidden) c.checked = false; }); count(); });
-  $('#ctSearch').addEventListener('input', (e) => { const t = norm(e.target.value); $$('.ct-list label').forEach((l) => { l.hidden = !!t && !l.dataset.name.includes(t); }); });
+  $('#ctSearch').addEventListener('input', (e) => { const t = norm(e.target.value); $$('.ct-list label').forEach((l) => { l.hidden = !!t && !hasWords(l.dataset.name, t); }); });
   count();
   $('#ctSave').addEventListener('click', async () => {
     // Se guardan los ocultos de Mostrador; se conservan los que ya no son de la categoría (por si vuelven)
@@ -752,11 +767,28 @@ function counterModal() {
     toast('Mostrador actualizado', 'ok');
   });
 }
-function searchProducts(q) {
-  const t = norm(q);
-  if (!t) return [];
-  return S.products.filter((p) => p.active !== false && (norm(p.name).includes(t) || norm(p.sku) === t || hasCode(p, q.trim()) || norm(p.category).includes(t))).slice(0, 40);
+// Búsqueda por palabras: deben aparecer todas, en cualquier orden y en cualquier parte del nombre ("bida", "500 jumex").
+const wordsOf = (t) => norm(t).split(/[^a-z0-9.]+/).map((w) => w.replace(/^\.+|\.+$/g, '')).filter(Boolean);
+const hasWords = (text, q) => { const t = norm(text); return t.includes(norm(q).trim()) || (wordsOf(q).length > 0 && wordsOf(q).every((w) => t.includes(w))); };
+// Qué tan buena es la coincidencia (0 = la mejor, -1 = no coincide). La categoría cuenta solo si la palabra la empieza:
+// antes "bida" coincidía con todas las "Be-bida-s" y esos productos tapaban a los que sí se llaman así.
+function productRank(p, q, { partialCode = false } = {}) {
+  const raw = String(q).trim(), t = norm(raw);
+  if (!t) return -1;
+  if (hasCode(p, raw) || (p.sku && norm(p.sku) === t)) return 0;
+  const name = norm(p.name);
+  if (name.startsWith(t)) return 1;
+  const ws = wordsOf(t), nw = wordsOf(name);
+  if (ws.length && ws.every((w) => nw.some((x) => x.startsWith(w)))) return 2; // cada palabra empieza una palabra del nombre
+  if (hasWords(name, t)) return 3;
+  if (partialCode && (norm(p.sku).includes(t) || codesOf(p).some((c) => c.includes(raw)))) return 4;
+  const cw = wordsOf(p.category);
+  return ws.length && ws.every((w) => name.includes(w) || cw.some((x) => x.startsWith(w))) ? 5 : -1;
 }
+// Los productos que coinciden, los mejores primero (y por nombre entre iguales)
+const rankProducts = (list, q, opts) => list.map((p) => [productRank(p, q, opts), p]).filter(([k]) => k >= 0).sort((a, b) => a[0] - b[0]).map(([, p]) => p);
+const SEARCH_MAX = 60;
+const searchProducts = (q) => rankProducts(S.products.filter((p) => p.active !== false), q);
 const cartTotal = () => r2(S.cart.reduce((s, i) => s + i.qty * i.price, 0));
 const cartCount = () => S.cart.reduce((s, i) => s + (i.unit === 'kg' ? 1 : i.qty), 0);
 
@@ -784,7 +816,12 @@ function productTile(p, pin) {
 }
 
 // Resultados de la búsqueda de Vender. Al escribir solo se cambia esta parte (redibujar toda la pantalla cerraba el teclado del celular).
-const sellResultsHtml = () => (S.search ? `<h3>Resultados ${sc('↑ ↓ y Enter')}</h3><div class="tiles" id="sellResults">${searchProducts(S.search).map((p) => productTile(p, p.is_favorite)).join('') || '<p class="muted">Sin resultados</p>'}</div>` : '');
+function sellResultsHtml() {
+  if (!S.search) return '';
+  const all = searchProducts(S.search), shown = all.slice(0, SEARCH_MAX);
+  return `<h3>Resultados ${sc('↑ ↓ y Enter')}</h3><div class="tiles" id="sellResults">${shown.map((p) => productTile(p, p.is_favorite)).join('') || '<p class="muted">Sin resultados</p>'}</div>
+    ${all.length > shown.length ? `<p class="muted"><small>Hay ${all.length - shown.length} más: escribe otra palabra para encontrarlo.</small></p>` : ''}`;
+}
 function updateSellResults() { const box = $('#sellResBox'); if (box) box.innerHTML = sellResultsHtml(); else render(); }
 function viewSell() {
   const favs = favoriteList();
@@ -906,6 +943,7 @@ function addToCart(p) {
 }
 
 async function checkoutModal() {
+  if (!S.cart.length) return;
   if (!S.session) { toast('Abre la caja para empezar a cobrar'); return openCashModal(checkoutModal); }
   if (cartTotal() >= MAX_CASH || S.cart.some((i) => i.qty >= MAX_CASH)) return toast('La venta es demasiado grande: revisa las cantidades', 'err');
   if (!await sensible(S.cart.map(oddSale))) return;
@@ -1105,11 +1143,25 @@ async function payWithPoint(total, onPaid = (orderId) => completeSale('mp_point'
   if (!stopped) box.innerHTML = '<p class="warn">Tiempo de espera agotado. Revisa la terminal antes de cobrar de nuevo.</p>';
 }
 
+// Una venta se registra una sola vez aunque se presione dos veces Enter o el botón: la segunda llegaba con la venta ya
+// vaciada y guardaba otra de $0 sin productos.
+let completing = false;
 async function completeSale(method, extra = {}) {
+  if (completing) return;
+  if (!S.cart.length) {
+    // La terminal cobró, pero la venta ya se había registrado con otro método (o se vació): hay que revisarlo
+    if (extra.mp_order_id) await ask('La terminal aprobó un cobro, pero la venta ya no tiene productos: quizá ya se registró con otro método. Revisa en Ventas y en la terminal que no se haya cobrado dos veces.', { yes: 'Entendido', no: 'Cerrar', danger: false });
+    return;
+  }
+  completing = true;
+  const cart = S.cart;
+  try { await saveSale(cart, method, extra); } finally { completing = false; }
+}
+async function saveSale(cart, method, extra) {
   const total = cartTotal();
   const sale = {
     id: uuid(), folio: await nextFolio('V'), device_id: S.device.id, session_id: S.session?.id || null,
-    items: S.cart.map((i) => ({ product_id: i.product_id, name: i.name, qty: i.qty, price: i.price, ...(i.unit ? { unit: i.unit } : {}) })),
+    items: cart.map((i) => ({ product_id: i.product_id, name: i.name, qty: i.qty, price: i.price, ...(i.unit ? { unit: i.unit } : {}) })),
     subtotal: total, total, payment_method: method, payments: method === 'split' ? extra.payments : null,
     cash_received: extra.cash_received ?? null, change_given: extra.change_given ?? null,
     mp_order_id: extra.mp_order_id ?? null, status: 'completed', seller: me()?.name || sync.userEmail(),
@@ -1117,11 +1169,19 @@ async function completeSale(method, extra = {}) {
   };
   const pairs = [['sales', sale]];
   if (method === 'credit') pairs.push(['debt_moves', { id: uuid(), customer_id: sale.customer_id, kind: 'money', type: 'charge', amount: total, item: null, method: 'sale', sale_id: sale.id, ref: sale.folio, session_id: sale.session_id, cash_move_id: null, note: '', user_name: userName(), device_id: S.device.id }]);
-  for (const i of S.cart) if (i.product_id) pairs.push(movement(i.product_id, -i.qty, 'sale', sale.id, `Venta ${sale.folio}`));
+  for (const i of cart) if (i.product_id) pairs.push(movement(i.product_id, -i.qty, 'sale', sale.id, `Venta ${sale.folio}`));
   S.cart = [];
   S.search = '';
   modalClose = null;
-  await saveMany(pairs);
+  try { await saveMany(pairs); } catch (e) {
+    // Si de verdad no se guardó, la venta regresa a la pantalla (no se pierde lo capturado)
+    if (!await db.get('sales', sale.id).catch(() => null)) {
+      S.cart = cart;
+      render();
+      if (!(e instanceof PreviewBlocked)) toast(`La venta no se guardó: ${e.message}. Intenta de nuevo.`, 'err');
+      throw e;
+    }
+  }
   ticketModal(sale);
 }
 
@@ -1294,7 +1354,7 @@ function perishablesModal() {
     ${edit ? '<p class="muted"><small>Los precios se guardan al salir de cada casilla y quedan en el historial de precios.</small></p>' : ''}
     <div class="row gap end wrap">${edit ? '<button class="btn" data-action="bulk-new">+ Nuevo producto por kilo</button>' : ''}<span class="grow"></span><button class="btn ghost" data-action="close">Cerrar</button></div>`, { wide: true });
   $('#perSearch')?.addEventListener('keydown', (e) => { if (e.key !== 'Enter') return; e.preventDefault(); $$('.per-cell').find((r) => r.style.display !== 'none')?.querySelector('.tile')?.click(); });
-  $('#perSearch')?.addEventListener('input', (e) => { const t = norm(e.target.value); $$('.per-cell').forEach((r) => { r.style.display = !t || r.dataset.name.includes(t) ? '' : 'none'; }); });
+  $('#perSearch')?.addEventListener('input', (e) => { const t = norm(e.target.value); $$('.per-cell').forEach((r) => { r.style.display = !t || hasWords(r.dataset.name, t) ? '' : 'none'; }); });
   $$('.perPrice').forEach((el) => el.addEventListener('change', async () => {
     const p = product(el.dataset.id);
     const price = r2(num(el.value));
@@ -1667,7 +1727,7 @@ function negativesModal() {
   const filter = () => {
     const q = norm(find.value.trim());
     let n = 0;
-    $$('.neg-row', m).forEach((r) => { const ok = !q || r.dataset.q.includes(q); r.classList.toggle('hidden', !ok); if (ok) n++; });
+    $$('.neg-row', m).forEach((r) => { const ok = !q || hasWords(r.dataset.q, q); r.classList.toggle('hidden', !ok); if (ok) n++; });
     $('#ngNone', m).classList.toggle('hidden', !!n || !q);
   };
   find?.addEventListener('input', filter);
@@ -2040,7 +2100,7 @@ async function voidDebtMove(id) {
 // Calendario semanal de turnos (tabla work_shifts: un turno por fila). Cada turno tiene día, entrada, salida y una
 // etiqueta libre (p. ej. "Turno mañana" o el nombre de alguien sin usuario); opcionalmente se liga a un usuario
 // registrado (staff_id), que lo ve resaltado como suyo. Solo el administrador crea, cambia o quita turnos; los demás
-// solo los ven (la nube también lo impide).
+// solo los ven (la nube también lo impide), salvo las horas de las etiquetas con permiso abierto (ver openLabels).
 const schFrom = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
 const schAdd = (s, n) => { const d = schFrom(s); d.setDate(d.getDate() + n); return ymd(d); };
 const schMonday = (d = new Date()) => { const x = new Date(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return ymd(x); };
@@ -2084,6 +2144,28 @@ function bindPalette(box, onPick) {
     onPick(b.dataset.color);
   }));
 }
+// Permiso temporal por etiqueta (app_settings 'shift_open' = { labels: { etiqueta normalizada: nombre } }): mientras el
+// administrador lo tenga abierto, el cajero que tenga la sesión puede cambiar la entrada y la salida de esos turnos (nada
+// más). El cambio lo hace la función pos_shift_hours, que revisa el permiso en la nube en ese momento, guarda qué había
+// antes (hours_log) y avisa a los administradores.
+const openLabels = () => { const l = S.appSettings.get('shift_open')?.value?.labels; return l && typeof l === 'object' ? l : {}; };
+const isOpenLabel = (key) => Object.hasOwn(openLabels(), key);
+const shiftIsOpen = (sh) => isOpenLabel(shiftKey(sh));
+function shiftOpenPair(key, name, on) {
+  if (on === isOpenLabel(key)) return null;
+  const prev = S.appSettings.get('shift_open');
+  const labels = { ...openLabels() };
+  if (on) labels[key] = name; else delete labels[key];
+  return ['app_settings', { ...(prev || {}), id: 'shift_open', value: { labels }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }];
+}
+async function closeShiftOpen(key, name) {
+  if (!isAdmin()) return toast('Solo el administrador quita este permiso', 'err');
+  const pair = shiftOpenPair(key, name, false);
+  if (!pair) return;
+  await saveMany([pair]);
+  toast(`Permiso cerrado: el cajero ya no puede cambiar las horas de «${name}»`, 'ok');
+}
+const shiftLog = (sh) => (Array.isArray(sh.hours_log) ? sh.hours_log : []);
 const shiftsOn = (day) => S.shifts.filter((x) => x.day === day).sort((a, b) => a.start_time.localeCompare(b.start_time) || shiftTitle(a).localeCompare(shiftTitle(b), 'es'));
 const shiftById = (id) => S.shifts.find((x) => x.id === id) || null;
 const shiftRec = (base, f) => ({ ...base, ...f, staff_name: f.staff_id ? staffLabel(S.staff.find((x) => x.id === f.staff_id)) : '', user_name: userName(), device_id: S.device.id });
@@ -2107,6 +2189,8 @@ function viewSchedule() {
   // Etiquetas de la semana con su color (el administrador toca una para cambiarle el color)
   const legend = [...new Map(weekShifts.map((sh) => [shiftKey(sh), shiftTitle(sh)])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'es'));
   const drag = admin && isDesktop();
+  const canHours = (sh) => !admin && shiftIsOpen(sh);
+  const log = weekShifts.flatMap((sh) => shiftLog(sh).map((x) => ({ sh, ...x }))).sort((a, b) => String(b.at).localeCompare(String(a.at)));
   return `<div class="page">
     <div class="page-head"><h2>Horarios</h2>${admin ? '<div class="row gap wrap"><button class="btn" data-action="sched-copy"><i class="ic ic-calendar"></i> Copiar semana anterior</button></div>' : ''}</div>
     <div class="sched-nav">
@@ -2114,21 +2198,26 @@ function viewSchedule() {
       <div class="grow center"><b>${schWeekTitle(week)}</b><br>${week === schMonday() ? '<small class="muted">Esta semana</small>' : '<button class="btn sm ghost" data-action="sched-week" data-d="0">Ir a esta semana</button>'}</div>
       <button class="btn icon" data-action="sched-week" data-d="7" title="Semana siguiente" aria-label="Semana siguiente"><i class="ic ic-arrow-left flip"></i></button>
     </div>
-    ${admin ? `<p class="muted"><small>Toca <b>+ Agregar</b> para poner un turno, o un turno para cambiarlo o quitarlo.${drag ? ' <b>Arrastra</b> un turno a otro día para moverlo; con <b>Ctrl</b> presionada, se copia.' : ''} Los cajeros solo ven los horarios.</small></p>` : ''}
-    ${legend.length ? `<div class="sched-legend">${legend.map(([k, name]) => (admin ? `<button class="sched-tag" data-action="shift-color" data-key="${esc(k)}" data-name="${esc(name)}" title="Cambiar el color de «${esc(name)}»" style="--c:${keyColor(k)}">${esc(name)}</button>` : `<span class="sched-tag" style="--c:${keyColor(k)}">${esc(name)}</span>`)).join('')}</div>` : ''}
+    ${admin ? `<p class="muted"><small>Toca <b>+ Agregar</b> para poner un turno, o un turno para cambiarlo o quitarlo.${drag ? ' <b>Arrastra</b> un turno a otro día para moverlo; con <b>Ctrl</b> presionada, se copia.' : ''} Los cajeros solo ven los horarios; para dejarles cambiar las horas de una etiqueta, toca la etiqueta aquí abajo.</small></p>` : ''}
+    ${admin ? Object.entries(openLabels()).map(([k, name]) => `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-edit"></i> El cajero puede cambiar las horas de <b>${esc(name)}</b>.</span><button class="btn sm" data-action="shift-close" data-key="${esc(k)}" data-name="${esc(name)}">Cerrar permiso</button></div>`).join('')
+    : weekShifts.some(canHours) ? `<div class="warn"><i class="ic ic-edit"></i> Puedes cambiar la entrada y la salida de <b>${esc([...new Set(weekShifts.filter(canHours).map(shiftTitle))].join(', '))}</b>: toca el turno. Se le avisa al administrador.</div>` : ''}
+    ${legend.length ? `<div class="sched-legend">${legend.map(([k, name]) => (admin ? `<button class="sched-tag" data-action="shift-color" data-key="${esc(k)}" data-name="${esc(name)}" title="Color y permiso de «${esc(name)}»" style="--c:${keyColor(k)}">${esc(name)}${isOpenLabel(k) ? ' <i class="ic ic-edit"></i>' : ''}</button>` : `<span class="sched-tag" style="--c:${keyColor(k)}">${esc(name)}</span>`)).join('')}</div>` : ''}
     <div class="sched-grid">${days.map((d) => `<div class="sched-day ${d === today ? 'today' : ''} ${d < today ? 'past' : ''}" data-day="${d}">
         <div class="sched-dh"><b>${schDayName(d)}</b>${d === today ? ' <span class="badge sent">Hoy</span>' : ''}</div>
         ${shiftsOn(d).map((sh) => {
           const who = shiftWho(sh);
-          const inner = `<span class="sched-who">${esc(shiftTitle(sh))}${who ? ` <small>· ${esc(who)}</small>` : ''}</span><span class="sched-time">${shiftTime(sh)}</span>`;
+          const inner = `<span class="sched-who">${esc(shiftTitle(sh))}${who ? ` <small>· ${esc(who)}</small>` : ''}${canHours(sh) || shiftLog(sh).length ? ` <i class="ic ic-edit" title="${canHours(sh) ? 'Puedes cambiar las horas' : 'Un cajero cambió las horas'}"></i>` : ''}</span><span class="sched-time">${shiftTime(sh)}</span>`;
           const attrs = `class="sched-shift ${myId && sh.staff_id === myId ? 'mine' : ''}" style="--c:${shiftColor(sh)}"`;
-          return admin ? `<div ${attrs} role="button" tabindex="0" data-action="shift-edit" data-id="${sh.id}" data-day="${d}"${drag ? ' draggable="true" title="Toca para cambiar · arrastra para mover (Ctrl: copiar)"' : ' title="Cambiar o quitar"'}>${inner}</div>` : `<div ${attrs}>${inner}</div>`;
+          return admin ? `<div ${attrs} role="button" tabindex="0" data-action="shift-edit" data-id="${sh.id}" data-day="${d}"${drag ? ' draggable="true" title="Toca para cambiar · arrastra para mover (Ctrl: copiar)"' : ' title="Cambiar o quitar"'}>${inner}</div>` : canHours(sh) ? `<div ${attrs} role="button" tabindex="0" data-action="shift-hours" data-id="${sh.id}" title="Cambiar las horas">${inner}</div>` : `<div ${attrs}>${inner}</div>`;
         }).join('') || '<p class="muted sched-empty"><small>Sin horarios</small></p>'}
         ${admin ? `<button class="btn sm ghost sched-add" data-action="shift-edit" data-day="${d}">+ Agregar</button>` : ''}
       </div>`).join('')}</div>
     ${totals.length ? `<h3>Horas de la semana</h3>
     <div class="table-wrap"><table class="table compact"><thead><tr><th>Turno / persona</th><th class="r">Turnos</th><th class="r">Horas</th></tr></thead>
       <tbody>${totals.map((t) => `<tr class="${t.mine ? 'sched-me' : ''}"><td>${esc(t.name)}</td><td class="r">${t.n}</td><td class="r">${hoursText(t.min)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${log.length ? `<h3>Horas cambiadas por cajeros</h3>
+    <div class="table-wrap"><table class="table compact"><thead><tr><th>Turno</th><th>Antes</th><th>Después</th><th>Quién y cuándo</th></tr></thead>
+      <tbody>${log.map((x) => `<tr><td><b>${esc(shiftTitle(x.sh))}</b><br><small>${schDayName(x.sh.day)}</small></td><td>${esc(x.from)}</td><td><b>${esc(x.to)}</b></td><td><small>${esc(x.by || '')}<br>${dateTime(x.at)}</small></td></tr>`).join('')}</tbody></table></div>` : ''}
   </div>`;
 }
 
@@ -2202,21 +2291,51 @@ function shiftModal(id, day) {
   });
 }
 
-// Cambiar solo el color de una etiqueta (desde la leyenda de la semana)
+// El cajero cambia la entrada y la salida de un turno con permiso abierto. Necesita internet: la nube decide si se puede.
+function shiftHoursModal(id) {
+  const sh = shiftById(id);
+  if (!sh || !shiftIsOpen(sh)) return toast('El administrador ya cerró el permiso para cambiar este horario', 'err');
+  openModal(`<h2>Cambiar horas de «${esc(shiftTitle(sh))}»</h2>
+    <p class="muted">${schDayName(sh.day)} · ahora ${shiftTime(sh)}</p>
+    <div class="form-grid"><label>Entrada<input type="time" id="hrStart" value="${esc(sh.start_time)}"></label><label>Salida<input type="time" id="hrEnd" value="${esc(sh.end_time)}"></label></div>
+    <p class="muted"><small>Se le avisa al administrador de este cambio.</small></p>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="hrOk" data-enter>Guardar</button></div>`);
+  $('#hrOk').addEventListener('click', once(async () => {
+    const start = $('#hrStart').value, end = $('#hrEnd').value;
+    if (!start || !end) return toast('Escribe la hora de entrada y la de salida', 'err');
+    if (schMin(end) <= schMin(start)) return toast('La salida debe ser después de la entrada', 'err');
+    if (start === sh.start_time && end === sh.end_time) return closeModal();
+    try {
+      blockInPreview();
+      const row = await sync.rpc('pos_shift_hours', { p_id: sh.id, p_start: start, p_end: end });
+      await db.mergeRemote('work_shifts', [row], new Set());
+      closeModal();
+      await refresh();
+      toast('Horas cambiadas. Se le avisó al administrador.', 'ok');
+    } catch (e) {
+      if (!(e instanceof PreviewBlocked)) toast(e.net || /internet/i.test(e.message) ? 'Se necesita internet para cambiar el horario' : e.message, 'err');
+      sync.syncNow(); // si el permiso se cerró, que la pantalla se ponga al día
+    }
+  }));
+}
+
+// Color de una etiqueta y permiso para que el cajero cambie sus horas (desde la leyenda de la semana)
 function shiftColorModal(key, name) {
   if (!isAdmin()) return toast('Solo el administrador cambia los horarios', 'err');
   let picked = shiftColors()[key] || '';
-  openModal(`<h2>Color de «${esc(name)}»</h2>
-    <p class="muted"><small>Se aplica a todos los turnos con esta etiqueta, en todas las semanas.</small></p>
+  openModal(`<h2>Etiqueta «${esc(name)}»</h2>
+    <p class="muted"><small>Color: se aplica a todos los turnos con esta etiqueta, en todas las semanas.</small></p>
     ${paletteHtml(picked)}
+    <label class="check"><input type="checkbox" id="scOpen" ${isOpenLabel(key) ? 'checked' : ''}> Permitir que el cajero en turno cambie las horas de «${esc(name)}»</label>
+    <p class="muted"><small>Solo la entrada y la salida de sus turnos, no los días ni las demás etiquetas. Te llega un aviso con cada cambio y el permiso sigue abierto hasta que lo cierres.</small></p>
     <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="scOk">Guardar</button></div>`);
   bindPalette($('#modal .sched-colors'), (c) => { picked = c; });
   $('#scOk').addEventListener('click', async () => {
-    const pair = shiftColorPair(key, picked);
+    const pairs = [shiftColorPair(key, picked), shiftOpenPair(key, name, $('#scOpen').checked)].filter(Boolean);
     closeModal();
-    if (!pair) return;
-    await saveMany([pair]);
-    toast('Color guardado', 'ok');
+    if (!pairs.length) return;
+    await saveMany(pairs);
+    toast('Guardado', 'ok');
   });
 }
 
@@ -2545,8 +2664,7 @@ function prodListHtml() {
   const cat = S.prodCat || '';
   const sf = S.prodStock || 'all';
   const cf = costF();
-  const list = S.products.filter((p) => (!t || norm(p.name).includes(t) || norm(p.sku).includes(t) || codesOf(p).some((c) => c.includes(t)) || norm(p.category).includes(t))
-    && (cat === '' || (cat === '__none' ? !p.category : p.category === cat)) && stockFilter(p, sf) && costFilter(p, cf));
+  const list = (t ? rankProducts(S.products, S.prodSearch, { partialCode: true }) : S.products).filter((p) => (cat === '' || (cat === '__none' ? !p.category : p.category === cat)) && stockFilter(p, sf) && costFilter(p, cf));
   const edit = cf !== 'all' && can('products_edit');
   const sold = cf !== 'all' ? salesByProduct(30) : null;
   if (sold) list.sort((a, b) => (sold.get(b.id) || 0) - (sold.get(a.id) || 0) || byName(a, b));
@@ -3043,6 +3161,138 @@ function stockAdjustModal(p, onDone) {
   });
 }
 
+// ---------- FABRICAR ----------
+// Obtener un producto a partir de otros (p. ej. 4 rollos de Papel Unitario de un paquete de 4). Todo son movimientos de
+// existencia de tipo 'make' con el mismo ref_id: lo que se usa sale y lo que se obtiene entra. No hay otra tabla: el
+// registro y las recetas usadas antes salen de esos movimientos. Deshacer agrega los movimientos contrarios.
+function makeBatches() {
+  const m = new Map();
+  for (const x of S.movements) {
+    if (x.type !== 'make' || !x.ref_id) continue;
+    if (!m.has(x.ref_id)) m.set(x.ref_id, []);
+    m.get(x.ref_id).push(x);
+  }
+  return [...m].map(([id, moves]) => {
+    moves.sort(byDate);
+    // Lo que se hizo al principio: el primer movimiento de cada producto (los de deshacer son posteriores y con signo contrario)
+    const first = new Map(), net = new Map();
+    for (const x of moves) {
+      if (!first.has(x.product_id)) first.set(x.product_id, Number(x.qty));
+      net.set(x.product_id, r2((net.get(x.product_id) || 0) + Number(x.qty)));
+    }
+    return {
+      id, at: moves[0].created_at, by: moves[0].user_name, undone: [...net.values()].every((q) => !q),
+      used: [...first].filter(([, q]) => q < 0).map(([pid, q]) => ({ id: pid, qty: -q })),
+      made: [...first].filter(([, q]) => q > 0).map(([pid, q]) => ({ id: pid, qty: q })),
+    };
+  }).sort((a, b) => b.at.localeCompare(a.at));
+}
+// Recetas: lo que ya se ha fabricado, en su proporción más chica (3 paquetes → 12 rollos queda como 1 → 4)
+function makeRecipes() {
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const out = new Map();
+  for (const b of makeBatches()) {
+    const made = b.made[0];
+    if (b.undone || !made || !b.used.length || [made, ...b.used].some((x) => !product(x.id) || product(x.id).active === false)) continue;
+    const key = [made.id, ...b.used.map((x) => x.id).sort()].join('|');
+    if (out.has(key)) continue;
+    const all = [made, ...b.used].map((x) => x.qty);
+    const g = all.every(Number.isInteger) ? all.reduce(gcd) : 1;
+    out.set(key, { key, out: { id: made.id, qty: r2(made.qty / g) }, used: b.used.map((x) => ({ id: x.id, qty: r2(x.qty / g) })) });
+  }
+  return [...out.values()];
+}
+const makeQty = (x) => `${qtyFmt(x.qty, product(x.id)?.unit)} de ${product(x.id)?.name || 'Producto eliminado'}`;
+const MAKE_LIST = 60;
+function viewMake() {
+  const recipes = makeRecipes(), all = makeBatches();
+  return `<div class="page">
+    <div class="page-head"><h2>Fabricar</h2><button class="btn primary" data-action="make-new">+ Fabricar producto</button></div>
+    <p class="muted">Obtén un producto a partir de otros: por ejemplo, abre un paquete de papel y conviértelo en 4 rollos sueltos. Baja la existencia de lo que usas y sube la de lo que obtienes.</p>
+    ${recipes.length ? `<h3>Usados antes</h3><div class="make-recipes">${recipes.slice(0, 24).map((x) => `<button class="make-card" data-action="make-again" data-key="${esc(x.key)}">
+        <span class="make-from">${x.used.map((u) => esc(makeQty(u))).join('<br>')}</span><i class="ic ic-arrow-down"></i><b>${esc(makeQty(x.out))}</b></button>`).join('')}</div>` : ''}
+    <h3>Registro</h3>
+    <div class="table-wrap"><table class="table"><thead><tr><th>Fecha</th><th>Se usó</th><th>Se obtuvo</th><th>Usuario</th><th></th></tr></thead>
+      <tbody>${all.slice(0, MAKE_LIST).map((b) => `<tr class="${b.undone ? 'inactive' : ''}"><td><small>${dateTime(b.at)}</small></td>
+        <td>${b.used.map((x) => esc(makeQty(x))).join('<br>')}</td><td><b>${b.made.map((x) => esc(makeQty(x))).join('<br>')}</b></td>
+        <td><small>${esc(b.by || '')}</small></td><td class="r">${b.undone ? '<span class="badge cancelled">Deshecho</span>' : `<button class="btn sm" data-action="make-undo" data-id="${b.id}">Deshacer</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Todavía no se ha fabricado nada.</td></tr>'}</tbody></table></div>
+    ${all.length > MAKE_LIST ? `<p class="muted"><small>Se muestran los ${MAKE_LIST} más recientes.</small></p>` : ''}</div>`;
+}
+function makeModal(recipe) {
+  const st = { used: (recipe?.used || []).map((x) => ({ ...x })), out: recipe ? { ...recipe.out } : null, times: 1, setCost: null };
+  openModal(`<h2>Fabricar producto</h2><div id="mkBody"></div>
+    <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="mkOk">Fabricar</button></div>`, { wide: true });
+  const body = $('#mkBody');
+  const line = (x, k, extra) => { const p = product(x.id); return `<div class="make-line"><span class="grow"><b>${esc(p.name)}</b><br><small class="muted mkStock" data-k="${k}"></small></span>
+      <input class="num mkQty" data-k="${k}" inputmode="decimal" autocomplete="off" aria-label="Cantidad de ${esc(p.name)}" value="${x.qty}"><small>${esc(p.unit || 'pz')}</small>${extra}</div>`; };
+  // Costo de una pieza de lo que se obtiene: lo que cuestan los productos usados entre lo que rinde. Sin costo de alguno no se calcula.
+  const unitCost = () => (st.out?.qty > 0 && st.used.length && st.used.every((x) => Number(product(x.id)?.cost) > 0)
+    ? r2(st.used.reduce((t, x) => t + x.qty * Number(product(x.id).cost), 0) / st.out.qty) : 0);
+  const update = () => {
+    $$('.mkStock', body).forEach((el) => {
+      const out = el.dataset.k === 'out', x = out ? st.out : st.used[el.dataset.k];
+      if (!S.tracked.has(x.id)) { el.textContent = 'No lleva control de existencia'; return; }
+      const now = stockOf(x.id), after = r2(now + (out ? 1 : -1) * x.qty * st.times);
+      el.textContent = `Existencia: ${r2(now)} → ${after}`;
+      el.classList.toggle('low', after < 0);
+    });
+    const c = can('see_costs') ? unitCost() : 0, p = st.out && product(st.out.id), cur = Number(p?.cost) || 0;
+    if (p && st.setCost === null) st.setCost = !cur; // sin costo declarado se propone guardarlo; si ya tiene, se deja como está
+    $('#mkCost', body).innerHTML = c && p ? `<p>Costo de ${esc(p.name)}: <b>${fmt(c)}</b> <small class="muted">(${cur ? `ahora tiene ${fmt(cur)}` : 'ahora no tiene costo'})</small></p>
+      ${can('products_edit') && c !== r2(cur) ? `<label class="check"><input type="checkbox" id="mkSet" ${st.setCost ? 'checked' : ''}> Guardar ${fmt(c)} como su costo</label>` : ''}` : '';
+    $('#mkSet', body)?.addEventListener('change', (e) => { st.setCost = e.target.checked; });
+    $('#mkSum', body).textContent = st.out && st.used.length && st.times > 1 ? `En total: ${st.used.map((x) => makeQty({ ...x, qty: x.qty * st.times })).join(' + ')} → ${makeQty({ ...st.out, qty: st.out.qty * st.times })}` : '';
+  };
+  const draw = (focus) => {
+    body.innerHTML = `<h3>Se usa</h3>${st.used.map((x, i) => line(x, i, `<button type="button" class="btn sm ghost mkDel" data-i="${i}" title="Quitar" aria-label="Quitar">✕</button>`)).join('')}
+      ${catalogSearchBox(0, 'mkFrom', st.used.length ? 'Agregar otro producto que se usa…' : 'Busca el producto que se usa (ej. paquete de papel)…')}
+      <h3>Se obtiene</h3>${st.out ? line(st.out, 'out', '<button type="button" class="btn sm ghost" id="mkOutDel" title="Cambiar" aria-label="Cambiar">✕</button>') : catalogSearchBox(0, 'mkTo', 'Busca el producto que se obtiene (ej. papel unitario)…')}
+      <label class="make-times">¿Cuántas veces?<input class="num" id="mkTimes" inputmode="numeric" autocomplete="off" value="${st.times}"></label>
+      <p class="muted" id="mkSum"></p><div id="mkCost"></div>`;
+    $$('.mkQty', body).forEach((el) => el.addEventListener('input', () => { (el.dataset.k === 'out' ? st.out : st.used[el.dataset.k]).qty = num(el.value); update(); }));
+    $$('.mkDel', body).forEach((b) => b.addEventListener('click', () => { st.used.splice(b.dataset.i, 1); draw(); }));
+    $('#mkOutDel', body)?.addEventListener('click', () => { st.out = null; st.setCost = null; draw('.mkTo'); });
+    $('#mkTimes', body).addEventListener('input', (e) => { st.times = num(e.target.value); update(); });
+    const taken = (p) => { const t = st.out?.id === p.id || st.used.some((x) => x.id === p.id); if (t) toast(`${p.name} ya está en la lista`, 'err'); return t; };
+    bindCatalogSearch(body, 'mkFrom', (_, p) => { if (taken(p)) return; st.used.push({ id: p.id, qty: 1 }); draw(`.mkQty[data-k="${st.used.length - 1}"]`); });
+    bindCatalogSearch(body, 'mkTo', (_, p) => { if (taken(p)) return; st.out = { id: p.id, qty: 1 }; draw('.mkQty[data-k="out"]'); });
+    update();
+    const f = focus && $(focus, body);
+    if (f) { f.focus(); f.select?.(); }
+  };
+  draw(recipe ? '#mkTimes' : '.mkFrom');
+  $('#mkOk').addEventListener('click', once(async () => {
+    if (!st.used.length) return toast('Elige qué producto se usa', 'err');
+    if (!st.out) return toast('Elige qué producto se obtiene', 'err');
+    if (!(st.times > 0) || !Number.isInteger(st.times)) return toast('Escribe cuántas veces (un número entero)', 'err');
+    if ([...st.used, st.out].some((x) => !(r2(x.qty) > 0))) return toast('Escribe la cantidad de cada producto', 'err');
+    const used = st.used.map((x) => ({ p: product(x.id), q: r2(x.qty * st.times) }));
+    const made = { p: product(st.out.id), q: r2(st.out.qty * st.times) };
+    if (!made.p || used.some((x) => !x.p)) return toast('Uno de los productos ya no existe', 'err');
+    const cost = $('#mkSet') && st.setCost ? unitCost() : 0;
+    if (!await sensible([
+      ...[...used, made].map((x) => oddPiece(x.p, x.q)),
+      ...used.map((x) => S.tracked.has(x.p.id) && stockOf(x.p.id) < x.q && `${x.p.name}: el sistema solo tiene ${qtyFmt(stockOf(x.p.id), x.p.unit)} y se usarían ${qtyFmt(x.q, x.p.unit)}`),
+      made.q > 500 && `${made.p.name}: ${qtyFmt(made.q, made.p.unit)} es una cantidad muy alta`, cost && oddCost(made.p, cost)])) return;
+    const ref = uuid();
+    const pairs = used.map((x) => movement(x.p.id, -x.q, 'make', ref, `Se usó para ${qtyFmt(made.q, made.p.unit)} de ${made.p.name}`));
+    pairs.push(movement(made.p.id, made.q, 'make', ref, `Se obtuvo de ${used.map((x) => `${qtyFmt(x.q, x.p.unit)} de ${x.p.name}`).join(' + ')}`));
+    if (cost) pairs.push(['products', { ...made.p, cost }]);
+    closeModal();
+    await saveMany(pairs, { ref_id: ref, note: 'Fabricar' });
+    toast(`Listo: ${qtyFmt(made.q, made.p.unit)} de ${made.p.name}`, 'ok');
+  }));
+}
+async function undoMake(id) {
+  const find = () => makeBatches().find((x) => x.id === id && !x.undone);
+  const b = find();
+  if (!b) return;
+  if (!await ask(`¿Deshacer? Regresa ${b.used.map(makeQty).join(' + ')} y se quita ${b.made.map(makeQty).join(' + ')} de la existencia.`, { yes: 'Deshacer', danger: true })) return;
+  if (!find()) return toast('Ya estaba deshecho', 'err'); // en otro equipo, mientras se preguntaba
+  await saveMany([...b.used.map((x) => movement(x.id, x.qty, 'make', id, 'Se deshizo Fabricar')), ...b.made.map((x) => movement(x.id, -x.qty, 'make', id, 'Se deshizo Fabricar'))]);
+  toast('Se deshizo: la existencia quedó como antes', 'ok');
+}
+
 // ---------- CAJA (fondo, ingresos/egresos y corte) ----------
 // Cada dispositivo es una caja: se abre con un fondo, se registran entradas y salidas de
 // efectivo y al cerrar se cuenta el dinero contra lo que el sistema espera.
@@ -3125,7 +3375,8 @@ async function openCashModal(then) {
   // Antes de abrir otra, se revisa en la nube si ya hay una caja abierta en otro dispositivo
   if (navigator.onLine && sync.status.loggedIn) {
     toast('Revisando si ya hay una caja abierta…');
-    try { await sync.syncNow(); } catch { /* sin conexión: se sigue con lo local */ }
+    // (a lo más 8 segundos: con internet lento o caído se sigue con lo que hay en este equipo)
+    await Promise.race([sync.syncNow(), new Promise((res) => setTimeout(res, 8000))]);
     await loadAll();
     if (S.session) {
       render();
@@ -3140,7 +3391,7 @@ async function openCashModal(then) {
     ${last ? `<p class="muted"><small>Último corte: ${dateTime(last.closed_at)} · contado ${fmt(last.counted_amount)}</small></p>` : ''}
     <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar ${sc('Esc')}</button><button class="btn primary" id="openOk" data-enter>Abrir caja ${sc('Enter')}</button></div>`);
   $('#openAmt').select();
-  $('#openOk').addEventListener('click', async () => {
+  $('#openOk').addEventListener('click', once(async () => {
     const amount = r2(num($('#openAmt').value));
     if (amount < 0) return toast('El fondo no puede ser negativo', 'err');
     if (!await sensible([oddMoney('Fondo inicial', amount, 30000)])) return;
@@ -3153,7 +3404,7 @@ async function openCashModal(then) {
     await saveMany([['cash_sessions', sess]]);
     toast(`Caja abierta con ${fmt(amount)}`, 'ok');
     then?.();
-  });
+  }));
 }
 
 function cashMoveModal(type) {
@@ -3349,7 +3600,7 @@ function cashViewModal(sess) {
 }
 
 // ---------- FICHA DEL PRODUCTO ----------
-const MOV_TYPE = { count: 'Conteo rápido', tortilla: 'Tortilla recibida', sale: 'Venta', sale_cancel: 'Cancelación de venta', sale_return: 'Devolución', purchase: 'Compra', adjust: 'Ajuste', import: 'Importación', initial: 'Existencia inicial' };
+const MOV_TYPE = { make: 'Fabricar', count: 'Conteo rápido', tortilla: 'Tortilla recibida', sale: 'Venta', sale_cancel: 'Cancelación de venta', sale_return: 'Devolución', purchase: 'Compra', adjust: 'Ajuste', import: 'Importación', initial: 'Existencia inicial' };
 const CHANGE_SOURCE = { manual: 'Edición manual', purchase: 'Compra', ai_ticket: 'Ticket con IA', import: 'Importación', baseline: 'Valor al iniciar el historial' };
 const FIELD_LABEL = { price: 'Precio de venta', cost: 'Costo' };
 const byDate = (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
@@ -3659,7 +3910,7 @@ function expenseModal(exp, draft) {
   });
   if (isNew) form.category.focus();
 
-  $('#exSave')?.addEventListener('click', async () => {
+  $('#exSave')?.addEventListener('click', once(async () => {
     read();
     const amount = cashFixed ? num(exp.amount) : r2(num(e.amount));
     if (!String(e.category || '').trim()) return toast('Escribe o elige la categoría del gasto', 'err');
@@ -3687,7 +3938,7 @@ function expenseModal(exp, draft) {
       await saveMany(pairs);
       toast(`${isNew ? 'Gasto registrado' : 'Gasto actualizado'}: ${rec.folio} por ${fmt(amount)}${d > 0 ? ` · egreso de caja ${fmt(d)}` : d < 0 ? ` · regresan ${fmt(-d)} a la caja` : ''}`, 'ok');
     } catch (err) { if (!(err instanceof PreviewBlocked)) toast(err.message, 'err'); }
-  });
+  }));
 
   $('#exDel')?.addEventListener('click', async () => {
     if (!isAdmin()) return toast('Solo el administrador puede eliminar gastos', 'err');
@@ -4556,13 +4807,11 @@ function confidentMatch(list) {
 function catalogSearch(text, limit = 6) {
   const t = String(text || '').trim();
   if (t.length < 2) return [];
-  const exact = S.products.filter((p) => p.active !== false && (hasCode(p, t) || (p.sku && norm(p.sku) === norm(t))));
+  // Primero los que tienen todas las palabras escritas; luego los parecidos (abreviaturas, palabras de más)
+  const exact = rankProducts(S.products.filter((p) => p.active !== false), t).filter((p) => productRank(p, t) <= 3).slice(0, limit);
+  if (exact.length >= limit) return exact;
   const seen = new Set(exact.map((p) => p.id));
-  const byName = matchProducts(t, limit + exact.length).filter((x) => x.score >= 0.25 && !seen.has(x.p.id)).map((x) => x.p);
-  // Si escribió parte de una palabra (menos de 3 letras por palabra), también se busca el texto tal cual dentro del nombre
-  const q = norm(t);
-  const contains = byName.length < limit ? S.products.filter((p) => p.active !== false && !seen.has(p.id) && !byName.includes(p) && norm(p.name).includes(q)).slice(0, limit) : [];
-  return [...exact, ...byName, ...contains].slice(0, limit);
+  return [...exact, ...matchProducts(t, limit + exact.length).filter((x) => x.score >= 0.25 && !seen.has(x.p.id)).map((x) => x.p)].slice(0, limit);
 }
 // Caja de búsqueda con resultados debajo (un clic o Enter elige el primero)
 function catalogSearchBox(idx, cls, placeholder = 'Buscar en el catálogo: nombre, código de barras o SKU…') {
@@ -4828,12 +5077,15 @@ function saleState(s) {
   return all ? { key: 'returned', label: 'Devuelta' } : { key: 'partial', label: 'Devolución parcial' };
 }
 const canReturn = () => can('returns') || can('cancel_sales');
+// Monto libre: renglones cobrados sin elegir producto
+const freeItems = (s) => (s.items || []).filter((i) => !i.product_id);
+const freeChip = (s) => { const f = freeItems(s); return f.length ? `<span class="free-chip" title="${esc(`Se cobró sin elegir producto: ${f.map((i) => `${i.name} ${fmt(i.qty * i.price)}`).join(', ')}`)}"><i class="ic ic-dollar"></i> Monto libre ${fmt(f.reduce((t, i) => t + i.qty * i.price, 0))}</span>` : ''; };
 const SALE_BADGE = { ok: 'mv-purchase', partial: 'mv-adjust', returned: 'mv-sale_cancel', cancelled: 'mv-sale' };
 
 function viewSales() {
   const t = norm(S.salesSearch);
   const since = S.salesRange === 'all' ? '' : rangeStart(S.salesRange);
-  const list = S.sales.filter((s) => (!since || s.created_at >= since) && (!t || norm(s.folio).includes(t) || norm(s.seller).includes(t) || norm(s.customer_name).includes(t) || s.items.some((i) => norm(i.name).includes(t))));
+  const list = S.sales.filter((s) => (!since || s.created_at >= since) && (!t || norm(s.folio).includes(t) || norm(s.seller).includes(t) || norm(s.customer_name).includes(t) || s.items.some((i) => hasWords(i.name, t))));
   const shown = list.slice(0, S.salesLimit);
   const ok = list.filter((s) => s.status === 'completed');
   const gross = r2(ok.reduce((a, s) => a + Number(s.total), 0));
@@ -4851,10 +5103,10 @@ function viewSales() {
     <input id="slSearch" type="search" placeholder="Buscar por folio (ej. ${esc(S.device.prefix)}-00012), producto, cajero o cliente…" value="${esc(S.salesSearch)}">
     <div class="table-wrap"><table class="table">
       <thead><tr><th>Folio</th><th>Fecha</th><th>Cajero</th><th>Pago</th><th>Productos</th><th class="r">Total</th><th>Estado</th><th></th></tr></thead>
-      <tbody>${shown.map((s) => { const st = saleState(s); const ret = returnedAmount(s); return `<tr class="${s.status === 'cancelled' ? 'inactive' : ''}">
+      <tbody>${shown.map((s) => { const st = saleState(s); const ret = returnedAmount(s); return `<tr class="${s.status === 'cancelled' ? 'inactive' : ''} ${freeItems(s).length ? 'has-free' : ''}">
         <td><b>${esc(s.folio)}</b></td><td><small>${dateTime(s.created_at)}</small></td><td><small>${esc(s.seller || '')}</small></td>
         <td>${payChips(s)}${s.customer_name ? `<br><small>${esc(s.customer_name)}</small>` : ''}</td>
-        <td><small>${esc(s.items.slice(0, 3).map((i) => `${i.qty} × ${i.name}`).join(', '))}${s.items.length > 3 ? ` y ${s.items.length - 3} más` : ''}</small></td>
+        <td><small>${esc(s.items.slice(0, 3).map((i) => `${i.qty} × ${i.name}`).join(', '))}${s.items.length > 3 ? ` y ${s.items.length - 3} más` : ''}</small>${freeItems(s).length ? `<br>${freeChip(s)}` : ''}</td>
         <td class="r">${fmt(s.total)}${ret ? `<br><small class="neg">−${fmt(ret)}</small>` : ''}</td>
         <td><span class="mv ${SALE_BADGE[st.key]}">${st.label}</span></td>
         <td class="r nowrap"><button class="btn sm" data-action="sale-open" data-id="${s.id}">Ver</button>${canReturn() && (st.key === 'ok' || st.key === 'partial') ? ` <button class="btn sm" data-action="sale-return" data-id="${s.id}">Devolución</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="8" class="muted">No hay ventas en este periodo.</td></tr>'}</tbody>
@@ -4925,7 +5177,7 @@ function returnModal(s) {
   $('#rtAll').addEventListener('click', () => { $$('.rtQty').forEach((el) => { el.value = el.dataset.max; }); upd(); });
   $('#rtNone').addEventListener('click', () => { $$('.rtQty').forEach((el) => { el.value = 0; }); upd(); });
   upd();
-  $('#rtOk').addEventListener('click', async () => {
+  $('#rtOk').addEventListener('click', once(async () => {
     const sel = read();
     if (!sel.length) return toast('Escribe cuántas piezas se devuelven', 'err');
     if (sel.some((x) => num($(`.rtQty[data-idx="${x.l.idx}"]`).value) > x.l.left)) return toast('No se puede devolver más de lo que se vendió', 'err');
@@ -4951,7 +5203,7 @@ function returnModal(s) {
       ${method === 'cash' ? `<p class="change">Entrega al cliente: <b>${fmt(amount)}</b></p>` : ''}</div>${returnTicketHtml(ret)}
       <div class="row gap end"><button class="btn" id="rtPrint"><i class="ic ic-printer"></i> Imprimir</button><button class="btn primary" data-action="close">Listo</button></div>`);
     $('#rtPrint').addEventListener('click', () => printHtml(returnTicketHtml(ret)));
-  });
+  }));
 }
 
 // ---------- REPORTES ----------
@@ -5562,7 +5814,7 @@ afterRender.day = (main) => {
 
 function saleModal(s) {
   if (!s) return;
-  openModal(`${ticketHtml(s)}<div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button>
+  openModal(`${freeItems(s).length ? `<p class="center">${freeChip(s)}</p>` : ''}${ticketHtml(s)}<div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button>
     ${s.status === 'completed' && can('cancel_sales') && !returnsOf(s).length ? '<button class="btn danger ghost" id="saleCancel">Cancelar venta</button>' : ''}
     ${canReturn() && ['ok', 'partial'].includes(saleState(s).key) ? `<button class="btn" data-action="sale-return" data-id="${s.id}">Devolución</button>` : ''}
     <button class="btn" data-action="print-ticket" data-id="${s.id}"><i class="ic ic-printer"></i> Reimprimir</button></div>`);
@@ -5733,7 +5985,7 @@ function unusedModal(sel = new Set(), q = '') {
   };
   const filter = () => {
     const t = norm($('#unQ').value.trim());
-    rows.forEach((r) => { r.hidden = !!t && !r.dataset.name.includes(t); });
+    rows.forEach((r) => { r.hidden = !!t && !hasWords(r.dataset.name, t); });
     $('#unEmpty').hidden = rows.some((r) => !r.hidden);
   };
   const shown = () => rows.filter((r) => !r.hidden).map((r) => $('input', r));
@@ -6433,6 +6685,11 @@ const actions = {
   'go-view': (el) => goView(el.dataset.view),
   'sched-week': (el) => { const d = Number(el.dataset.d); S.schedWeek = d ? schAdd(S.schedWeek || schMonday(), d) : schMonday(); render(); },
   'shift-edit': (el) => shiftModal(el.dataset.id || '', el.dataset.day),
+  'make-new': guard('stock_adjust', () => makeModal()),
+  'make-again': guard('stock_adjust', (el) => makeModal(makeRecipes().find((x) => x.key === el.dataset.key))),
+  'make-undo': guard('stock_adjust', (el) => undoMake(el.dataset.id)),
+  'shift-hours': (el) => shiftHoursModal(el.dataset.id),
+  'shift-close': (el) => closeShiftOpen(el.dataset.key, el.dataset.name),
   'shift-color': (el) => shiftColorModal(el.dataset.key, el.dataset.name),
   'missing-list': () => missingModal(),
   'negatives': () => negativesModal(),
@@ -6455,7 +6712,11 @@ const actions = {
   'staff-new': () => staffModal(null),
   'staff-edit': (el) => staffModal(S.staff.find((x) => x.id === el.dataset.id)),
   'show-rejected': showRejected,
-  'sync-now': () => { if (!sync.status.loggedIn) { S.view = 'settings'; render(); return; } sync.syncNow(); },
+  'sync-now': async () => {
+    if (!sync.status.loggedIn) { S.view = 'settings'; render(); return; }
+    await sync.syncNow();
+    if (sync.status.failSince) toast(`No se pudo sincronizar: ${sync.status.online ? sync.status.error : 'sin internet'}. Se sigue intentando.`, 'err');
+  },
   'mp-terminals': guard('settings', loadTerminals),
   'mp-unlink': guard('settings', unlinkTerminal),
   'backup': guard('settings', async () => download(`respaldo-pos-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(await db.exportAll()), 'application/json')),
@@ -6616,8 +6877,8 @@ const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!VAPID_PUBLIC_KEY;
 const canNotify = () => sync.status.loggedIn && can('reports');
-const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)'], ['low_margin', 'Productos comprados con margen menor a 35% (solo administradores)'], ['purchase_edited', 'Cambios a una compra ya recibida (solo administradores)'], ['cash_move', 'Cada ingreso o egreso de efectivo de la caja (solo administradores)'], ['no_sales', 'Hora y media sin ventas, de 7 a. m. a 12 a. m. (solo administradores)']];
-const pushEvents = async () => ({ cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, no_sales: true, ...((await db.getMeta('pushEvents')) || {}) });
+const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)'], ['low_margin', 'Productos comprados con margen menor a 35% (solo administradores)'], ['purchase_edited', 'Cambios a una compra ya recibida (solo administradores)'], ['cash_move', 'Cada ingreso o egreso de efectivo de la caja (solo administradores)'], ['no_sales', 'Hora y media sin ventas, de 7 a. m. a 12 a. m. (solo administradores)'], ['shift_changed', 'Un cajero cambió las horas de un turno (solo administradores)']];
+const pushEvents = async () => ({ cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, no_sales: true, shift_changed: true, ...((await db.getMeta('pushEvents')) || {}) });
 async function pushSub() {
   if (!pushSupported()) return null;
   const reg = await navigator.serviceWorker.ready;
@@ -6777,7 +7038,7 @@ async function fillTgBot(kind) {
     box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${who}. Mándale fotos de tickets al bot y aparecerán en <b>Compras → Tickets recibidos</b>.</p>
       <div class="row gap wrap"><button class="btn ghost" id="${id('off')}">Desactivar</button></div>`;
   } else {
-    const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, no_sales: true, ...(cur.events || {}) };
+    const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, no_sales: true, shift_changed: true, ...(cur.events || {}) };
     box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${who}. Avisar de:</p>
       ${PUSH_EVENTS.map(([k, l]) => `<label class="check"><input type="checkbox" class="tgEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}
       <div class="row gap wrap"><button class="btn" id="${id('test')}">Enviar prueba</button><button class="btn ghost" id="${id('off')}">Desactivar</button></div>`;

@@ -1000,3 +1000,23 @@ button.sched-tag:hover { border-color: var(--c); }
 #syncBar { margin-left: var(--nav-w); display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; padding: 8px 12px; background: #991b1b; color: #fff; font-size: .9rem; }
 #syncBar .btn { background: #fff; color: #991b1b; }
 @media (max-width: 700px) { #syncBar { margin-left: 0; } }
+
+/* Ventas con monto libre (cobro sin elegir producto) */
+.free-chip { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; padding: 2px 8px; border-radius: 999px; font-size: .78rem; font-weight: 700; white-space: nowrap; background: #ffedd5; border: 1px solid #fb923c; color: #9a3412; }
+tr.has-free > td:first-child { box-shadow: inset 4px 0 0 #f97316; }
+
+/* Barra de sincronización: el texto ocupa lo que cabe y el botón queda a un lado */
+#syncBar > span { flex: 0 1 900px; min-width: 240px; }
+
+/* Fabricar */
+.ic-make { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z'/%3E%3C/svg%3E"); }
+.mv-make { background: #ccfbf1; color: #115e59; }
+.make-recipes { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.make-card { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px; font: inherit; text-align: center; background: #fff; color: var(--text); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
+.make-card:hover { border-color: var(--primary); }
+.make-card .ic { color: var(--primary); }
+.make-from { color: var(--muted); font-size: .9rem; }
+.make-line { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.make-line .num { width: 80px; }
+.make-times { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; gap: 10px; margin: 14px 0 6px; }
+.make-times input { width: 80px; }

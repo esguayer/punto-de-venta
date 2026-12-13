@@ -56,8 +56,9 @@ function open() {
       if (!db.objectStoreNames.contains('images')) db.createObjectStore('images', { keyPath: 'path' });
       if (!db.objectStoreNames.contains('image_queue')) db.createObjectStore('image_queue', { keyPath: 'seq', autoIncrement: true });
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    // Si el navegador cierra la base (p. ej. por falta de espacio), la siguiente operación la vuelve a abrir
+    req.onsuccess = () => { const db = req.result; db.onclose = () => { dbPromise = null; }; resolve(db); };
+    req.onerror = () => { dbPromise = null; reject(req.error); };
   });
   return dbPromise;
 }
