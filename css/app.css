@@ -1027,3 +1027,19 @@ tr.has-free > td:first-child { box-shadow: inset 4px 0 0 #f97316; }
 .fav-row kbd.fav-key { min-width: 58px; text-align: center; font-size: .72rem; }
 .po-ticket { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rv-manual td { background: rgba(16,185,129,.06); }
+
+/* Buscador del catálogo con tarjetas (orden de compra): mismas tarjetas que Vender, más compactas */
+.cat-results.cat-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; padding: 8px; max-height: 360px; background: var(--bg, #f8fafc); }
+.cat-results.cat-tiles > small { grid-column: 1 / -1; padding: 4px; }
+.pick-tile { border-radius: 14px; padding: 6px; gap: 6px; }
+.pick-tile .tile-media { border-radius: 10px; }
+.pick-tile .tile-initials { font-size: 1.3rem; }
+.pick-tile .tile-name { font-size: .82rem; }
+.pick-tile .tile-price { font-size: .9rem; }
+.pick-tile .tile-price small { font-weight: 500; color: var(--muted); font-size: .7rem; }
+.pick-tile.first { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-ring); }
+.po-add { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; padding: 12px; border: 2px solid var(--primary); border-radius: 14px; background: var(--primary-l); }
+.po-add > b { display: flex; align-items: center; gap: 8px; align-self: flex-start; padding: 6px 14px; border-radius: 20px; background: var(--primary); color: #fff; font-size: .95rem; }
+.po-add > b .ic { width: 18px; height: 18px; }
+.po-add input { background: #fff; }
+td .cat-results.cat-tiles { min-width: 260px; }

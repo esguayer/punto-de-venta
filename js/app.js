@@ -4279,7 +4279,7 @@ function poModal(order, opts = {}) {
           : `${isPendingLine(i) ? `<div class="po-pend"><span class="badge pend">Pendiente de alta</span> <b>${esc(i.name)}</b> <small class="muted">(así venía en el ticket)</small>${o.source === 'ai_ticket' ? `<button type="button" class="btn sm ghost poToLine" data-line="perishable" data-idx="${idx}"><i class="ic ic-leaf"></i> Perecederos</button><button type="button" class="btn sm ghost poToLine" data-line="ignored" data-idx="${idx}">Ignorar</button>` : ''}</div>` : ''}
             ${changing.has(idx) ? `<div class="po-pend"><span class="badge">Cambiando</span> <b>${esc(i.name)}</b>${i.ticket_name && i.ticket_name !== i.name ? ` <small class="muted">(ticket: ${esc(i.ticket_name)})</small>` : ''}
               <button type="button" class="btn sm ghost poChangeNo" data-idx="${idx}">Cancelar</button>${o.source === 'ai_ticket' || i.ticket_name ? `<button type="button" class="btn sm ghost poToPending" data-idx="${idx}">⏳ Dejar pendiente</button><button type="button" class="btn sm ghost poToLine" data-line="perishable" data-idx="${idx}"><i class="ic ic-leaf"></i> Perecederos</button><button type="button" class="btn sm ghost poToLine" data-line="ignored" data-idx="${idx}">Ignorar</button>` : ''}</div>` : ''}
-            ${catalogSearchBox(idx, 'poFind', isPendingLine(i) || changing.has(idx) ? 'Busca el producto correcto: nombre, código de barras o SKU…' : 'Buscar por nombre, SKU o código de barras…')}
+            ${catalogSearchBox(idx, 'poFind', isPendingLine(i) || changing.has(idx) ? 'Busca el producto correcto: nombre, código de barras o SKU…' : 'Buscar por nombre, SKU o código de barras…', true)}
             ${isPendingLine(i) || changing.has(idx) ? `<div class="rv-sugg">${matchProducts(i.ticket_name || i.name, 4).filter((x) => x.score >= 0.35 && x.p.id !== i.product_id).slice(0, 3).map((x) => `<button type="button" class="chip poPick" data-idx="${idx}" data-pick="${x.p.id}">${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}
               ${isPendingLine(i) && can('products_edit') ? `<button type="button" class="btn sm poCreate" data-idx="${idx}"><i class="ic ic-plus-circle"></i> Crear producto</button>` : ''}</div>` : ''}`}</td>
         <td class="r"><input class="poQty num" data-idx="${idx}" value="${i.qty}" inputmode="decimal" ${locked || isIgnoredLine(i) ? 'disabled' : ''}></td>
@@ -4287,8 +4287,8 @@ function poModal(order, opts = {}) {
         ${showNet ? `<td class="r"><small class="muted poNet" data-idx="${idx}">${isIgnoredLine(i) ? '' : fmt(num(i.cost) * tt.factor)}</small></td>` : ''}
         <td class="r poImp" data-idx="${idx}">${isIgnoredLine(i) ? `<s class="muted">${fmt(num(i.qty) * num(i.cost))}</s>` : fmt(num(i.qty) * num(i.cost))}</td>
         <td>${locked ? '' : `<button class="btn sm ghost poDel" data-idx="${idx}"><i class="ic ic-x"></i></button>`}</td></tr>`).join('')}</tbody></table></div>
-      ${locked ? '' : `<button class="btn sm" id="poAdd">+ Agregar producto</button>
-`}
+      ${locked || o.source === 'tortilla' ? '' : `<div class="po-add"><b><i class="ic ic-plus-circle"></i> Agregar producto</b>
+        <div class="qc-search">${catalogSearchBox('add', 'poAddFind', 'Escribe el nombre, código de barras o SKU…', true)}${hasScanner() ? '<button type="button" class="btn icon" id="poScan" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}</div></div>`}
       <div class="po-totals">
         ${pendingLines(o).length && !locked ? `<p class="warn"><i class="ic ic-alert"></i> ${pendingLines(o).length} producto(s) pendiente(s) de dar de alta. ${can('products_edit') ? 'Elige una sugerencia, búscalo o usa <b>Crear producto</b>; luego guarda o recibe la orden.' : 'El administrador ya fue avisado; la orden se podrá recibir cuando estén dados de alta.'}</p>` : ''}
         <div class="po-line"><span>Subtotal <small class="muted">(${o.source === 'tortilla' ? `${o.items.length} entrega(s) de tortilla` : `${o.items.filter((i) => i.product_id).length} productos`}${pendingLines(o).length ? ` + ${pendingLines(o).length} pendiente(s)` : ''}${o.items.filter(isPerishLine).length ? ` + ${o.items.filter(isPerishLine).length} perecedero(s)` : ''}${o.items.filter(isIgnoredLine).length ? ` · ${o.items.filter(isIgnoredLine).length} ignorada(s), no cuentan` : ''})</small></span><b id="poSub">${fmt(tt.subtotal)}</b></div>
@@ -4408,14 +4408,27 @@ function poModal(order, opts = {}) {
     $$('.poQty', m).forEach((el) => el.addEventListener('input', () => { o.items[el.dataset.idx].qty = num(el.value); recalc(el.dataset.idx); }));
     $$('.poCost', m).forEach((el) => el.addEventListener('input', () => { o.items[el.dataset.idx].cost = num(el.value); recalc(el.dataset.idx); }));
     $$('.poDel', m).forEach((el) => el.addEventListener('click', () => { o.items.splice(el.dataset.idx, 1); sync2(); draw(); }));
-    $('#poAdd', m)?.addEventListener('click', () => {
+    // Agregar un producto: se elige su tarjeta (o se escanea) y entra como renglón nuevo con cantidad 1;
+    // si ya estaba en la orden se le suma 1. Queda seleccionada su cantidad para corregirla; Enter vuelve al buscador.
+    const addProduct = (p) => {
       sync2();
       changing.clear();
-      let idx = o.items.findIndex((i) => !i.product_id && !isPendingLine(i) && !i.line);
-      if (idx < 0) { o.items.push({ product_id: '', name: '', qty: 1, cost: 0 }); idx = o.items.length - 1; }
+      let idx = o.items.findIndex((x) => x.product_id === p.id);
+      if (idx >= 0) { o.items[idx].qty = num(o.items[idx].qty) + 1; toast(`${p.name} ya estaba en la orden; se sumó 1`); }
+      else {
+        o.items.push({ product_id: p.id, name: p.name, qty: 1, cost: (isAdmin() && lastSupplierCost(p.id, o.supplier_id)?.cost) || p.cost || 0 });
+        idx = o.items.length - 1;
+      }
       draw();
-      $(`.poFind[data-idx="${idx}"]`)?.focus();
+      const q = $(`.poQty[data-idx="${idx}"]`);
+      if (q) { q.focus(); q.select(); }
+    };
+    bindCatalogSearch(m, 'poAddFind', (_i, p) => { const el = $('.poAddFind', m); if (!el || el.dataset.done) return; el.dataset.done = '1'; addProduct(p); });
+    $('#poScan', m)?.addEventListener('click', () => {
+      sync2();
+      scanCamera((code) => { const p = productByScan(code); if (p) addProduct(p); else { toast(`No hay ningún producto con el código ${code}`, 'err'); draw(); } }, { onCancel: () => draw() });
     });
+    $$('.poQty', m).forEach((el) => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); $('.poAddFind', m)?.focus(); } }));
     $('#poPrint', m)?.addEventListener('click', () => { sync2(); printPO(o); });
     // Revisa la orden antes de guardarla (no aplica al cancelar)
     const validate = (forReceive = false) => {
@@ -4932,19 +4945,32 @@ function catalogSearch(text, limit = 6) {
   const seen = new Set(exact.map((p) => p.id));
   return [...exact, ...matchProducts(t, limit + exact.length).filter((x) => x.score >= 0.25 && !seen.has(x.p.id)).map((x) => x.p)].slice(0, limit);
 }
-// Caja de búsqueda con resultados debajo (un clic o Enter elige el primero)
-function catalogSearchBox(idx, cls, placeholder = 'Buscar en el catálogo: nombre, código de barras o SKU…') {
-  return `<div class="cat-search"><input type="search" class="${cls}" data-idx="${idx}" placeholder="${placeholder}" autocomplete="off"><div class="cat-results hidden" data-idx="${idx}"></div></div>`;
+// Caja de búsqueda con resultados debajo (un clic o Enter elige el primero).
+// Con tiles = true los resultados se ven como tarjetas con foto (igual que en Vender) en lugar de lista.
+function catalogSearchBox(idx, cls, placeholder = 'Buscar en el catálogo: nombre, código de barras o SKU…', tiles = false) {
+  return `<div class="cat-search"><input type="search" class="${cls}" data-idx="${idx}" placeholder="${placeholder}" autocomplete="off"><div class="cat-results ${tiles ? 'cat-tiles ' : ''}hidden" data-idx="${idx}"></div></div>`;
+}
+// Tarjeta de un resultado del buscador del catálogo (foto o iniciales, nombre, costo y existencia)
+function pickTile(p, first) {
+  const src = imgSrc(p);
+  return `<button type="button" class="tile pick-tile ${first ? 'first' : ''}" data-pick="${p.id}" title="${esc(p.name)}">
+    <span class="tile-media ${src ? 'has-photo' : ''}" style="--h:${hueOf(p.name)}"><span class="tile-initials">${esc(initials(p.name))}</span>${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" data-onerr="tile">` : ''}</span>
+    <span class="tile-body"><span class="tile-name">${esc(p.name)}</span>
+      <span class="tile-foot"><span class="tile-price"><small>costo</small> ${fmt(num(p.cost))}</span>${S.tracked.has(p.id) ? `<span class="tile-stock ${isLow(p) ? 'low' : ''}">${stockOf(p.id)} ${esc(p.unit || 'pz')}</span>` : ''}</span></span>
+  </button>`;
 }
 function bindCatalogSearch(scope, cls, onPick) {
   $$(`.${cls}`, scope).forEach((inp) => {
     const box = inp.nextElementSibling;
+    const tiles = box.classList.contains('cat-tiles');
     let list = [];
     const draw = () => {
-      list = catalogSearch(inp.value);
+      list = catalogSearch(inp.value, tiles ? 12 : 6);
       box.classList.toggle('hidden', !inp.value.trim());
-      box.innerHTML = list.length ? list.map((p, i) => `<button type="button" class="cat-opt ${i === 0 ? 'first' : ''}" data-pick="${p.id}">${esc(p.name)}<small>${[p.sku, p.barcode].filter(Boolean).map(esc).join(' · ')}${S.tracked.has(p.id) ? ` · exist. ${stockOf(p.id)}` : ''}</small></button>`).join('')
+      box.innerHTML = list.length ? list.map((p, i) => tiles ? pickTile(p, i === 0) : `<button type="button" class="cat-opt ${i === 0 ? 'first' : ''}" data-pick="${p.id}">${esc(p.name)}<small>${[p.sku, p.barcode].filter(Boolean).map(esc).join(' · ')}${S.tracked.has(p.id) ? ` · exist. ${stockOf(p.id)}` : ''}</small></button>`).join('')
         : `<small class="muted">Sin resultados para "${esc(inp.value.trim())}"</small>`;
+      // Las tarjetas ocupan más: en pantallas chicas se desplaza para que se vean (sin quitar el teclado)
+      if (tiles && inp.value.trim()) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     };
     let timer;
     inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(draw, 120); });
