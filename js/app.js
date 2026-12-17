@@ -708,9 +708,55 @@ function goView(v) {
 
 // ---------- VENDER ----------
 // Favoritos (marcados con la estrella) y, en su propia sección debajo, los productos de la categoría Mostrador
+// El orden de los favoritos lo elige el administrador (app_settings 'favorite_order'); los que no están en esa lista
+// (favoritos nuevos) van al final, por nombre. De izquierda a derecha, los primeros 10 se agregan con Ctrl+1 … Ctrl+9 y Ctrl+0.
+const FAV_KEYS = 10;
+const favKeyLabel = (i) => (i < 9 ? String(i + 1) : i === 9 ? '0' : '');
 function favoriteList() {
-  const pinned = S.products.filter((p) => p.is_favorite && p.active !== false);
+  const order = S.appSettings.get('favorite_order')?.value?.ids || [];
+  const pos = new Map(order.map((id, i) => [id, i]));
+  const pinned = S.products.filter((p) => p.is_favorite && p.active !== false)
+    .sort((a, b) => (pos.get(a.id) ?? 1e9) - (pos.get(b.id) ?? 1e9) || a.name.localeCompare(b.name, 'es'));
   return { pinned, counter: counterProducts() };
+}
+// Ctrl+número en Vender: agrega el favorito de esa posición
+function addFavoriteAt(i) {
+  const p = favoriteList().pinned[i];
+  if (!p) return toast(`No hay favorito en la posición ${i + 1}`, 'err');
+  addToCart(p);
+  render();
+}
+// El administrador acomoda los favoritos (flechas o arrastrando)
+function favOrderModal() {
+  if (!isAdmin()) return toast('Solo el administrador ordena los favoritos', 'err');
+  const list = favoriteList().pinned.map((p) => p.id);
+  if (!list.length) return toast('Aún no hay favoritos: márcalos con la estrella en Productos');
+  let dragFrom = -1;
+  const draw = (focus) => {
+    openModal(`<h2><i class="ic ic-star-fill"></i> Orden de los favoritos</h2>
+      <p class="muted"><small>Así se ven en <b>Vender</b>, de izquierda a derecha. Los primeros ${FAV_KEYS} se agregan a la venta con <b>Ctrl+1</b> … <b>Ctrl+9</b> y <b>Ctrl+0</b>. Mueve con las flechas o arrastrando.</small></p>
+      <div class="list fav-order">${list.map((id, i) => { const p = product(id); return `<div class="list-row fav-row" draggable="true" data-i="${i}">
+        <span class="row gap"><kbd class="fav-key">${favKeyLabel(i) ? `Ctrl+${favKeyLabel(i)}` : '—'}</kbd> ${esc(p?.name || 'Producto')}</span>
+        <span class="row gap"><button type="button" class="btn sm ghost favUp" data-i="${i}" ${i ? '' : 'disabled'} title="Subir" aria-label="Subir">↑</button><button type="button" class="btn sm ghost favDown" data-i="${i}" ${i < list.length - 1 ? '' : 'disabled'} title="Bajar" aria-label="Bajar">↓</button></span></div>`; }).join('')}</div>
+      <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="favSave">Guardar</button></div>`, { wide: true });
+    const move = (from, to) => { if (to < 0 || to >= list.length || from === to) return; const [x] = list.splice(from, 1); list.splice(to, 0, x); draw({ i: to }); };
+    $$('.favUp').forEach((b) => b.addEventListener('click', () => move(Number(b.dataset.i), Number(b.dataset.i) - 1)));
+    $$('.favDown').forEach((b) => b.addEventListener('click', () => move(Number(b.dataset.i), Number(b.dataset.i) + 1)));
+    $$('.fav-row').forEach((r) => {
+      r.addEventListener('dragstart', (e) => { dragFrom = Number(r.dataset.i); e.dataTransfer.effectAllowed = 'move'; r.classList.add('dragging'); });
+      r.addEventListener('dragend', () => r.classList.remove('dragging'));
+      r.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; });
+      r.addEventListener('drop', (e) => { e.preventDefault(); if (dragFrom >= 0) move(dragFrom, Number(r.dataset.i)); dragFrom = -1; });
+    });
+    if (focus) $(`.${focus.dir || 'favUp'}[data-i="${focus.i}"]:not([disabled])`)?.focus();
+    $('#favSave').addEventListener('click', async () => {
+      const prev = S.appSettings.get('favorite_order');
+      closeModal();
+      await saveMany([['app_settings', { ...(prev || {}), id: 'favorite_order', value: { ids: list }, user_name: userName(), device_id: S.device.id, created_at: prev?.created_at }]]);
+      toast('Orden de favoritos guardado', 'ok');
+    });
+  };
+  draw();
 }
 // Mostrador: productos de esa categoría que no son favoritos (ya salen arriba). El administrador oculta los que no quiere
 // ver (app_settings 'counter_products'); los nuevos de la categoría aparecen solos. Se muestran hasta COUNTER_MAX para no
@@ -796,10 +842,11 @@ const cartCount = () => S.cart.reduce((s, i) => s + (i.unit === 'kg' ? 1 : i.qty
 const hueOf = (t) => { let h = 0; for (const ch of String(t)) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
 const initials = (t) => String(t).replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '·';
 
-function productTile(p, pin) {
+function productTile(p, pin, key = '') {
   const src = imgSrc(p);
   const tracked = S.tracked.has(p.id);
-  return `<button class="tile" data-action="add-to-cart" data-id="${p.id}" title="${esc(p.name)}">
+  return `<button class="tile" data-action="add-to-cart" data-id="${p.id}" title="${esc(p.name)}${key ? ` (Ctrl+${key})` : ''}">
+    ${key ? `<kbd class="sc tile-key">Ctrl+${key}</kbd>` : ''}
     <span class="tile-media ${src ? 'has-photo' : ''}" style="--h:${hueOf(p.name)}">
       <span class="tile-initials">${esc(initials(p.name))}</span>
       ${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" data-onerr="tile">` : ''}
@@ -844,8 +891,8 @@ function viewSell() {
         <button class="per-btn debt-btn" data-action="debts" title="Deudas y envases (Ctrl+D)"><span class="per-ico"><i class="ic ic-notebook"></i></span><span><b>Deudas y Envases</b><br><small>${debtSummaryLine()}</small></span>${sc('Ctrl+D')}</button>
       </div>
       <div id="sellResBox">${sellResultsHtml()}</div>
-      <h3>Favoritos</h3>
-      <div class="tiles">${favs.pinned.map((p) => productTile(p, true)).join('') || '<p class="muted">Marca productos con <i class="ic ic-star-fill"></i> en <b>Productos</b> para tenerlos siempre aquí.</p>'}</div>
+      <h3 class="row gap">Favoritos ${favs.pinned.length ? sc('Ctrl+1 … 9') : ''}${isAdmin() && favs.pinned.length > 1 ? '<button class="btn sm ghost" data-action="fav-order">Ordenar</button>' : ''}</h3>
+      <div class="tiles">${favs.pinned.map((p, i) => productTile(p, true, favKeyLabel(i))).join('') || '<p class="muted">Marca productos con <i class="ic ic-star-fill"></i> en <b>Productos</b> para tenerlos siempre aquí.</p>'}</div>
       ${favs.counter.total || isAdmin() ? `<h3 class="row gap">Mostrador${favs.counter.total > COUNTER_MAX ? ` <small class="muted">· ${COUNTER_MAX} de ${favs.counter.total}, los más vendidos</small>` : ''}${isAdmin() ? '<button class="btn sm ghost" data-action="counter-pick">Elegir productos</button>' : ''}</h3>
       <div class="tiles">${favs.counter.shown.map((p) => productTile(p, 'counter')).join('') || `<p class="muted">No hay productos de ${COUNTER_CAT} para mostrar.${isAdmin() ? ' Usa <b>Elegir productos</b> o asigna la categoría en <b>Productos</b>.' : ''}</p>`}</div>` : ''}
     </section>
@@ -3718,6 +3765,8 @@ function productCard(p, tab = 'stock', limit = 100) {
 // Las fotos se borran solas en el servidor: 30 días si no se usan, 90 días si ya son de una orden.
 const TICKET_BUCKET = 'ticket-photos';
 const inboxNew = () => (S.inbox || []).filter((t) => t.status === 'new' && t.photo_path);
+// Ticket en PDF (llega por Telegram como archivo o se elige en la app)
+const isPdfPath = (path) => /\.pdf$/i.test(String(path || ''));
 const ticketBlobs = new Map(); // ruta → Blob ya descargado
 async function ticketBlob(path) {
   if (!ticketBlobs.has(path)) ticketBlobs.set(path, await sync.privateFile(TICKET_BUCKET, path));
@@ -3729,7 +3778,8 @@ function viewInbox() {
   if (!list.length) return '';
   return `<section class="card inbox"><h3><i class="ic ic-camera"></i> Tickets recibidos por Telegram <span class="badge sent">${list.length}</span></h3>
     <div class="inbox-list">${list.map((t) => `<div class="inbox-item">
-      <button class="inbox-thumb" data-tk-view="${t.id}" title="Ver la foto"><img data-tk-img="${esc(t.photo_path)}" alt=""><span class="spinner"></span></button>
+      ${isPdfPath(t.photo_path) ? `<button class="inbox-thumb ok inbox-pdf" data-tk-view="${t.id}" title="Ver el PDF"><i class="ic ic-file"></i><small>PDF</small></button>`
+        : `<button class="inbox-thumb" data-tk-view="${t.id}" title="Ver la foto"><img data-tk-img="${esc(t.photo_path)}" alt=""><span class="spinner"></span></button>`}
       <div class="grow"><b>${esc(t.sender_name || 'Telegram')}</b><br><small class="muted">${dateTime(t.created_at)}</small>${t.caption ? `<br><small>${esc(t.caption)}</small>` : ''}</div>
       <div class="row gap wrap">${can('ai_tickets') ? `<button class="btn sm accent" data-tk-ai="${t.id}"><i class="ic ic-sparkles"></i> Analizar</button>` : ''}<button class="btn sm ghost" data-tk-drop="${t.id}">Descartar</button></div>
     </div>`).join('')}</div>
@@ -4151,7 +4201,7 @@ function poReceivedModal(o, opts = {}) {
       ${fact('Total', fmt(o.total ?? tt.total))}
       ${fact('Pago con efectivo de caja', num(o.cash_paid) ? fmt(o.cash_paid) : 'No')}
       ${o.expected_date ? fact('Fecha esperada', esc(o.expected_date.split('-').reverse().join('/'))) : ''}
-      ${o.ticket_photo ? `<button type="button" class="po-fact" id="poPhoto" title="Ver la foto del ticket"><span>Origen</span><b>${SOURCE[o.source] || SOURCE.manual}</b><small><i class="ic ic-camera"></i> Ver foto del ticket</small></button>` : fact('Origen', SOURCE[o.source] || SOURCE.manual)}
+      ${o.ticket_photo ? `<button type="button" class="po-fact" id="poPhoto" title="Ver la foto del ticket"><span>Origen</span><b>${SOURCE[o.source] || SOURCE.manual}</b><small><i class="ic ic-camera"></i> Ver foto del ticket</small></button>` : fact('Origen', `${SOURCE[o.source] || SOURCE.manual}${o.no_ticket ? ' <small>· sin ticket</small>' : ''}`)}
     </div>
     <p class="muted"><small>${o.source === 'tortilla' ? 'La existencia se sumó al anotar cada entrega.' : 'El inventario ya se actualizó con esta compra.'}</small></p>
     ${o.ticket_photo === '' ? '<p class="muted"><small>La foto del ticket ya se borró (se guardan 90 días).</small></p>' : ''}
@@ -4196,6 +4246,10 @@ function poModal(order, opts = {}) {
   o.tax_prorate = o.tax_prorate !== false;
   const locked = (o.status === 'received' && !editing) || o.status === 'cancelled';
   const changing = new Set(); // renglones en los que se está cambiando el producto
+  // Orden capturada a mano: se pide la foto (o PDF) del ticket; quien la hace puede elegir que no tiene ticket.
+  // La foto elegida se sube al guardar la orden (ticketFile = { b64, type, name }).
+  const asksTicket = !locked && !editing && (o.source || 'manual') === 'manual';
+  let ticketFile = null;
   const draw = () => {
     const tt = poTotals(o);
     o.total = tt.total;
@@ -4208,6 +4262,13 @@ function poModal(order, opts = {}) {
         <label class="span2">Notas<input id="poNotes" value="${esc(o.notes || '')}" ${locked ? 'disabled' : ''}></label>
       </div>
       ${o.ticket_photo ? '<p><button type="button" class="btn sm" id="poPhoto"><i class="ic ic-camera"></i> Ver foto del ticket</button></p>' : o.ticket_photo === '' ? '<p class="muted"><small>La foto del ticket ya se borró (se guardan 90 días).</small></p>' : ''}
+      ${asksTicket && !o.ticket_photo && o.ticket_photo !== '' ? (ticketFile
+        ? `<div class="info po-ticket"><i class="ic ic-camera"></i> <span class="grow">Ticket listo: <b>${esc(ticketFile.name)}</b>. Se guarda con la orden.</span><button type="button" class="btn sm ghost" id="poTkDrop">Quitar</button></div>`
+        : o.no_ticket
+          ? `<div class="info po-ticket"><i class="ic ic-file"></i> <span class="grow">Esta compra <b>no tiene ticket</b>.</span><label class="btn sm"><input type="file" class="hidden" id="poTkFile" accept="image/*,application/pdf"> Agregar foto del ticket</label></div>`
+          : `<div class="warn po-ticket"><i class="ic ic-alert"></i> <span class="grow"><b>Falta la foto del ticket.</b> Tómala o elige la imagen (o el PDF) para que la compra quede respaldada.</span>
+              <label class="btn sm primary"><input type="file" class="hidden" id="poTkFile" accept="image/*,application/pdf"><i class="ic ic-camera"></i> Tomar o elegir foto</label>
+              <button type="button" class="btn sm ghost" id="poNoTk">Esta compra no tiene ticket</button></div>`) : ''}
       ${opts.fromTicket && !locked ? `<div class="info"><i class="ic ic-sparkles"></i> <span>Orden creada desde el ticket. Si el proveedor dio <b>descuento</b>, aplícalo abajo; después usa <b>Recibir mercancía</b> para sumar al inventario${pendingLines(o).length ? ' (cuando ya no haya pendientes)' : ''}, o <b>Guardar</b> para recibirla más tarde.</span>
         ${opts.fromTicket.total > 0 && !tt.discount && tt.subtotal - opts.fromTicket.total > 0.5 ? `<button type="button" class="btn sm" id="poTicketDisc">Aplicar la diferencia con el ticket como descuento: ${fmt(r2(tt.subtotal - opts.fromTicket.total))}</button>` : ''}
         ${opts.fromTicket.total > 0 && !tt.tax && opts.fromTicket.total - (tt.subtotal - tt.discount) > 0.5 ? `<button type="button" class="btn sm" id="poTicketTax">Aplicar la diferencia con el ticket como impuestos: ${fmt(r2(opts.fromTicket.total - (tt.subtotal - tt.discount)))}</button>` : ''}</div>` : ''}
@@ -4251,6 +4312,14 @@ function poModal(order, opts = {}) {
       </div>`, { wide: true });
     $('#poBack', m)?.addEventListener('click', () => opts.back());
     $('#poPhoto', m)?.addEventListener('click', async () => { try { window.open(URL.createObjectURL(await ticketBlob(o.ticket_photo)), '_blank'); } catch (e) { toast(e.message, 'err'); } });
+    $('#poTkFile', m)?.addEventListener('change', async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try { ticketFile = { ...(await ticketFileData(f)), name: f.name || 'foto' }; o.no_ticket = false; sync2(); draw(); }
+      catch (err) { toast(isPdfFile(f) ? err.message : 'No se pudo leer la imagen', 'err'); }
+    });
+    $('#poTkDrop', m)?.addEventListener('click', () => { ticketFile = null; sync2(); draw(); });
+    $('#poNoTk', m)?.addEventListener('click', () => { o.no_ticket = true; sync2(); draw(); });
     $('#poTicketDisc', m)?.addEventListener('click', () => {
       sync2();
       o.discount_type = 'amount';
@@ -4341,9 +4410,11 @@ function poModal(order, opts = {}) {
     $$('.poDel', m).forEach((el) => el.addEventListener('click', () => { o.items.splice(el.dataset.idx, 1); sync2(); draw(); }));
     $('#poAdd', m)?.addEventListener('click', () => {
       sync2();
-      if (!o.items.some((i) => !i.product_id && !isPendingLine(i) && !i.line)) o.items.push({ product_id: '', name: '', qty: 1, cost: 0 });
+      changing.clear();
+      let idx = o.items.findIndex((i) => !i.product_id && !isPendingLine(i) && !i.line);
+      if (idx < 0) { o.items.push({ product_id: '', name: '', qty: 1, cost: 0 }); idx = o.items.length - 1; }
       draw();
-      $('.poFind:not([data-done])')?.focus();
+      $(`.poFind[data-idx="${idx}"]`)?.focus();
     });
     $('#poPrint', m)?.addEventListener('click', () => { sync2(); printPO(o); });
     // Revisa la orden antes de guardarla (no aplica al cancelar)
@@ -4382,6 +4453,18 @@ function poModal(order, opts = {}) {
       o.tax_amount = t.tax;
       o.total = t.total;
       for (const i of o.items) { if (isIgnoredLine(i)) delete i.net_cost; else i.net_cost = Math.round(num(i.cost) * t.factor * 10000) / 10000; }
+      // Foto (o PDF) del ticket elegida en esta orden: se sube antes de guardar. Si no se puede, la orden se guarda sin ella.
+      if (ticketFile && !o.ticket_photo && !S.previewAs) {
+        const pdf = ticketFile.type === 'application/pdf';
+        const path = `app/${new Date().toISOString().slice(0, 7)}/${o.id}.${pdf ? 'pdf' : 'jpg'}`;
+        toast('Guardando la foto del ticket…');
+        try {
+          await sync.uploadPrivateFile(TICKET_BUCKET, path, b64ToBlob(ticketFile.b64, ticketFile.type));
+          o.ticket_photo = path; o.no_ticket = false; ticketFile = null;
+        } catch (e) {
+          toast(`La orden se guardó sin la foto del ticket (${e.name === 'TimeoutError' ? 'la subida tardó demasiado' : e.message})`, 'err');
+        }
+      }
       const pairs = [['purchase_orders', o]];
       if (status === 'received') {
         o.received_at = new Date().toISOString();
@@ -4405,6 +4488,17 @@ function poModal(order, opts = {}) {
       // Al administrador se le avisa aquí mismo; a los demás administradores les llega la notificación
       if (status === 'received' && isAdmin()) { const low = lowMarginLines(o); if (low.length) lowMarginModal(o, low); }
     };
+    // Orden manual sin foto del ticket y sin marcar "no tiene ticket": advertencia antes de guardar o recibir
+    const ticketOk = async () => {
+      if (!asksTicket || o.ticket_photo || ticketFile || o.no_ticket) return true;
+      if (!await ask('Esta orden no tiene foto del ticket. Sin ella no queda respaldo de la compra. ¿Recibirla sin ticket?', { yes: 'Recibir sin ticket', no: 'Agregar la foto', danger: false, safe: true })) {
+        $('#poTkFile', m)?.closest('.po-ticket')?.scrollIntoView({ block: 'center' });
+        return false;
+      }
+      o.no_ticket = true;
+      return true;
+    };
+    // El borrador se puede guardar sin foto (aún no se compra); se pregunta al recibir la mercancía
     $('#poSave', m)?.addEventListener('click', () => { sync2(); persist('draft'); });
     $('#poEditSave', m)?.addEventListener('click', () => {
       sync2();
@@ -4415,10 +4509,11 @@ function poModal(order, opts = {}) {
     $('#poCancel', m)?.addEventListener('click', async () => {
       if (await ask(isNew ? '¿Descartar esta orden? No se guardará nada.' : '¿Cancelar esta orden? No afecta existencias ni costos.')) persist('cancelled');
     });
-    $('#poReceive', m)?.addEventListener('click', () => {
+    $('#poReceive', m)?.addEventListener('click', async () => {
       sync2();
       const err = validate(true);
       if (err) return toast(err, 'err');
+      if (!await ticketOk()) return;
       receiveModal();
     });
     // --- Edición de una orden ya recibida ---
@@ -4658,23 +4753,47 @@ async function imageToBase64(file, max = 1600) {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.85).split(',')[1];
 }
+// PDF del ticket: se manda tal cual a la IA (en base64), sin pasar por el lienzo
+const PDF_MAX = 5 * 1024 * 1024;
+const blobToBase64 = (blob) => new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => fail(new Error('No se pudo leer el archivo')); r.readAsDataURL(blob); });
+const isPdfFile = (f) => f?.type === 'application/pdf' || /\.pdf$/i.test(f?.name || '');
+const b64ToBlob = (b64, type) => new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type });
+// Foto o PDF elegido → { b64, type } listo para la IA o para guardarse con la orden
+async function ticketFileData(f) {
+  if (isPdfFile(f)) {
+    if (f.size > PDF_MAX) throw new Error('El PDF pesa más de 5 MB');
+    return { b64: await blobToBase64(f), type: 'application/pdf' };
+  }
+  return { b64: await imageToBase64(f), type: 'image/jpeg' };
+}
 function ticketAIModal(ctx = {}) {
   if (!navigator.onLine) return toast('El análisis con IA necesita internet. Puedes capturar la orden a mano.', 'err');
   if (!sync.status.loggedIn) return toast('Configura Supabase e inicia sesión en Ajustes para usar la IA', 'err');
   openModal(`<h2><i class="ic ic-sparkles"></i> Analizar ticket de compra</h2>
     <p>Toma una foto del ticket o factura del proveedor. La IA leerá los productos, cantidades y costos, y los relacionará con tu catálogo para que solo revises y confirmes.</p>
-    ${ctx.inbox ? `<p class="muted"><small>Ticket recibido por Telegram${ctx.inbox.sender_name ? ` de <b>${esc(ctx.inbox.sender_name)}</b>` : ''} · ${dateTime(ctx.inbox.created_at)}</small></p>` : '<label class="file-drop"><input type="file" id="tkFile" accept="image/*" capture="environment"><span><i class="ic ic-camera"></i> Tomar foto o elegir imagen</span></label>'}
+    ${ctx.inbox ? `<p class="muted"><small>Ticket recibido por Telegram${ctx.inbox.sender_name ? ` de <b>${esc(ctx.inbox.sender_name)}</b>` : ''} · ${dateTime(ctx.inbox.created_at)}</small></p>` : '<label class="file-drop"><input type="file" id="tkFile" accept="image/*,application/pdf"><span><i class="ic ic-camera"></i> Tomar foto o elegir imagen o PDF</span></label>'}
     <img id="tkPreview" class="tk-preview hidden" alt="">
+    <p id="tkPdf" class="info hidden"><i class="ic ic-file"></i> <span>Ticket en PDF listo para analizar.</span></p>
     <div id="tkStatus"></div>
     <div class="row gap end"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn accent" id="tkGo" disabled>Analizar</button></div>`);
   let b64 = null;
-  // Ticket de Telegram: se descarga la foto y se analiza de una vez
+  let type = 'image/jpeg';
+  // Vista previa: la foto, o un aviso si es PDF
+  const preview = () => {
+    const pv = $('#tkPreview'); if (!pv) return false;
+    const pdf = type === 'application/pdf';
+    pv.classList.toggle('hidden', pdf);
+    if (!pdf) pv.src = `data:image/jpeg;base64,${b64}`;
+    $('#tkPdf').classList.toggle('hidden', !pdf);
+    return true;
+  };
+  // Ticket de Telegram: se descarga la foto (o el PDF) y se analiza de una vez
   if (ctx.inbox) {
-    $('#tkStatus').innerHTML = '<p class="center"><span class="spinner"></span> Descargando la foto…</p>';
+    const pdf = isPdfPath(ctx.inbox.photo_path);
+    $('#tkStatus').innerHTML = `<p class="center"><span class="spinner"></span> Descargando ${pdf ? 'el PDF' : 'la foto'}…</p>`;
     ticketBlob(ctx.inbox.photo_path).then(async (blob) => {
-      b64 = await imageToBase64(blob);
-      const pv = $('#tkPreview'); if (!pv) return;
-      pv.src = `data:image/jpeg;base64,${b64}`; pv.classList.remove('hidden');
+      if (pdf) { b64 = await blobToBase64(blob); type = 'application/pdf'; } else b64 = await imageToBase64(blob);
+      if (!preview()) return;
       $('#tkGo').disabled = false; $('#tkStatus').innerHTML = '';
       $('#tkGo').click();
     }).catch((e) => { if ($('#tkStatus')) $('#tkStatus').innerHTML = `<p class="warn">${esc(e.message)}</p>`; });
@@ -4683,10 +4802,10 @@ function ticketAIModal(ctx = {}) {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      b64 = await imageToBase64(f);
-      const pv = $('#tkPreview'); pv.src = `data:image/jpeg;base64,${b64}`; pv.classList.remove('hidden');
+      ({ b64, type } = await ticketFileData(f));
+      preview();
       $('#tkGo').disabled = false;
-    } catch { toast('No se pudo leer la imagen', 'err'); }
+    } catch (err) { toast(isPdfFile(f) ? err.message : 'No se pudo leer la imagen', 'err'); }
   });
   $('#tkGo').addEventListener('click', async () => {
     blockInPreview(); // en vista previa no se consume la IA
@@ -4695,9 +4814,9 @@ function ticketAIModal(ctx = {}) {
     try {
       const catalog = S.products.map((p) => ({ id: p.id, name: p.name, sku: p.sku || '', barcode: codesOf(p).join(' / ') }));
       const suppliers = S.suppliers.map((s) => s.name);
-      const res = await sync.callFunction('analyze-ticket', { image_base64: b64, media_type: 'image/jpeg', products: catalog, suppliers });
-      // Foto tomada aquí: se guarda con la orden (al continuar) igual que las que llegan por Telegram
-      ticketReviewModal(res, ctx.inbox ? ctx : { ...ctx, photoB64: b64 });
+      const res = await sync.callFunction('analyze-ticket', { image_base64: b64, media_type: type, products: catalog, suppliers });
+      // Foto (o PDF) elegida aquí: se guarda con la orden (al continuar) igual que las que llegan por Telegram
+      ticketReviewModal(res, ctx.inbox ? ctx : { ...ctx, photoB64: b64, photoType: type });
     } catch (e) {
       $('#tkStatus').innerHTML = `<p class="warn">No se pudo analizar: ${esc(e.message)}</p>`;
       $('#tkGo').disabled = false;
@@ -4860,9 +4979,11 @@ const pendingCount = () => pendingOrders().reduce((t, o) => t + pendingLines(o).
 const seesPending = () => isAdmin() || (can('products_edit') && can('purchases'));
 // Menú de cada línea del ticket: el producto elegido (con las sugerencias o el buscador), pendiente, ignorar o perecederos.
 // Sin la lista de todo el catálogo: para eso están las sugerencias y el buscador.
-function ticketLineOptions(selected) {
+// Renglón agregado a mano (manual): solo el producto elegido; si aún no se elige, queda "por elegir".
+function ticketLineOptions(selected, manual = false) {
   const p = product(selected);
   const opt = (v, label) => `<option value="${v}" ${selected === v ? 'selected' : ''}>${label}</option>`;
+  if (manual) return `${p ? `<option value="${p.id}" selected>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>` : ''}${opt('__pending', '— Busca y elige el producto —')}`;
   return `${p ? `<option value="${p.id}" selected>${esc(p.name)}${p.sku ? ` (${esc(p.sku)})` : ''}</option>` : ''}
     ${opt('__pending', '⏳ Pendiente (sin elegir del catálogo)')}
     ${opt('__ignore', '— Ignorar esta línea —')}
@@ -4879,23 +5000,42 @@ function ticketReviewModal(res, ctx = {}) {
     return { ...i, sugg, best, choice: ai ? ai.id : '__pending', how: ai ? 'ai' : 'pending' };
   });
   const supMatch = S.suppliers.find((s) => norm(s.name) === norm(res.supplier_name)) || S.suppliers.find((s) => res.supplier_name && (norm(s.name).includes(norm(res.supplier_name)) || norm(res.supplier_name).includes(norm(s.name))));
+  const nTicket = lines.length; // líneas que leyó la IA (las agregadas a mano van después)
+  let supSel = supMatch ? supMatch.id : '__newsup';
+  let refVal = res.ticket_number || '';
+  // Antes de redibujar (al agregar o quitar un renglón a mano) se guarda lo que ya se eligió y escribió
+  const capture = () => {
+    if (!$('#rvSup')) return;
+    supSel = $('#rvSup').value; refVal = $('#rvRef').value;
+    lines.forEach((l, idx) => {
+      const sel = $(`.rvProd[data-idx="${idx}"]`);
+      if (!sel) return;
+      l.choice = sel.value;
+      l.quantity = $(`.rvQty[data-idx="${idx}"]`).value;
+      l.unit_cost = $(`.rvCost[data-idx="${idx}"]`).value;
+      l.divnote = $(`.rv-divnote[data-idx="${idx}"]`).textContent;
+    });
+  };
+  let ticketTarget = () => num(res.total); // se define en draw() (lee lo que está en pantalla)
+  const draw = (focusIdx) => {
   openModal(`<h2>Revisa lo que leyó la IA</h2>
     <div class="form-grid">
-      <label>Proveedor<select id="rvSup">${supMatch ? supplierOptions(supMatch.id) : `<option value="__newsup" selected>+ Crear "${esc(res.supplier_name || 'Proveedor')}"</option>${supplierOptions('')}`}</select></label>
-      <label>Folio del ticket<input id="rvRef" value="${esc(res.ticket_number || '')}"></label>
+      <label>Proveedor<select id="rvSup">${supMatch ? supplierOptions(supSel) : `<option value="__newsup" ${supSel === '__newsup' ? 'selected' : ''}>+ Crear "${esc(res.supplier_name || 'Proveedor')}"</option>${supplierOptions(supSel === '__newsup' ? '' : supSel)}`}</select></label>
+      <label>Folio del ticket<input id="rvRef" value="${esc(refVal)}"></label>
     </div>
-    ${lines.length ? `<p class="muted"><small>${lines.filter((l) => l.how === 'ai').length} de ${lines.length} líneas las reconoció la IA en tu catálogo${lines.filter((l) => l.best).length ? `; en ${lines.filter((l) => l.best).length} hay una sugerencia por confirmar (<b>¿Es este?</b>)` : ''}. Lo que no elijas del catálogo ni ignores queda <b>pendiente</b>.</small></p>` : ''}
+    ${nTicket ? `<p class="muted"><small>${lines.filter((l) => l.how === 'ai').length} de ${nTicket} líneas las reconoció la IA en tu catálogo${lines.filter((l) => l.best).length ? `; en ${lines.filter((l) => l.best).length} hay una sugerencia por confirmar (<b>¿Es este?</b>)` : ''}. Lo que no elijas del catálogo ni ignores queda <b>pendiente</b>.</small></p>` : ''}
     <div class="table-wrap"><table class="table compact"><thead><tr><th>En el ticket</th><th>Producto en tu catálogo</th><th class="r">Cant.</th><th class="r">Costo unit.</th></tr></thead>
-    <tbody>${lines.map((l, idx) => `<tr>
-      <td><small>${esc(l.description)}</small></td>
-      <td class="rv-cell"><select class="rvProd" data-idx="${idx}">${ticketLineOptions(l.choice)}</select>
+    <tbody>${lines.map((l, idx) => `<tr${l.manual ? ' class="rv-manual"' : ''}>
+      <td>${l.manual ? `<small class="muted"><i class="ic ic-plus-circle"></i> Agregado a mano</small><br><button type="button" class="btn sm ghost rvDelManual" data-idx="${idx}" title="Quitar este renglón"><i class="ic ic-x"></i> Quitar</button>` : `<small>${esc(l.description)}</small>`}</td>
+      <td class="rv-cell"><select class="rvProd" data-idx="${idx}" ${l.manual ? 'data-manual="1"' : ''}>${ticketLineOptions(l.choice, l.manual)}</select>
         <div class="rv-how" data-idx="${idx}"></div>
         ${catalogSearchBox(idx, 'rvSearch')}
         ${l.sugg.length ? `<div class="rv-sugg" data-idx="${idx}"><small class="muted">Sugerencias:</small>${l.sugg.map((x) => `<button type="button" class="chip ${l.best && x.p.id === l.best.id ? 'best' : ''}" data-pick="${x.p.id}" title="${Math.round(x.score * 100)}% de parecido">${l.best && x.p.id === l.best.id ? '¿Es este? ' : ''}${esc(x.p.name)} <small>${Math.round(x.score * 100)}%</small></button>`).join('')}</div>` : ''}</td>
       <td class="r"><input class="rvQty num" data-idx="${idx}" value="${l.quantity}" inputmode="decimal"></td>
       <td class="r"><div class="rv-costcell"><input class="rvCost num" data-idx="${idx}" value="${l.unit_cost}" inputmode="decimal"><button type="button" class="btn sm ghost rvDiv" data-idx="${idx}" title="Precio por caja o paquete: dividir el costo entre los artículos que trae" aria-label="Precio por caja o paquete"><i class="ic ic-box"></i></button></div>
-        <small class="muted rv-divnote" data-idx="${idx}"></small></td></tr>
+        <small class="muted rv-divnote" data-idx="${idx}">${esc(l.divnote || '')}</small></td></tr>
       <tr class="rv-divrow hidden" data-idx="${idx}"><td colspan="4"><div class="rv-div" data-idx="${idx}"></div></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No se detectaron productos.</td></tr>'}</tbody></table></div>
+    <button type="button" class="btn sm" id="rvAdd">+ Agregar producto</button>
     <p class="muted" id="rvSums"></p>
     <p class="muted"><small>Al continuar se crea la orden de compra: ahí puedes aplicar el <b>descuento</b> del proveedor y después <b>recibir la mercancía</b> (o dejarla guardada).</small></p>
     <p class="warn hidden" id="rvPendNote"></p>
@@ -4906,19 +5046,20 @@ function ticketReviewModal(res, ctx = {}) {
     const v = $(`.rvProd[data-idx="${idx}"]`).value;
     const how = v === '__ignore' ? 'ignore' : v === '__perishable' ? 'perishable' : v === '__pending' || !product(v) ? 'pending' : l.how;
     let [cls, txt] = MATCH_BADGE[how];
+    if (how === 'pending' && l.manual) [cls, txt] = ['warn', 'Busca el producto en el catálogo (nombre, código de barras o SKU)'];
     if (how === 'pending' && l.best) txt = `Pendiente: ¿es «${l.best.name}»? Confírmalo tocando la sugerencia resaltada`;
     const box = $(`.rv-how[data-idx="${idx}"]`);
     box.className = `rv-how ${cls}`;
     box.textContent = txt;
     $$(`.rv-sugg[data-idx="${idx}"] [data-pick]`).forEach((b) => b.classList.toggle('on', b.dataset.pick === v));
     // Con productos pendientes la orden queda en borrador (no se suma inventario a medias) y se avisa al administrador
-    const nPend = $$('.rvProd').filter((s) => s.value === '__pending').length;
+    const nPend = $$('.rvProd').filter((s) => s.value === '__pending' && !s.dataset.manual).length;
     $('#rvPendNote').classList.toggle('hidden', !nPend);
     $('#rvPendNote').innerHTML = `<i class="ic ic-alert"></i> ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'}: la orden se guarda como borrador y se avisa al administrador. Se podrá recibir cuando estén dados de alta.`;
   };
   // Elegir un producto con las sugerencias o el buscador: el menú solo muestra el producto elegido
   const setChoice = (idx, id) => {
-    $(`.rvProd[data-idx="${idx}"]`).innerHTML = ticketLineOptions(id);
+    $(`.rvProd[data-idx="${idx}"]`).innerHTML = ticketLineOptions(id, lines[idx].manual);
     lines[idx].how = 'manual';
     showHow(idx);
     updSums();
@@ -4933,7 +5074,7 @@ function ticketReviewModal(res, ctx = {}) {
   // (no se paga en esta compra); los perecederos sí cuentan en la suma.
   const lineAmt = (idx) => num($(`.rvQty[data-idx="${idx}"]`).value) * num($(`.rvCost[data-idx="${idx}"]`).value);
   const isIgn = (idx) => $(`.rvProd[data-idx="${idx}"]`).value === '__ignore';
-  const ticketTarget = () => r2(num(res.total) - lines.reduce((t, l, idx) => (isIgn(idx) ? t + lineAmt(idx) : t), 0));
+  ticketTarget = () => r2(num(res.total) - lines.reduce((t, l, idx) => (isIgn(idx) ? t + lineAmt(idx) : t), 0));
   const updSums = () => {
     const sum = r2(lines.reduce((t, l, idx) => (isIgn(idx) ? t : t + lineAmt(idx)), 0));
     const target = ticketTarget();
@@ -5005,8 +5146,21 @@ function ticketReviewModal(res, ctx = {}) {
   });
   lines.forEach((l, idx) => showHow(idx));
   updSums();
+  // Agregar un producto que no venía en lo que leyó la IA (o quitar uno agregado a mano)
+  $('#rvAdd').addEventListener('click', () => {
+    capture();
+    lines.push({ manual: true, description: '', quantity: 1, unit_cost: 0, line_total: 0, sugg: [], best: null, choice: '__pending', how: 'manual' });
+    draw(lines.length - 1);
+  });
+  $$('.rvDelManual').forEach((b) => b.addEventListener('click', () => { capture(); lines.splice(Number(b.dataset.idx), 1); draw(); }));
+  if (focusIdx !== undefined) $(`.rvSearch[data-idx="${focusIdx}"]`)?.focus();
+  $('#rvContinue').addEventListener('click', () => finish());
+  };
   // Al terminar se guarda la orden (borrador) y se abre el formulario de orden de compra para descuentos y recepción
   const finish = async () => {
+    // Renglón agregado a mano sin producto: hay que elegirlo o quitarlo
+    const noPick = lines.findIndex((l, idx) => l.manual && !product($(`.rvProd[data-idx="${idx}"]`).value) && num($(`.rvQty[data-idx="${idx}"]`).value) > 0);
+    if (noPick >= 0) { $(`.rvSearch[data-idx="${noPick}"]`)?.focus(); return toast('Elige el producto del renglón que agregaste a mano, o quítalo', 'err'); }
     const pairs = [];
     let supId = $('#rvSup').value;
     if (supId === '__new') return toast('Elige un proveedor o crea uno desde Proveedores', 'err');
@@ -5027,6 +5181,8 @@ function ticketReviewModal(res, ctx = {}) {
       if (choice === '__perishable') { items.push({ product_id: '', line: 'perishable', name: l.description, qty, cost }); continue; }
       // Todo lo que no se eligió del catálogo (o cuyo producto ya no existe) queda pendiente
       const p = product(choice);
+      // Agregado a mano: producto del catálogo, sin nombre de ticket
+      if (l.manual) { if (p) items.push({ product_id: p.id, name: p.name, qty, cost }); continue; }
       if (!p) { items.push({ product_id: '', pending: true, name: l.description, qty, cost }); continue; }
       items.push({ product_id: p.id, name: p.name, ticket_name: l.description, qty, cost }); // se guarda cómo venía en el ticket
     }
@@ -5039,10 +5195,10 @@ function ticketReviewModal(res, ctx = {}) {
     if (!ctx.inbox && ctx.photoB64) {
       const btn = $('#rvContinue');
       btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Guardando la foto del ticket…';
-      const path = `app/${new Date().toISOString().slice(0, 7)}/${o.id}.jpg`;
+      const pdf = ctx.photoType === 'application/pdf';
+      const path = `app/${new Date().toISOString().slice(0, 7)}/${o.id}.${pdf ? 'pdf' : 'jpg'}`;
       try {
-        const blob = new Blob([Uint8Array.from(atob(ctx.photoB64), (c) => c.charCodeAt(0))], { type: 'image/jpeg' });
-        await sync.uploadPrivateFile(TICKET_BUCKET, path, blob);
+        await sync.uploadPrivateFile(TICKET_BUCKET, path, b64ToBlob(ctx.photoB64, pdf ? 'application/pdf' : 'image/jpeg'));
         o.ticket_photo = path;
       } catch (e) {
         toast(`La orden se guardó sin la foto del ticket (${e.name === 'TimeoutError' ? 'la subida tardó demasiado' : e.message})`, 'err');
@@ -5056,7 +5212,7 @@ function ticketReviewModal(res, ctx = {}) {
     if (nPend) toast(`Orden ${o.folio} guardada. Se avisó al administrador de ${nPend} producto${nPend === 1 ? '' : 's'} pendiente${nPend === 1 ? '' : 's'} de dar de alta.`, 'ok');
     poModal(S.pos.find((x) => x.id === o.id) || o, { fromTicket: { total: ticketAfterIgnored } });
   };
-  $('#rvContinue').addEventListener('click', () => finish());
+  draw();
 }
 
 // ---------- VENTAS Y DEVOLUCIONES ----------
@@ -6588,6 +6744,7 @@ const actions = {
   'fx-edit': () => fxModal(),
   'categories': () => categoriesModal(),
   'counter-pick': () => counterModal(),
+  'fav-order': () => favOrderModal(),
   'scale-test': async () => {
     const box = $('#scRead');
     const prev = S.settings.scale;
@@ -6756,6 +6913,7 @@ const SHORTCUTS = [
     ['Ctrl+K', 'Ir a la búsqueda / escanear'],
     ['↑ ↓ y Enter', 'Elegir entre los resultados y agregarlo'],
     ['3*código + Enter', 'Agregar 3 piezas de un producto'],
+    ['Ctrl+1 … Ctrl+9, Ctrl+0', 'Agregar el favorito 1 al 10 (de izquierda a derecha)'],
     ['Ctrl+L', 'Cobrar monto libre'],
     ['Ctrl+G', 'Perecederos (granel)'],
     ['Ctrl+I', 'Tortilla: anotar lo recibido o pagarla'],
@@ -6820,6 +6978,14 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
+  if (ctrl && !e.shiftKey && /^(Digit|Numpad)[0-9]$/.test(e.code || '')) {
+    e.preventDefault();
+    const d = Number(e.code.slice(-1));
+    const cleared = clearSearchAfterAction();
+    addFavoriteAt(d === 0 ? 9 : d - 1);
+    if (cleared) render();
+    return;
+  }
   if (ctrl) {
     const go = {
       k: () => { const s = $('#sellSearch'); s?.focus(); s?.select(); },
@@ -6877,7 +7043,7 @@ const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!VAPID_PUBLIC_KEY;
 const canNotify = () => sync.status.loggedIn && can('reports');
-const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)'], ['low_margin', 'Productos comprados con margen menor a 35% (solo administradores)'], ['purchase_edited', 'Cambios a una compra ya recibida (solo administradores)'], ['cash_move', 'Cada ingreso o egreso de efectivo de la caja (solo administradores)'], ['no_sales', 'Hora y media sin ventas, de 7 a. m. a 12 a. m. (solo administradores)'], ['shift_changed', 'Un cajero cambió las horas de un turno (solo administradores)']];
+const PUSH_EVENTS = [['cash_cut', 'Cada corte de caja'], ['purchase_received', 'Cada vez que se recibe mercancía'], ['purchase_pending', 'Productos de un ticket que quedaron pendientes de alta (solo administradores)'], ['low_margin', 'Productos comprados con margen menor a 35% (solo administradores)'], ['purchase_edited', 'Cambios a una compra ya recibida (solo administradores)'], ['cash_move', 'Cada apertura, ingreso o egreso de efectivo de la caja (solo administradores)'], ['no_sales', 'Hora y media sin ventas, de 7 a. m. a 12 a. m. (solo administradores)'], ['shift_changed', 'Un cajero cambió las horas de un turno (solo administradores)']];
 const pushEvents = async () => ({ cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, no_sales: true, shift_changed: true, ...((await db.getMeta('pushEvents')) || {}) });
 async function pushSub() {
   if (!pushSupported()) return null;
@@ -7040,7 +7206,8 @@ async function fillTgBot(kind) {
   } else {
     const ev = { cash_cut: true, purchase_received: true, purchase_pending: true, low_margin: true, purchase_edited: true, cash_move: true, no_sales: true, shift_changed: true, ...(cur.events || {}) };
     box.innerHTML = `<p><i class="ic ic-check"></i> <b>Activado</b>${who}. Avisar de:</p>
-      ${PUSH_EVENTS.map(([k, l]) => `<label class="check"><input type="checkbox" class="tgEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}
+      ${PUSH_EVENTS.map(([k, l]) => (k === 'cash_move' && isAdmin() ? `<label class="check"><input type="checkbox" class="tgEv" data-k="${k}" checked disabled> ${l} <small class="muted">· al administrador siempre le llegan por Telegram</small></label>`
+        : `<label class="check"><input type="checkbox" class="tgEv" data-k="${k}" ${ev[k] !== false ? 'checked' : ''}> ${l}</label>`)).join('')}
       <div class="row gap wrap"><button class="btn" id="${id('test')}">Enviar prueba</button><button class="btn ghost" id="${id('off')}">Desactivar</button></div>`;
     $$('.tgEv', box).forEach((el) => el.addEventListener('change', async () => {
       const events = Object.fromEntries($$('.tgEv', box).map((x) => [x.dataset.k, x.checked]));

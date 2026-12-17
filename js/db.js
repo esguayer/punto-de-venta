@@ -10,7 +10,7 @@ export const COLUMNS = {
   products: ['id', 'name', 'sku', 'ext_code', 'barcode', 'category', 'price', 'cost', 'unit', 'min_stock', 'is_favorite', 'active', 'perishable', 'image_path', 'alt_barcodes', 'priority', 'no_stock', 'created_at', 'updated_at', 'deleted'],
   suppliers: ['id', 'name', 'contact', 'phone', 'email', 'notes', 'created_at', 'updated_at', 'deleted'],
   sales: ['id', 'folio', 'device_id', 'session_id', 'items', 'subtotal', 'total', 'payment_method', 'payments', 'cash_received', 'change_given', 'mp_order_id', 'status', 'seller', 'customer_id', 'customer_name', 'created_at', 'updated_at', 'deleted'],
-  purchase_orders: ['id', 'folio', 'supplier_id', 'supplier_name', 'status', 'items', 'subtotal', 'discount_type', 'discount_value', 'discount_amount', 'discount_prorate', 'tax_type', 'tax_value', 'tax_amount', 'tax_prorate', 'total', 'cash_paid', 'cash_session_id', 'notes', 'expected_date', 'received_at', 'source', 'ticket_ref', 'ticket_photo', 'edited_at', 'edited_by', 'edit_log', 'created_at', 'updated_at', 'deleted'],
+  purchase_orders: ['id', 'folio', 'supplier_id', 'supplier_name', 'status', 'items', 'subtotal', 'discount_type', 'discount_value', 'discount_amount', 'discount_prorate', 'tax_type', 'tax_value', 'tax_amount', 'tax_prorate', 'total', 'cash_paid', 'cash_session_id', 'notes', 'expected_date', 'received_at', 'source', 'ticket_ref', 'ticket_photo', 'no_ticket', 'edited_at', 'edited_by', 'edit_log', 'created_at', 'updated_at', 'deleted'],
   stock_movements: ['id', 'product_id', 'qty', 'type', 'ref_id', 'note', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
   // Historial de cambios de precio de venta y costo (solo se agregan registros, nunca se editan)
   product_changes: ['id', 'product_id', 'field', 'old_value', 'new_value', 'source', 'ref_id', 'note', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
@@ -84,7 +84,7 @@ const DEFAULTS = {
   // (no_stock no va aquí a propósito: si falta se manda null y el servidor conserva el valor que tenía)
   customers: { frequent: false, active: true },
   sales: { items: [] },
-  purchase_orders: { items: [], edit_log: [] },
+  purchase_orders: { items: [], edit_log: [], no_ticket: false },
   sale_returns: { items: [], amount: 0 },
   cash_sessions: { status: 'open' },
   cash_movements: { kind: 'manual' },

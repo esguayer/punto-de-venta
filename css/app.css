@@ -742,6 +742,7 @@ h3 kbd.sc { font-weight: 500; }
 .inbox-thumb img { width: 100%; height: 100%; object-fit: cover; display: none; }
 .inbox-thumb.ok img { display: block; } .inbox-thumb.ok .spinner, .inbox-thumb.err .spinner { display: none; }
 .inbox-thumb.err::after { content: "×"; color: var(--muted); font-size: 1.4rem; }
+.inbox-pdf { cursor: pointer; color: var(--muted); grid-auto-flow: row; gap: 0; font-weight: 600; } .inbox-pdf .ic { font-size: 1.5rem; }
 
 /* Espacio en la nube (Ajustes) */
 .hl-row { margin: 8px 0 12px; }
@@ -1020,3 +1021,9 @@ tr.has-free > td:first-child { box-shadow: inset 4px 0 0 #f97316; }
 .make-line .num { width: 80px; }
 .make-times { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; gap: 10px; margin: 14px 0 6px; }
 .make-times input { width: 80px; }
+/* Favoritos: atajo Ctrl+número en la tarjeta y lista para ordenarlos */
+.tile kbd.tile-key { position: absolute; top: 6px; left: 6px; z-index: 2; margin: 0; background: rgba(255,255,255,.92); }
+.fav-row { cursor: grab; } .fav-row.dragging { opacity: .5; }
+.fav-row kbd.fav-key { min-width: 58px; text-align: center; font-size: .72rem; }
+.po-ticket { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rv-manual td { background: rgba(16,185,129,.06); }
