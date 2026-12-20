@@ -575,23 +575,46 @@ function showCopy(title, text) {
   const inp = $('.dialog-copy', d.wrap); inp.focus(); inp.select();
 }
 let modalClose = null;
-function openModal(html, { wide = false, onClose, closeX = false } = {}) {
+// Todas las ventanas se cierran solo con la X de la esquina superior derecha (o Esc). Un clic afuera ya no cierra:
+// la X se resalta para indicar dónde está. dirty(): la ventana tiene algo capturado sin guardar (p. ej. un conteo);
+// mientras sea así, Esc tampoco cierra, la X pregunta antes de descartar y el navegador avisa si se cierra la pestaña.
+let modalDirty = null;
+function openModal(html, { wide = false, onClose, dirty = null, dirtyMsg = '' } = {}) {
   const m = $('#modal');
-  m.innerHTML = `<div class="modal-box ${wide ? 'wide' : ''} ${closeX ? 'has-x' : ''}" tabindex="-1">${closeX ? '<button class="modal-x" data-action="close" title="Cerrar" aria-label="Cerrar"><i class="ic ic-x"></i></button>' : ''}${html}</div>`;
+  m.innerHTML = `<div class="modal-box ${wide ? 'wide' : ''}" tabindex="-1"><button type="button" class="modal-x" data-action="close-x" title="Cerrar" aria-label="Cerrar"><i class="ic ic-x"></i></button><div class="modal-body">${html}</div></div>`;
+  // Los botones "Cerrar" o "Cancelar" de abajo sobran: la ventana se cierra con la X
+  $$('.btn.ghost[data-action="close"]', m).forEach((b) => b.remove());
+  $$('.row.end', m).forEach((r) => { if (!r.children.length) r.remove(); });
   m.classList.remove('hidden');
   modalClose = onClose || null;
+  modalDirty = dirty ? { test: dirty, msg: dirtyMsg } : null;
   const first = $('input:not([type=hidden]),select,textarea', m);
   // El cursor pasa a la ventana (si no tiene casillas, a la ventana misma) para que el teclado no siga en lo de atrás
   if (matchMedia('(pointer:fine)').matches) (first || $('.modal-box', m)).focus();
   return m;
 }
+const modalIsDirty = () => !$('#modal').classList.contains('hidden') && !!modalDirty?.test();
+// Resalta la X (clic afuera de la ventana, o Esc con algo sin guardar)
+function nudgeModalX() {
+  const x = $('#modal .modal-x');
+  if (!x) return;
+  x.classList.remove('nudge'); void x.offsetWidth; x.classList.add('nudge');
+}
+// La X: si hay algo sin guardar, pregunta antes (el foco queda en "No" para que un Enter de más no descarte)
+async function closeModalX() {
+  if (modalIsDirty() && !await ask(modalDirty.msg || '¿Cerrar sin guardar? Se perderá lo que capturaste.', { yes: 'Sí, cerrar sin guardar', no: 'No, seguir aquí', danger: true, safe: true })) return;
+  closeModal();
+}
 function closeModal() {
   $('#modal').classList.add('hidden');
   $('#modal').innerHTML = '';
+  modalDirty = null;
   const fn = modalClose; modalClose = null;
   if (fn) fn();
   if (S.view === 'sell' && isDesktop()) $('#sellSearch')?.focus();
 }
+// Ctrl+W, cerrar la pestaña o recargar con un conteo a medias: el navegador pregunta antes de salir
+window.addEventListener('beforeunload', (e) => { if (modalIsDirty()) { e.preventDefault(); e.returnValue = ''; } });
 
 function renderSyncBadge(st) {
   renderSyncBar(st);
@@ -1651,7 +1674,8 @@ function quickCountModal(extra = [], values = {}, hidden = []) {
     <div class="qc-search">${catalogSearchBox(0, 'qcSearch', 'Contar otro producto: nombre, código de barras o SKU…')}${hasScanner() ? '<button type="button" class="btn icon" id="qcScan" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}</div>
     ${neg.length ? `<p><button type="button" class="btn sm" id="qcNeg"><i class="ic ic-alert"></i> Agregar ${Math.min(NEG_BATCH, neg.length)} en negativo</button> <small class="muted">${neg.length} producto${neg.length === 1 ? '' : 's'} con existencia menor a cero</small></p>` : ''}
     <p class="muted"><small>La <b>✕</b> quita el producto solo de este conteo: la próxima vez vuelve a aparecer.${admin ? ' Los <b>sugeridos</b> aparecen siempre para todos los cajeros; para quitarlos de forma permanente ve a <b>Ajustes → Conteo rápido</b>.' : ''}</small></p>
-    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cancelar ${sc('Esc')}</button><button class="btn primary" id="qcSave">Guardar conteo</button></div>`, { wide: true });
+    <div class="row gap end wrap"><button class="btn primary" id="qcSave">Guardar conteo</button></div>`, { wide: true, dirty: () => $$('#modal .qc-in').some((i) => i.value.trim() !== ''),
+    dirtyMsg: '¿Salir sin guardar el conteo? Se perderán las cantidades que ya escribiste.' });
   const m = $('#modal');
   const vals = () => Object.fromEntries($$('.qc-in', m).map((i) => [i.dataset.id, i.value]));
   const upd = (inp) => {
@@ -1767,7 +1791,8 @@ function negativesModal() {
     ${list.length ? '<input id="ngFind" type="search" placeholder="Buscar o escanear en esta lista…" aria-label="Buscar en esta lista">' : ''}
     <div class="qc-list neg-list">${list.map((p) => row(p, negReason(types.get(p.id)))).join('') || '<p class="muted">Ningún producto está en negativo.</p>'}
       <p class="muted hidden" id="ngNone">Ningún producto de esta lista coincide.</p></div>
-    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button>${list.length ? '<button class="btn primary" id="ngSave">Guardar conteo</button>' : ''}</div>`, { wide: true });
+    <div class="row gap end wrap"><button class="btn ghost" data-action="close">Cerrar</button>${list.length ? '<button class="btn primary" id="ngSave">Guardar conteo</button>' : ''}</div>`, { wide: true, dirty: () => $$('#modal .ng-in').some((i) => i.value.trim() !== ''),
+    dirtyMsg: '¿Salir sin guardar el conteo? Se perderán las cantidades que ya escribiste.' });
   const m = $('#modal');
   const visible = () => $$('.ng-in', m).filter((i) => i.offsetParent);
   const find = $('#ngFind', m);
@@ -3738,7 +3763,7 @@ function productCard(p, tab = 'stock', limit = 100) {
       <button class="btn" id="pcCsv"><i class="ic ic-download"></i> Exportar historial</button>
       ${can('stock_adjust') && !noStock(p) ? '<button class="btn" id="pcAdjust">Ajustar existencia</button>' : ''}
       ${can('products_edit') ? '<button class="btn primary" id="pcEdit">Editar producto</button>' : ''}
-    </div>`, { wide: true, closeX: true });
+    </div>`, { wide: true });
   $$('.tab').forEach((b) => b.addEventListener('click', () => productCard(p, b.dataset.tab)));
   $$('[data-po]').forEach((b) => b.addEventListener('click', () => {
     const o = S.pos.find((x) => x.id === b.dataset.po);
@@ -3883,7 +3908,7 @@ function viewPurchases() {
       <tbody>${shown.map(({ kind, rec }) => (kind === 'po' ? ((o) => `<tr>
         <td>${esc(o.folio)}${o.source === 'ai_ticket' ? ' <span title="Creada desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${o.edited_at ? ` <span class="badge" title="Editada el ${esc(dateTime(o.edited_at))}${o.edited_by ? ` por ${esc(o.edited_by)}` : ''}">Editada</span>` : ''}${pendingLines(o).length && (o.status === 'draft' || o.status === 'sent') ? ` <span class="badge pend">${pendingLines(o).length} pendiente(s)</span>` : ''}</td>
         <td>${esc(o.supplier_name || '—')}${matchLinesHtml(o, q)}</td><td>${dateTime(o.created_at)}</td>
-        <td><span class="badge ${o.status}">${PO_STATUS[o.status]}</span>${isAdmin() && o.status === 'received' && lowMarginLines(o).length ? ` <button class="badge pend lm-badge" data-lm="${o.id}" title="Productos con margen menor a ${pctFmt(MIN_MARGIN)}">Margen bajo: ${lowMarginLines(o).length}</button>` : ''}</td>
+        <td><span class="badge ${o.status}">${PO_STATUS[o.status]}</span>${isAdmin() && o.status === 'received' ? marginSummaryBtn(o) : ''}</td>
         <td class="r">${fmt(o.total)}${num(o.discount_amount) ? `<br><small class="muted">desc. ${esc(discLabel(o))}</small>` : ''}${num(o.tax_amount) ? `<br><small class="muted">imp. ${esc(taxLabel(o))}</small>` : ''}</td>
         <td class="r">${can('purchases') ? `<button class="btn sm" data-action="po-open" data-id="${o.id}">Abrir</button>` : ''}</td></tr>`)(rec) : expenseRow(rec))).join('') || `<tr><td colspan="6" class="muted">${empty}</td></tr>`}</tbody>
     </table></div>
@@ -3902,7 +3927,7 @@ function expenseRow(e) {
 
 afterRender.purchases = (main) => {
   fillInboxThumbs(main);
-  $$('[data-lm]', main).forEach((b) => b.addEventListener('click', () => { const o = S.pos.find((x) => x.id === b.dataset.lm); if (o) lowMarginModal(o, lowMarginLines(o)); }));
+  $$('[data-lm]', main).forEach((b) => b.addEventListener('click', () => { const o = S.pos.find((x) => x.id === b.dataset.lm); if (o) lowMarginModal(o); }));
   const set = (k, v) => { S.purchFilter[k] = v; S.purchLimit = 100; render(); };
   $('#pfType', main)?.addEventListener('change', (e) => set('type', e.target.value));
   $('#pfSup', main).addEventListener('change', (e) => set('sup', e.target.value));
@@ -4045,28 +4070,51 @@ const netCost = (o, i) => ((o.discount_prorate !== false || (num(o.tax_amount) &
 const MIN_MARGIN = 0.35;
 const marginOf = (price, cost) => (Number(price) > 0 && Number(cost) > 0 ? (Number(price) - Number(cost)) / Number(cost) : null);
 const pctFmt = (m) => `${(Math.round(m * 1000) / 10).toLocaleString('es-MX')}%`;
-function lowMarginLines(o) {
+// Colores del margen: rojo menos de 30 %, amarillo de 30 a 34.9 %, verde 35 % o más
+const MARGIN_BAD = 0.30;
+const marginTone = (m) => (m === null ? '' : m < MARGIN_BAD ? 'bad' : m < MIN_MARGIN ? 'mid' : 'good');
+const marginPill = (m) => (m === null ? '<small class="muted">sin costo</small>' : `<span class="mg mg-${marginTone(m)}">${pctFmt(m)}</span>`);
+// Margen de un renglón de compra con el precio de venta actual del producto
+const lineMarginHtml = (i, cost) => { const p = product(i.product_id); return !p || isIgnoredLine(i) ? '' : marginPill(cost > 0 ? marginOf(p.price, cost) : null); };
+// Margen de cada producto de la orden con su precio de venta actual (todos, no solo los bajos)
+function marginLines(o) {
   const out = [];
   for (const i of o.items || []) {
     const p = product(i.product_id);
-    if (!p) continue;
+    if (!p || isIgnoredLine(i)) continue;
     const cost = r2(netCost(o, i));
     const m = marginOf(p.price, cost);
-    if (m != null && cost > 0 && m < MIN_MARGIN) out.push({ p, cost, margin: m });
+    if (m != null && cost > 0) out.push({ p, cost, margin: m });
   }
   return out;
 }
-function lowMarginModal(o, lines) {
-  openModal(`<h2><i class="ic ic-alert"></i> Margen menor a ${pctFmt(MIN_MARGIN)}</h2>
-    <p>En la compra <b>${esc(o.folio)}</b>${o.supplier_name ? ` (${esc(o.supplier_name)})` : ''}, ${lines.length === 1 ? 'este producto deja' : `estos ${lines.length} productos dejan`} un margen menor al ${pctFmt(MIN_MARGIN)} con su precio de venta actual:</p>
+const lowMarginLines = (o) => marginLines(o).filter((l) => l.margin < MIN_MARGIN);
+const marginCounts = (lines) => ({ bad: lines.filter((l) => marginTone(l.margin) === 'bad').length, mid: lines.filter((l) => marginTone(l.margin) === 'mid').length, good: lines.filter((l) => marginTone(l.margin) === 'good').length });
+// Resumen para la lista de compras: cuántos productos en rojo, amarillo y verde
+function marginSummaryBtn(o) {
+  const lines = marginLines(o);
+  if (!lines.length) return '';
+  const c = marginCounts(lines);
+  return ` <button class="mg-sum" data-lm="${o.id}" title="Márgenes de esta compra: ${c.bad} menos de ${pctFmt(MARGIN_BAD)}, ${c.mid} de ${pctFmt(MARGIN_BAD)} a ${pctFmt(MIN_MARGIN)}, ${c.good} de ${pctFmt(MIN_MARGIN)} o más">${c.bad ? `<span class="mg-dot bad">${c.bad}</span>` : ''}${c.mid ? `<span class="mg-dot mid">${c.mid}</span>` : ''}${c.good ? `<span class="mg-dot good">${c.good}</span>` : ''}<span>Márgenes</span></button>`;
+}
+function lowMarginModal(o) {
+  const lines = marginLines(o).sort((a, b) => a.margin - b.margin);
+  const c = marginCounts(lines);
+  openModal(`<h2><i class="ic ic-trending"></i> Márgenes de la compra ${esc(o.folio)}</h2>
+    <p class="muted">${o.supplier_name ? `${esc(o.supplier_name)} · ` : ''}${lines.length} producto${lines.length === 1 ? '' : 's'} con su precio de venta actual. Primero los de menor margen.</p>
+    <div class="mg-legend">
+      <span class="mg-chip bad"><b>${c.bad}</b> menos de ${pctFmt(MARGIN_BAD)}</span>
+      <span class="mg-chip mid"><b>${c.mid}</b> de ${pctFmt(MARGIN_BAD)} a ${pctFmt(MIN_MARGIN)}</span>
+      <span class="mg-chip good"><b>${c.good}</b> ${pctFmt(MIN_MARGIN)} o más</span>
+    </div>
     <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Costo</th><th class="r">Precio</th><th class="r">Margen</th><th class="r">Precio para ${pctFmt(MIN_MARGIN)}</th><th></th></tr></thead>
-    <tbody>${lines.map((l) => `<tr><td>${esc(l.p.name)}</td><td class="r">${fmt(l.cost)}</td><td class="r">${fmt(l.p.price)}</td><td class="r neg"><b>${pctFmt(l.margin)}</b></td>
-      <td class="r">${fmt(Math.ceil(l.cost * (1 + MIN_MARGIN) * 2) / 2)}</td>
-      <td class="r">${can('products_edit') ? `<button class="btn sm" data-lm-edit="${l.p.id}">Cambiar precio</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+    <tbody>${lines.map((l) => `<tr><td>${esc(l.p.name)}</td><td class="r">${fmt(l.cost)}</td><td class="r">${fmt(l.p.price)}</td><td class="r">${marginPill(l.margin)}</td>
+      <td class="r">${l.margin < MIN_MARGIN ? fmt(Math.ceil(l.cost * (1 + MIN_MARGIN) * 2) / 2) : '<small class="muted">—</small>'}</td>
+      <td class="r">${can('products_edit') && l.margin < MIN_MARGIN ? `<button class="btn sm" data-lm-edit="${l.p.id}">Cambiar precio</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
     <p class="muted"><small>Margen sobre el costo = (precio − costo) ÷ costo. El precio sugerido redondea a 50 centavos hacia arriba.</small></p>
     <div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>`, { wide: true });
   $$('[data-lm-edit]').forEach((b) => b.addEventListener('click', () => {
-    productModal(product(b.dataset.lmEdit), { onSaved: () => { const again = lowMarginLines(o); if (again.length) lowMarginModal(o, again); }, onCancel: () => lowMarginModal(o, lowMarginLines(o)) });
+    productModal(product(b.dataset.lmEdit), { onSaved: () => lowMarginModal(o), onCancel: () => lowMarginModal(o) });
   }));
 }
 
@@ -4205,12 +4253,13 @@ function poReceivedModal(o, opts = {}) {
     </div>
     <p class="muted"><small>${o.source === 'tortilla' ? 'La existencia se sumó al anotar cada entrega.' : 'El inventario ya se actualizó con esta compra.'}</small></p>
     ${o.ticket_photo === '' ? '<p class="muted"><small>La foto del ticket ya se borró (se guardan 90 días).</small></p>' : ''}
-    <div class="table-wrap"><table class="table compact po-read"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th></tr></thead>
+    <div class="table-wrap"><table class="table compact po-read"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th>${isAdmin() ? '<th class="r">Margen</th>' : ''}</tr></thead>
     <tbody>${o.items.map((i) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}${isIgnoredLine(i) ? ' po-ign' : ''}">
       <td>${isIgnoredLine(i) ? `<s>${esc(i.name)}</s> <span class="badge">Ignorado</span>` : esc(i.name)}${isPerishLine(i) ? ' <span class="badge"><i class="ic ic-leaf"></i> Perecederos</span>' : ''}${i.ticket_name && i.ticket_name !== i.name ? `<br><small class="muted">ticket: ${esc(i.ticket_name)}</small>` : ''}</td>
       <td class="r">${esc(qtyLabel(i))}</td><td class="r">${fmt(num(i.cost))}</td>
       ${showNet ? `<td class="r"><small class="muted">${isIgnoredLine(i) ? '' : fmt(netCost(o, i))}</small></td>` : ''}
-      <td class="r">${isIgnoredLine(i) ? `<s class="muted">${fmt(num(i.qty) * num(i.cost))}</s>` : fmt(num(i.qty) * num(i.cost))}</td></tr>`).join('')}</tbody></table></div>
+      <td class="r">${isIgnoredLine(i) ? `<s class="muted">${fmt(num(i.qty) * num(i.cost))}</s>` : fmt(num(i.qty) * num(i.cost))}</td>
+      ${isAdmin() ? `<td class="r">${lineMarginHtml(i, netCost(o, i))}</td>` : ''}</tr>`).join('')}</tbody></table></div>
     <div class="po-totals">
       <div class="po-line"><span>Subtotal${nIgn ? ` <small class="muted">(${nIgn} ignorado${nIgn === 1 ? '' : 's'}, no cuentan)</small>` : ''}</span><b>${fmt(tt.subtotal)}</b></div>
       ${tt.discount ? `<div class="po-line"><span>Descuento ${esc(discLabel(o))}${o.discount_prorate !== false ? ' <small class="muted">(repartido en el costo)</small>' : ''}</span><b class="neg">−${fmt(tt.discount)}</b></div>` : ''}
@@ -4250,6 +4299,16 @@ function poModal(order, opts = {}) {
   // La foto elegida se sube al guardar la orden (ticketFile = { b64, type, name }).
   const asksTicket = !locked && !editing && (o.source || 'manual') === 'manual';
   let ticketFile = null;
+  // ¿Hay algo capturado sin guardar? (para que la X pregunte antes de descartar la orden)
+  const snap = (x) => JSON.stringify([x.supplier_id || '', x.expected_date || '', x.notes || '', x.discount_type, num(x.discount_value), x.discount_prorate, x.tax_type, num(x.tax_value), x.tax_prorate, !!x.no_ticket,
+    (x.items || []).map((i) => [i.product_id || '', i.name || '', num(i.qty), num(i.cost), i.line || '', !!i.pending])]);
+  const base = snap(o);
+  const poDirty = () => {
+    if (locked) return false;
+    const m = $('#modal');
+    const now = { ...o, supplier_id: $('#poSup', m)?.value ?? o.supplier_id, expected_date: $('#poDate', m)?.value ?? o.expected_date, notes: $('#poNotes', m)?.value ?? o.notes };
+    return (isNew && o.items.length > 0) || !!ticketFile || snap(now) !== base;
+  };
   const draw = () => {
     const tt = poTotals(o);
     o.total = tt.total;
@@ -4272,7 +4331,7 @@ function poModal(order, opts = {}) {
       ${opts.fromTicket && !locked ? `<div class="info"><i class="ic ic-sparkles"></i> <span>Orden creada desde el ticket. Si el proveedor dio <b>descuento</b>, aplícalo abajo; después usa <b>Recibir mercancía</b> para sumar al inventario${pendingLines(o).length ? ' (cuando ya no haya pendientes)' : ''}, o <b>Guardar</b> para recibirla más tarde.</span>
         ${opts.fromTicket.total > 0 && !tt.discount && tt.subtotal - opts.fromTicket.total > 0.5 ? `<button type="button" class="btn sm" id="poTicketDisc">Aplicar la diferencia con el ticket como descuento: ${fmt(r2(tt.subtotal - opts.fromTicket.total))}</button>` : ''}
         ${opts.fromTicket.total > 0 && !tt.tax && opts.fromTicket.total - (tt.subtotal - tt.discount) > 0.5 ? `<button type="button" class="btn sm" id="poTicketTax">Aplicar la diferencia con el ticket como impuestos: ${fmt(r2(opts.fromTicket.total - (tt.subtotal - tt.discount)))}</button>` : ''}</div>` : ''}
-      <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th><th></th></tr></thead>
+      <div class="table-wrap"><table class="table compact"><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Costo unit.</th>${showNet ? '<th class="r">Costo neto</th>' : ''}<th class="r">Importe</th>${isAdmin() ? '<th class="r">Margen</th>' : ''}<th></th></tr></thead>
       <tbody>${o.items.map((i, idx) => `<tr class="${opts.highlight && i.product_id === opts.highlight ? 'hl' : ''}${isIgnoredLine(i) ? ' po-ign' : ''}">
         <td>${((i.product_id || isPerishLine(i) || isIgnoredLine(i)) && !changing.has(idx)) || locked ? `${isIgnoredLine(i) ? `<s>${esc(i.name)}</s> <span class="badge">Ignorado</span>` : esc(i.name)}${isPendingLine(i) ? ' <span class="badge pend">Pendiente</span>' : ''}${isPerishLine(i) ? ' <span class="badge"><i class="ic ic-leaf"></i> Perecederos · no suma inventario</span>' : ''}${!locked && S.tracked.has(i.product_id) ? ` <small class="muted">· exist. ${stockOf(i.product_id)}</small>` : ''}${!locked && isAdmin() && i.product_id ? (() => { const lc = lastSupplierCost(i.product_id, o.supplier_id); return lc && lc.po_id !== o.id ? `<br><small class="muted" title="Último costo con este proveedor (solo lo ve el administrador)">últ. costo con ${esc(lc.supplier_name || 'el proveedor')}: ${fmt(lc.cost)} · ${esc(dateTime(lc.at))}</small>` : ''; })() : ''}${i.ticket_name && i.ticket_name !== i.name ? `<br><small class="muted">ticket: ${esc(i.ticket_name)}</small>` : ''}
             ${!locked && (i.product_id || isPerishLine(i) || isIgnoredLine(i)) ? `<button type="button" class="btn sm ghost poChange" data-idx="${idx}" title="Elegir otro producto para este renglón">Cambiar</button>` : ''}`
@@ -4286,6 +4345,7 @@ function poModal(order, opts = {}) {
         <td class="r"><input class="poCost num" data-idx="${idx}" value="${i.cost}" inputmode="decimal" ${locked || isIgnoredLine(i) ? 'disabled' : ''}></td>
         ${showNet ? `<td class="r"><small class="muted poNet" data-idx="${idx}">${isIgnoredLine(i) ? '' : fmt(num(i.cost) * tt.factor)}</small></td>` : ''}
         <td class="r poImp" data-idx="${idx}">${isIgnoredLine(i) ? `<s class="muted">${fmt(num(i.qty) * num(i.cost))}</s>` : fmt(num(i.qty) * num(i.cost))}</td>
+        ${isAdmin() ? `<td class="r poMg" data-idx="${idx}">${lineMarginHtml(i, showNet ? num(i.cost) * tt.factor : num(i.cost))}</td>` : ''}
         <td>${locked ? '' : `<button class="btn sm ghost poDel" data-idx="${idx}"><i class="ic ic-x"></i></button>`}</td></tr>`).join('')}</tbody></table></div>
       ${locked || o.source === 'tortilla' ? '' : `<div class="po-add"><b><i class="ic ic-plus-circle"></i> Agregar producto</b>
         <div class="qc-search">${catalogSearchBox('add', 'poAddFind', 'Escribe el nombre, código de barras o SKU…', true)}${hasScanner() ? '<button type="button" class="btn icon" id="poScan" title="Escanear con cámara" aria-label="Escanear con cámara"><i class="ic ic-scan"></i></button>' : ''}</div></div>`}
@@ -4309,7 +4369,7 @@ function poModal(order, opts = {}) {
         ${opts.back ? '<button class="btn ghost" id="poBack"><i class="ic ic-arrow-left"></i> Volver a la ficha</button>' : ''}
         <button class="btn ghost" data-action="close">Cerrar</button>
         ${editing ? `<button class="btn primary" id="poEditSave">Guardar cambios</button>` : !locked ? '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>' + (isNew ? '<button class="btn danger ghost" id="poCancel">Descartar</button>' : '<button class="btn danger ghost" id="poCancel">Cancelar orden</button>') + '<button class="btn" id="poSave">Guardar borrador</button><button class="btn primary" id="poReceive">Recibir mercancía</button>' : '<button class="btn" id="poPrint"><i class="ic ic-printer"></i> Imprimir</button>'}
-      </div>`, { wide: true });
+      </div>`, { wide: true, dirty: poDirty, dirtyMsg: isNew ? '¿Salir sin guardar la orden? Se perderán los productos que ya capturaste.' : '¿Salir sin guardar los cambios de la orden?' });
     $('#poBack', m)?.addEventListener('click', () => opts.back());
     $('#poPhoto', m)?.addEventListener('click', async () => { try { window.open(URL.createObjectURL(await ticketBlob(o.ticket_photo)), '_blank'); } catch (e) { toast(e.message, 'err'); } });
     $('#poTkFile', m)?.addEventListener('change', async (e) => {
@@ -4396,6 +4456,8 @@ function poModal(order, opts = {}) {
       if ($('#poTax', m)) $('#poTax', m).textContent = `+${fmt(t.tax)}`;
       $('#poTotal', m).textContent = fmt(t.total);
       $$('.poNet', m).forEach((el) => { el.textContent = fmt(num(o.items[el.dataset.idx].cost) * t.factor); });
+      const spread = poSpreads(o, t);
+      $$('.poMg', m).forEach((el) => { const it = o.items[el.dataset.idx]; el.innerHTML = lineMarginHtml(it, spread ? num(it.cost) * t.factor : num(it.cost)); });
     };
     $('#poDiscVal', m)?.addEventListener('input', (e) => { o.discount_value = num(e.target.value); recalc(); });
     $('#poDiscVal', m)?.addEventListener('change', () => { sync2(); draw(); });
@@ -4499,7 +4561,7 @@ function poModal(order, opts = {}) {
       toast(status === 'received' ? `Mercancía recibida e inventario actualizado${cashPaid ? ` · egreso de caja ${fmt(cashPaid)}` : ''}` : 'Orden guardada', 'ok');
       opts.back?.();
       // Al administrador se le avisa aquí mismo; a los demás administradores les llega la notificación
-      if (status === 'received' && isAdmin()) { const low = lowMarginLines(o); if (low.length) lowMarginModal(o, low); }
+      if (status === 'received' && isAdmin()) { if (lowMarginLines(o).length) lowMarginModal(o); }
     };
     // Orden manual sin foto del ticket y sin marcar "no tiene ticket": advertencia antes de guardar o recibir
     const ticketOk = async () => {
@@ -4636,7 +4698,7 @@ function poModal(order, opts = {}) {
       toast(`Cambios guardados${diffs.length ? ' · inventario ajustado' : ''}${d ? ` · ${d > 0 ? 'egreso' : 'ingreso'} de caja ${fmt(Math.abs(d))}` : ''}`, 'ok');
       const saved = S.pos.find((x) => x.id === o.id) || o;
       poModal(saved, { back: opts.back });
-      if (isAdmin()) { const low = lowMarginLines(saved); if (low.length) lowMarginModal(saved, low); }
+      if (isAdmin()) { if (lowMarginLines(saved).length) lowMarginModal(saved); }
     };
     // Confirmación de recepción + pregunta de pago con efectivo de la caja
     const receiveModal = () => {
@@ -5742,7 +5804,7 @@ function marginRows(rows) {
   const by = { profit: (a, b) => b.profit - a.profit, low: nul((a, b) => a.margin - b.margin), high: nul((a, b) => b.margin - a.margin), amount: (a, b) => b.amount - a.amount, name: () => 0 }[sort];
   return list.sort((a, b) => by(a, b) || byName(a.p, b.p));
 }
-const marginCell = (m) => `<td class="r nowrap ${m !== null && m < MIN_MARGIN ? 'neg' : ''}">${m === null ? '<small class="muted">sin costo</small>' : `<b>${pctFmt(m)}</b>`}</td>`;
+const marginCell = (m) => `<td class="r nowrap">${marginPill(m)}</td>`;
 function marginTable(rows) {
   const list = marginRows(rows);
   if (!list.length) return '<p class="muted">Ningún producto con estos filtros.</p>';
@@ -6050,13 +6112,17 @@ function applyTheme() {
   const top = $('#mascotTop');
   if ((document.body.dataset.theme || '') === t && (!top || top.dataset.t === `${t}|${who}`)) return;
   const st = document.body.style;
-  THEME_VAR_NAMES.forEach((v) => st.removeProperty(v));
+  THEME_VAR_NAMES.forEach((v) => { st.removeProperty(v); document.documentElement.style.removeProperty(v); }); // también los que puso boot.js
+  const vars = t ? themeVars(t) : null;
   if (t) {
     document.body.dataset.theme = t;
-    Object.entries(themeVars(t)).forEach(([k, v]) => st.setProperty(k, v));
+    Object.entries(vars).forEach(([k, v]) => st.setProperty(k, v));
   } else delete document.body.dataset.theme;
   if (top) { top.innerHTML = t ? mascotSVG(t, 'mascot', who) : ''; top.dataset.t = `${t}|${who}`; }
-  $('meta[name="theme-color"]')?.setAttribute('content', THEMES[t]?.c[1] || '#0f766e');
+  const color = THEMES[t]?.c[1] || '#0f766e';
+  $('meta[name="theme-color"]')?.setAttribute('content', color);
+  // Para la próxima carga: boot.js lo aplica antes de dibujar la página (así no se ve el verde de base un instante)
+  try { localStorage.setItem('pos-theme', JSON.stringify(t ? { vars, color } : {})); } catch { /* sin espacio: no pasa nada */ }
 }
 // Personaje con su saludo, para la venta vacía
 // Capibara feliz en la caja (con el tema activo) para las confirmaciones
@@ -6746,6 +6812,7 @@ async function runImport(plan, map, opts, fileName) {
 // ---------- acciones ----------
 const actions = {
   'close': closeModal,
+  'close-x': closeModalX,
   'add-to-cart': (el) => { const p = product(el.dataset.id); if (p) { addToCart(p); render(); } },
   'cart-inc': (el) => { S.cart[el.dataset.idx].qty += 1; render(); },
   'cart-del': (el) => { S.cart.splice(el.dataset.idx, 1); render(); },
@@ -6927,9 +6994,12 @@ document.addEventListener('click', (e) => {
     if (cleared) render(); // la lista de atrás se actualiza (no toca la ventana que se haya abierto)
     return;
   }
-  if (e.target.id === 'modal') closeModal();
+  if (e.target.id === 'modal') nudgeModalX();
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').classList.contains('hidden')) closeModal(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || $('#modal').classList.contains('hidden')) return;
+  if (modalIsDirty()) nudgeModalX(); else closeModal();
+});
 
 // ---------- atajos de teclado (Vender, en computadora) ----------
 // Ctrl + letra (Cmd en Mac). Se evitan las que el navegador no deja cambiar (Ctrl+N, T, W) y las de
