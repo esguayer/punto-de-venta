@@ -3,12 +3,12 @@
 // a Supabase cuando haya conexión.
 
 const DB_NAME = 'pos-db';
-const DB_VERSION = 13;
+const DB_VERSION = 14;
 
 // Columnas de cada tabla (deben coincidir con supabase/schema.sql).
 export const COLUMNS = {
   products: ['id', 'name', 'sku', 'ext_code', 'barcode', 'category', 'price', 'cost', 'unit', 'min_stock', 'is_favorite', 'active', 'perishable', 'image_path', 'alt_barcodes', 'priority', 'no_stock', 'created_at', 'updated_at', 'deleted'],
-  suppliers: ['id', 'name', 'contact', 'phone', 'email', 'notes', 'created_at', 'updated_at', 'deleted'],
+  suppliers: ['id', 'name', 'contact', 'phone', 'email', 'notes', 'no_visits', 'created_at', 'updated_at', 'deleted'],
   sales: ['id', 'folio', 'device_id', 'session_id', 'items', 'subtotal', 'total', 'payment_method', 'payments', 'cash_received', 'change_given', 'mp_order_id', 'status', 'seller', 'customer_id', 'customer_name', 'created_at', 'updated_at', 'deleted'],
   purchase_orders: ['id', 'folio', 'supplier_id', 'supplier_name', 'status', 'items', 'subtotal', 'discount_type', 'discount_value', 'discount_amount', 'discount_prorate', 'tax_type', 'tax_value', 'tax_amount', 'tax_prorate', 'total', 'cash_paid', 'cash_session_id', 'notes', 'expected_date', 'received_at', 'source', 'ticket_ref', 'ticket_photo', 'no_ticket', 'edited_at', 'edited_by', 'edit_log', 'created_at', 'updated_at', 'deleted'],
   stock_movements: ['id', 'product_id', 'qty', 'type', 'ref_id', 'note', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
@@ -36,6 +36,8 @@ export const COLUMNS = {
   // Gastos (Compras y Gastos): renta, luz, sueldos… lo que no es mercancía. Si se pagó con efectivo de la caja,
   // cash_paid / cash_session_id dicen cuánto y de qué caja (el egreso es un cash_movement de kind 'expense').
   expenses: ['id', 'folio', 'expense_date', 'category', 'description', 'amount', 'supplier_id', 'supplier_name', 'payment_method', 'cash_paid', 'cash_session_id', 'notes', 'edited_at', 'edited_by', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
+  // Visitas de proveedores en el calendario (day = 'AAAA-MM-DD', visit_time 'HH:MM' o vacío; status: planned | done | skipped)
+  supplier_visits: ['id', 'supplier_id', 'supplier_name', 'day', 'visit_time', 'status', 'notes', 'user_name', 'device_id', 'created_at', 'updated_at', 'deleted'],
 };
 export const TABLES = Object.keys(COLUMNS);
 // Tablas que solo se descargan (las administra el servidor): usuarios y permisos

@@ -911,6 +911,22 @@ button.po-fact small { color: var(--primary); }
   .sched-also { grid-template-columns: 1fr; }
 }
 
+/* Horarios: visitas de proveedores */
+.ic-truck { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6h12v11H2zM14 10h4l4 4v3h-8z'/%3E%3Ccircle cx='7' cy='18' r='2'/%3E%3Ccircle cx='17.5' cy='18' r='2'/%3E%3C/svg%3E"); }
+.sup-visit { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 6px 8px; font: inherit; font-size: .82rem; text-align: left; color: var(--text); background: #fff; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.sup-visit:hover, .sup-visit:focus-visible { border-color: var(--primary); outline: none; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+.sup-visit b { overflow-wrap: anywhere; max-width: 100%; }
+.sup-visit .ic { width: 14px; height: 14px; }
+.sup-visit small { color: var(--muted); }
+.sup-visit.guess { border-style: dashed; border-color: #94a3b8; }
+.sup-visit.done { background: #f0fdf4; border-color: #bbf7d0; }
+.sup-visit.skipped b { text-decoration: line-through; color: var(--muted); }
+.sup-visit.ask { background: #fffbeb; border-color: #fde68a; }
+.sched-adds { display: flex; flex-wrap: wrap; gap: 4px; margin-top: auto; }
+.sched-adds .sched-add { margin-top: 0; flex: 1 1 auto; padding-left: 6px; padding-right: 6px; }
+.sup-params { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 8px 0; }
+@media (max-width: 700px) { .sup-visit { flex-direction: row; flex-wrap: wrap; justify-content: space-between; } }
+
 /* Horarios: colores de etiquetas */
 .sched-legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
 .sched-tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; font: inherit; font-size: .82rem; color: var(--text); background: color-mix(in srgb, var(--c) 10%, #fff); border: 1px solid color-mix(in srgb, var(--c) 35%, #fff); border-radius: 20px; }

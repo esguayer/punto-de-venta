@@ -5,6 +5,7 @@ import { VAPID_PUBLIC_KEY } from './config.js';
 import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG, registerSVG, countSVG, boxSVG } from './themes.js';
 import qrcode from './qrcode.js';
 import { analyze, clock } from './analysis.js';
+import { visitPattern, forecast, dailySales, packSize, suggestQty, addDays, daysBetween } from './visits.js';
 
 // ---------- utilidades ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -102,13 +103,13 @@ const S = {
   view: 'sell', products: [], suppliers: [], sales: [], pos: [], staff: [], movements: [], changes: [], stock: new Map(), localImgs: new Map(),
   cart: [], search: '', prodSearch: '', range: 'today', settings: {}, device: null,
   returns: [], returnsBySale: new Map(), appSettings: new Map(), salesSearch: '', salesRange: 'today', salesLimit: 100,
-  customers: [], debtMoves: [], tortilla: [], counts: [], dayDate: '', balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1, shifts: [], schedWeek: '',
+  customers: [], debtMoves: [], tortilla: [], counts: [], dayDate: '', balances: new Map(), debtSearch: '', debtFilter: 'pending', custSearch: '', custFilter: 'frequent', acctFrom: 'debts', resIdx: -1, cartSel: -1, shifts: [], schedWeek: '', visits: [],
   repTab: 'sales', repFrom: '', repTo: '', repOpen: new Set(), mg: { q: '', cat: null, sort: 'profit', scope: 'sold', limit: 100 },
   expenses: [], purchFilter: { q: '', sup: '', type: 'all' }, purchLimit: 100,
 };
 
 async function loadAll() {
-  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr, sco, ibx, wsh, exs] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
+  const [p, su, sa, po, mv, pc, cs, cm, sr, aps, cu, dm, tr, sco, ibx, wsh, exs, svs] = await Promise.all(db.TABLES.map((t) => db.getAll(t)));
   S.products = p.filter((x) => !x.deleted).sort(byName);
   S.suppliers = su.filter((x) => !x.deleted).sort(byName);
   S.sales = sa.filter((x) => !x.deleted).sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -133,6 +134,7 @@ async function loadAll() {
   S.inbox = (ibx || []).filter((x) => !x.deleted).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
   S.shifts = (wsh || []).filter((x) => !x.deleted);
   S.expenses = (exs || []).filter((x) => !x.deleted);
+  S.visits = (svs || []).filter((x) => !x.deleted);
   S.balances = new Map();
   for (const m of S.debtMoves) {
     const b = balanceOf(m.customer_id);
@@ -2262,9 +2264,10 @@ function viewSchedule() {
   const legend = [...new Map(weekShifts.map((sh) => [shiftKey(sh), shiftTitle(sh)])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'es'));
   const drag = admin && isDesktop();
   const canHours = (sh) => !admin && shiftIsOpen(sh);
+  const supVisits = can('purchases') ? visitsBetween(days[0], days[6]) : null;
   const log = weekShifts.flatMap((sh) => shiftLog(sh).map((x) => ({ sh, ...x }))).sort((a, b) => String(b.at).localeCompare(String(a.at)));
   return `<div class="page">
-    <div class="page-head"><h2>Horarios</h2>${admin ? '<div class="row gap wrap"><button class="btn" data-action="sched-copy"><i class="ic ic-calendar"></i> Copiar semana anterior</button></div>' : ''}</div>
+    <div class="page-head"><h2>Horarios</h2>${admin || supVisits ? `<div class="row gap wrap">${supVisits ? '<button class="btn" data-action="visit-orders"><i class="ic ic-truck"></i> Pedidos por proveedor</button>' : ''}${admin ? '<button class="btn" data-action="sched-copy"><i class="ic ic-calendar"></i> Copiar semana anterior</button>' : ''}</div>` : ''}</div>
     <div class="sched-nav">
       <button class="btn icon" data-action="sched-week" data-d="-7" title="Semana anterior" aria-label="Semana anterior"><i class="ic ic-arrow-left"></i></button>
       <div class="grow center"><b>${schWeekTitle(week)}</b><br>${week === schMonday() ? '<small class="muted">Esta semana</small>' : '<button class="btn sm ghost" data-action="sched-week" data-d="0">Ir a esta semana</button>'}</div>
@@ -2273,6 +2276,7 @@ function viewSchedule() {
     ${admin ? `<p class="muted"><small>Toca <b>+ Agregar</b> para poner un turno, o un turno para cambiarlo o quitarlo.${drag ? ' <b>Arrastra</b> un turno a otro día para moverlo; con <b>Ctrl</b> presionada, se copia.' : ''} Los cajeros solo ven los horarios; para dejarles cambiar las horas de una etiqueta, toca la etiqueta aquí abajo.</small></p>` : ''}
     ${admin ? Object.entries(openLabels()).map(([k, name]) => `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-edit"></i> El cajero puede cambiar las horas de <b>${esc(name)}</b>.</span><button class="btn sm" data-action="shift-close" data-key="${esc(k)}" data-name="${esc(name)}">Cerrar permiso</button></div>`).join('')
     : weekShifts.some(canHours) ? `<div class="warn"><i class="ic ic-edit"></i> Puedes cambiar la entrada y la salida de <b>${esc([...new Set(weekShifts.filter(canHours).map(shiftTitle))].join(', '))}</b>: toca el turno. Se le avisa al administrador.</div>` : ''}
+    ${supVisits ? '<p class="muted"><small><i class="ic ic-truck"></i> <b>Proveedores:</b> con línea punteada van las visitas <b>probables</b>, calculadas con tus compras recibidas. Toca una para confirmarla o ver el pedido sugerido.</small></p>' : ''}
     ${legend.length ? `<div class="sched-legend">${legend.map(([k, name]) => (admin ? `<button class="sched-tag" data-action="shift-color" data-key="${esc(k)}" data-name="${esc(name)}" title="Color y permiso de «${esc(name)}»" style="--c:${keyColor(k)}">${esc(name)}${isOpenLabel(k) ? ' <i class="ic ic-edit"></i>' : ''}</button>` : `<span class="sched-tag" style="--c:${keyColor(k)}">${esc(name)}</span>`)).join('')}</div>` : ''}
     <div class="sched-grid">${days.map((d) => `<div class="sched-day ${d === today ? 'today' : ''} ${d < today ? 'past' : ''}" data-day="${d}">
         <div class="sched-dh"><b>${schDayName(d)}</b>${d === today ? ' <span class="badge sent">Hoy</span>' : ''}</div>
@@ -2282,7 +2286,8 @@ function viewSchedule() {
           const attrs = `class="sched-shift ${myId && sh.staff_id === myId ? 'mine' : ''}" style="--c:${shiftColor(sh)}"`;
           return admin ? `<div ${attrs} role="button" tabindex="0" data-action="shift-edit" data-id="${sh.id}" data-day="${d}"${drag ? ' draggable="true" title="Toca para cambiar · arrastra para mover (Ctrl: copiar)"' : ' title="Cambiar o quitar"'}>${inner}</div>` : canHours(sh) ? `<div ${attrs} role="button" tabindex="0" data-action="shift-hours" data-id="${sh.id}" title="Cambiar las horas">${inner}</div>` : `<div ${attrs}>${inner}</div>`;
         }).join('') || '<p class="muted sched-empty"><small>Sin horarios</small></p>'}
-        ${admin ? `<button class="btn sm ghost sched-add" data-action="shift-edit" data-day="${d}">+ Agregar</button>` : ''}
+        ${supVisits ? supVisits.filter((v) => v.day === d).map(visitChip).join('') : ''}
+        ${admin || supVisits ? `<div class="sched-adds">${admin ? `<button class="btn sm ghost sched-add" data-action="shift-edit" data-day="${d}">+ Agregar</button>` : ''}${supVisits ? `<button class="btn sm ghost sched-add" data-action="visit-new" data-day="${d}">+ Proveedor</button>` : ''}</div>` : ''}
       </div>`).join('')}</div>
     ${totals.length ? `<h3>Horas de la semana</h3>
     <div class="table-wrap"><table class="table compact"><thead><tr><th>Turno / persona</th><th class="r">Turnos</th><th class="r">Horas</th></tr></thead>
@@ -2467,6 +2472,217 @@ async function copyPrevWeek() {
     ...src.map((sh) => ['work_shifts', shiftRec({ id: uuid(), day: schAdd(sh.day, 7) }, { label: sh.label, start_time: sh.start_time, end_time: sh.end_time, staff_id: sh.staff_id || null })]),
   ]);
   toast(`Se copiaron ${src.length} turno(s)`, 'ok');
+}
+
+// ---------- VISITAS DE PROVEEDORES ----------
+// En el calendario de Horarios, para quien tiene permiso de Compras. Se juntan tres cosas por proveedor y día: lo registrado
+// a mano (tabla supplier_visits), las compras recibidas o esperadas ese día, y las visitas probables (js/visits.js).
+const VISIT_STATUS = { planned: 'Va a venir', done: 'Vino', skipped: 'No vino' };
+const localDay = (iso) => ymd(new Date(iso));
+const supplierOf = (rec) => S.suppliers.find((s) => supMatches(rec, s)) || null;
+// La tortilla llega todos los días y tiene su propio botón: no cuenta como visita
+const visitOrders = () => S.pos.filter((o) => o.source !== 'tortilla' && o.status !== 'cancelled');
+let visitIdx = { pos: null, visits: null, sup: null, day: '', map: null };
+// supplier_id → { sup, pattern, orders, visits }
+function visitIndex() {
+  const today = ymd(new Date());
+  if (visitIdx.pos === S.pos && visitIdx.visits === S.visits && visitIdx.sup === S.suppliers && visitIdx.day === today) return visitIdx.map;
+  const map = new Map(S.suppliers.map((sup) => [sup.id, { sup, orders: [], visits: [] }]));
+  for (const o of visitOrders()) { const s = supplierOf(o); if (s) map.get(s.id).orders.push(o); }
+  for (const v of S.visits) map.get(v.supplier_id)?.visits.push(v);
+  for (const x of map.values()) {
+    const days = [...x.orders.filter((o) => o.status === 'received' && o.received_at).map((o) => localDay(o.received_at)), ...x.visits.filter((v) => v.status === 'done').map((v) => v.day)];
+    x.pattern = x.sup.no_visits === true ? null : visitPattern(days, today);
+  }
+  visitIdx = { pos: S.pos, visits: S.visits, sup: S.suppliers, day: today, map };
+  return map;
+}
+// Todo lo que hay de un proveedor entre dos días, un elemento por día: { sup, day, visit, received, expected, guess }
+function supplierDays(x, from, to) {
+  const today = ymd(new Date());
+  const days = new Map();
+  const at = (d) => { if (!days.has(d)) days.set(d, { sup: x.sup, day: d, visit: null, received: [], expected: [], guess: null }); return days.get(d); };
+  const inside = (d) => d && d >= from && d <= to;
+  for (const v of x.visits) if (inside(v.day)) { const e = at(v.day); if (!e.visit || String(v.updated_at) > String(e.visit.updated_at)) e.visit = v; }
+  for (const o of x.orders) {
+    if (o.status === 'received') { const d = o.received_at && localDay(o.received_at); if (inside(d)) at(d).received.push(o); }
+    else if (inside(o.expected_date)) at(o.expected_date).expected.push(o);
+  }
+  // Una visita ya anotada cerca reemplaza a la probable (si viene cada quincena, no se espera otra a los dos días)
+  const near = x.pattern?.mode === 'gap' ? Math.floor(x.pattern.gap / 3) : 0;
+  const known = [...x.visits.map((v) => v.day), ...x.orders.map((o) => (o.status === 'received' ? o.received_at && localDay(o.received_at) : o.expected_date)).filter(Boolean)];
+  for (const g of forecast(x.pattern, today, to < addDays(today, 60) ? to : addDays(today, 60))) {
+    if (inside(g.day) && !known.some((d) => Math.abs(daysBetween(d, g.day)) <= near)) at(g.day).guess = g;
+  }
+  return [...days.values()];
+}
+const visitsBetween = (from, to) => [...visitIndex().values()].flatMap((x) => supplierDays(x, from, to))
+  .sort((a, b) => a.day.localeCompare(b.day) || String(a.visit?.visit_time || '99').localeCompare(String(b.visit?.visit_time || '99')) || a.sup.name.localeCompare(b.sup.name, 'es'));
+const willCome = (e) => (e.visit ? e.visit.status === 'planned' : !e.received.length && (e.expected.length > 0 || !!e.guess));
+// Próximas visitas (registradas, esperadas o probables) desde un día
+const nextVisits = (supId, from) => { const x = visitIndex().get(supId); return x ? supplierDays(x, from, addDays(from, 60)).filter(willCome).sort((a, b) => a.day.localeCompare(b.day)) : []; };
+function visitState(e) {
+  const today = ymd(new Date());
+  if (e.received.length || e.visit?.status === 'done') return { cls: 'done', text: `Vino${e.received.length ? ` · ${e.received.map((o) => o.folio).join(', ')}` : ''}` };
+  if (e.visit?.status === 'skipped') return { cls: 'skipped', text: e.day < today ? 'No vino' : 'No viene' };
+  if (e.visit || e.expected.length) return e.day < today ? { cls: 'ask', text: '¿Vino?' } : { cls: '', text: e.expected.length ? `Pedido ${e.expected.map((o) => o.folio).join(', ')}` : 'Va a venir' };
+  return { cls: 'guess', text: e.guess.sure ? 'Probable' : 'Posible' };
+}
+function visitChip(e) {
+  const st = visitState(e);
+  return `<button type="button" class="sup-visit ${st.cls}" data-action="visit-open" data-day="${e.day}" data-sup="${e.sup.id}"${e.guess ? ` title="${esc(e.guess.why)}"` : ''}><b><i class="ic ic-truck"></i> ${esc(e.sup.name)}</b><small>${e.visit?.visit_time ? `${schHm(e.visit.visit_time)} · ` : ''}${esc(st.text)}</small></button>`;
+}
+const visitRec = (base, f) => ({ ...base, ...f, user_name: userName(), device_id: S.device.id });
+
+// Registrar, confirmar o cambiar la visita de un proveedor
+function visitModal({ day, supId = '' }) {
+  if (!S.suppliers.length) return openModal('<h2>Visita de proveedor</h2><p>Primero da de alta a tus proveedores en <b>Compras y Gastos → Proveedores</b>.</p><div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>');
+  const x = supId ? visitIndex().get(supId) : null;
+  if (supId && !x) return toast('Ese proveedor ya no existe', 'err');
+  const e = x ? supplierDays(x, day, day)[0] || { sup: x.sup, day, visit: null, received: [], expected: [], guess: null } : null;
+  const cur = e?.visit || null;
+  const today = ymd(new Date());
+  const status = cur?.status || (day < today || e?.received.length ? 'done' : 'planned');
+  const orders = e ? [...e.received, ...e.expected] : [];
+  openModal(`<h2><i class="ic ic-truck"></i> ${e ? esc(e.sup.name) : 'Registrar visita de proveedor'}</h2>
+    <p class="muted">${schDayName(day)}</p>
+    ${e?.guess ? `<div class="info"><i class="ic ic-calendar"></i> <span><b>Visita ${e.guess.sure ? 'probable' : 'posible'}.</b> ${esc(e.guess.why)}. Guárdala para confirmarla, o marca <i>${VISIT_STATUS.skipped}</i> si no vendrá.</span></div>` : ''}
+    ${orders.map((o) => `<div class="row gap wrap"><span class="grow">Orden <b>${esc(o.folio)}</b> <span class="badge ${o.status}">${PO_STATUS[o.status]}</span></span><button type="button" class="btn sm" data-action="po-open" data-id="${o.id}">Ver orden</button></div>`).join('')}
+    <div class="form-grid">
+      ${e ? '' : `<label class="span2">Proveedor<select id="viSup"><option value="">— Elige proveedor —</option>${S.suppliers.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>`}
+      <label>Día<input type="date" id="viDay" value="${esc(day)}"></label>
+      <label>Hora <small class="muted">(opcional)</small><input type="time" id="viTime" value="${esc(cur?.visit_time || '')}"></label>
+      <label class="span2">¿Qué pasó?<select id="viStatus">${Object.entries(VISIT_STATUS).map(([k, l]) => `<option value="${k}" ${k === status ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="span2">Notas<input id="viNotes" value="${esc(cur?.notes || '')}" maxlength="200" autocomplete="off"></label>
+    </div>
+    <div class="row gap end wrap">${cur ? '<button class="btn danger ghost" id="viDel">Quitar</button>' : ''}${e?.guess ? '<button class="btn ghost" id="viMute">No predecir sus visitas</button>' : ''}<span class="grow"></span>
+      ${e ? '<button class="btn" id="viOrder"><i class="ic ic-box"></i> Pedido sugerido</button>' : ''}<button class="btn primary" id="viOk">Guardar visita</button></div>`);
+  $('#viOrder')?.addEventListener('click', () => supplierOrderModal(e.sup.id, day));
+  $('#viMute')?.addEventListener('click', async () => {
+    if (!(await ask(`¿Dejar de predecir las visitas de ${e.sup.name}? Puedes volver a activarlo en Proveedores → Editar.`, { yes: 'No predecir' }))) return;
+    closeModal();
+    await saveMany([['suppliers', { ...e.sup, no_visits: true }]]);
+    toast(`Ya no se predicen las visitas de ${e.sup.name}`, 'ok');
+  });
+  $('#viDel')?.addEventListener('click', async () => {
+    if (!(await ask(`¿Quitar la visita registrada de ${e.sup.name}?`, { yes: 'Quitar' }))) return;
+    closeModal();
+    await saveMany([['supplier_visits', visitRec(cur, { deleted: true })]]);
+    toast('Visita quitada', 'ok');
+  });
+  $('#viOk').addEventListener('click', async () => {
+    const sup = e?.sup || S.suppliers.find((s) => s.id === $('#viSup').value);
+    const to = $('#viDay').value;
+    if (!sup) return toast('Elige el proveedor', 'err');
+    if (!to) return toast('Elige el día', 'err');
+    const st = $('#viStatus').value;
+    if (st === 'done' && to > today) return toast('Ese día todavía no llega: elige «Va a venir»', 'err');
+    const f = { supplier_id: sup.id, supplier_name: sup.name, day: to, visit_time: $('#viTime').value, status: st, notes: $('#viNotes').value.trim() };
+    // Una sola visita por proveedor y día: si ya hay una registrada en ese día, se cambia esa
+    const same = S.visits.find((v) => v.supplier_id === sup.id && v.day === to && v.id !== cur?.id);
+    const pairs = [['supplier_visits', visitRec(cur || same || { id: uuid() }, f)]];
+    if (cur && same) pairs.push(['supplier_visits', visitRec(same, { deleted: true })]);
+    // Al pasar una visita probable a otro día, la de este día deja de esperarse
+    if (e?.guess && to !== day) pairs.push(['supplier_visits', visitRec({ id: uuid() }, { supplier_id: sup.id, supplier_name: sup.name, day, visit_time: '', status: 'skipped', notes: `Cambió al ${schDayName(to).toLowerCase()}` })]);
+    closeModal();
+    await saveMany(pairs);
+    toast('Visita guardada', 'ok');
+  });
+}
+
+// Productos que se le compran a un proveedor (órdenes recibidas de los últimos 6 meses), con lo que conviene pedirle
+function supplierOrderLines(supId, day, cover) {
+  const today = ymd(new Date());
+  const from = addDays(today, -180);
+  const mine = visitIndex().get(supId)?.orders || [];
+  const bought = new Map(); // product_id → cantidades compradas, de la más reciente a la más vieja
+  for (const o of mine.filter((o) => o.status === 'received' && o.received_at && localDay(o.received_at) >= from).sort((a, b) => String(b.received_at).localeCompare(String(a.received_at)))) {
+    for (const i of o.items || []) {
+      if (!i.product_id || isIgnoredLine(i) || !(num(i.qty) > 0)) continue;
+      if (!bought.has(i.product_id)) bought.set(i.product_id, []);
+      bought.get(i.product_id).push(num(i.qty));
+    }
+  }
+  // Lo que ya viene en camino: órdenes de cualquier proveedor sin recibir de las últimas 3 semanas
+  const coming = new Map();
+  for (const o of visitOrders()) if (o.status !== 'received' && localDay(o.created_at) >= addDays(today, -21)) for (const i of o.items || []) if (i.product_id) coming.set(i.product_id, r2((coming.get(i.product_id) || 0) + num(i.qty)));
+  const prods = [...bought.keys()].map(product).filter((p) => p && p.active !== false);
+  const sales = dailySales(prods.map((p) => p.id), S.movements, stockOf, today, localDay);
+  const wait = Math.max(0, daysBetween(today, day));
+  return prods.map((p) => {
+    const s = sales.get(p.id);
+    const tracked = S.tracked.has(p.id);
+    const last = productSupplierCosts(p.id)[0];
+    // Si lo último se compró con otro proveedor que también viene, no se marca (se le pediría dos veces); si fue en una tienda, sí
+    const other = last && last.supplier_id && last.supplier_id !== supId ? last.supplier_name : '';
+    const pack = isBulk(p) ? 1 : packSize(bought.get(p.id));
+    const on = coming.get(p.id) || 0;
+    const qty = suggestQty({ stock: tracked ? stockOf(p.id) : 0, min: tracked ? p.min_stock : 0, rate: s.rate, wait, cover, coming: on, pack, bulk: isBulk(p) });
+    return { p, s, tracked, other, pack, coming: on, qty, on: qty > 0 && tracked && !(other && visitIndex().get(last.supplier_id)?.pattern) };
+  }).sort((a, b) => Number(b.on) - Number(a.on) || Number(b.qty > 0) - Number(a.qty > 0) || b.s.rate - a.s.rate || byName(a.p, b.p));
+}
+function supplierOrderModal(supId, day) {
+  const x = visitIndex().get(supId);
+  if (!x) return toast('Ese proveedor ya no existe', 'err');
+  const today = ymd(new Date());
+  const next = nextVisits(supId, today);
+  day = day && day >= today ? day : next[0]?.day || today;
+  const after = next.find((v) => v.day > day);
+  let cover = after ? daysBetween(day, after.day) : x.pattern?.mode === 'gap' ? x.pattern.gap : 7;
+  let known = !!after || x.pattern?.mode === 'gap';
+  let all = false;
+  let list = supplierOrderLines(supId, day, cover);
+  const costOf = (l) => (isAdmin() && lastSupplierCost(l.p.id, supId)?.cost) || l.p.cost || 0;
+  // Al redibujar, el campo que tenía el cursor puede volver a avisar que cambió: se atiende una sola vez
+  let busy = false;
+  const recalc = () => { if (busy) return; busy = true; try { list = supplierOrderLines(supId, day, cover); draw(); } finally { busy = false; } };
+  const summary = () => { const c = list.filter((l) => l.on && l.qty > 0); return `${c.length} producto(s)${can('see_costs') ? ` · aprox. <b>${fmt(c.reduce((t, l) => t + l.qty * costOf(l), 0))}</b>` : ''}`; };
+  const draw = () => {
+    const shown = list.map((l, i) => ({ l, i })).filter(({ l }) => all || l.qty > 0);
+    const rest = list.length - list.filter((l) => l.qty > 0).length;
+    openModal(`<h2><i class="ic ic-truck"></i> Pedido sugerido · ${esc(x.sup.name)}</h2>
+      <div class="sup-params"><label>Día en que llega<input type="date" id="soDay" min="${today}" value="${esc(day)}"></label>
+        <label>Que alcance para (días)<input id="soCover" class="num" inputmode="numeric" value="${cover}"></label></div>
+      <p class="muted"><small>${known ? 'Los días van de esa visita a la siguiente.' : 'Aún no se sabe cada cuánto viene: se usan 7 días; cámbialo si hace falta.'} Se calcula con lo vendido en las últimas 4 semanas (sin contar los días agotado), lo que hay, lo que ya está pedido y 3 días de colchón. Si siempre compras por paquete, se redondea al paquete.</small></p>
+      ${list.length ? `<div class="table-wrap"><table class="table compact"><thead><tr><th></th><th>Producto</th><th class="r">Exist.</th><th class="r">Vende al día</th><th class="r">Pedir</th>${can('see_costs') ? '<th class="r">Costo</th>' : ''}</tr></thead>
+        <tbody>${shown.map(({ l, i }) => { const st = stockOf(l.p.id); return `<tr class="${l.on ? '' : 'inactive'}">
+          <td><input type="checkbox" class="soOn" data-i="${i}" aria-label="Pedir ${esc(l.p.name)}" ${l.on ? 'checked' : ''}></td>
+          <td>${esc(l.p.name)}${[l.other ? `última compra con ${esc(l.other)}` : '', l.tracked ? '' : 'sin control de existencia: solo por ventas', l.tracked && st < 0 ? '<span class="neg">existencia negativa: cuéntalo antes de pedir</span>' : '', l.coming ? `ya pedido: ${l.coming}` : '', l.pack > 1 ? `paquete de ${l.pack}` : '', l.s.out ? `agotado ${l.s.out} día(s)` : ''].filter(Boolean).map((t) => `<br><small class="muted">${t}</small>`).join('')}</td>
+          <td class="r ${l.tracked && isLow(l.p) ? 'low' : ''}">${l.tracked ? st : '—'}</td><td class="r">${r2(l.s.rate)}</td>
+          <td class="r"><input class="soQty num" data-i="${i}" aria-label="Cantidad de ${esc(l.p.name)}" value="${l.qty}" inputmode="decimal"></td>
+          ${can('see_costs') ? `<td class="r">${fmt(costOf(l))}</td>` : ''}</tr>`; }).join('') || `<tr><td colspan="6" class="muted">Con lo que hay alcanza: no hace falta pedir nada.</td></tr>`}</tbody></table></div>
+        ${rest ? `<p><button type="button" class="btn sm ghost" id="soAll">${all ? 'Ocultar los que no hacen falta' : `Ver también ${rest} que no hacen falta`}</button></p>` : ''}`
+    : '<p class="muted">Todavía no hay compras recibidas de este proveedor con productos del catálogo. Cuando recibas la primera, aquí saldrá su pedido sugerido.</p>'}
+      <div class="row gap end wrap"><span class="grow" id="soSum">${summary()}</span><button class="btn ghost" data-action="close">Cancelar</button><button class="btn primary" id="soGo" ${list.length ? '' : 'disabled'}>Crear orden</button></div>`, { wide: true });
+    $('#soDay').addEventListener('change', (ev) => { if (ev.target.value && ev.target.value >= today) { day = ev.target.value; const a = nextVisits(supId, today).find((v) => v.day > day); if (a) { cover = daysBetween(day, a.day); known = true; } } recalc(); });
+    $('#soCover').addEventListener('change', (ev) => { cover = Math.min(90, Math.max(1, Math.round(num(ev.target.value)) || 7)); recalc(); });
+    $('#soAll')?.addEventListener('click', () => { all = !all; draw(); });
+    $$('.soOn').forEach((el) => el.addEventListener('change', () => { list[el.dataset.i].on = el.checked; el.closest('tr').classList.toggle('inactive', !el.checked); $('#soSum').innerHTML = summary(); }));
+    $$('.soQty').forEach((el) => el.addEventListener('input', () => {
+      const l = list[el.dataset.i]; l.qty = num(el.value); l.on = l.qty > 0;
+      const row = el.closest('tr'); row.classList.toggle('inactive', !l.on); $('.soOn', row).checked = l.on; $('#soSum').innerHTML = summary();
+    }));
+    $('#soGo').addEventListener('click', () => {
+      const items = list.filter((l) => l.on && l.qty > 0).map((l) => ({ product_id: l.p.id, name: l.p.name, qty: l.qty, cost: costOf(l) }));
+      if (!items.length) return toast('Elige al menos un producto con cantidad', 'err');
+      poModal({ id: uuid(), folio: '', supplier_id: supId, supplier_name: x.sup.name, status: 'draft', source: 'manual', expected_date: day, notes: 'Pedido sugerido por ventas e inventario', total: 0, items });
+    });
+  };
+  draw();
+}
+// Lista de proveedores con su próxima visita, para armar el pedido de cualquiera
+function supplierOrdersModal() {
+  const today = ymd(new Date());
+  const rows = [...visitIndex().values()].filter((x) => x.orders.some((o) => o.status === 'received'))
+    .map((x) => ({ sup: x.sup, next: nextVisits(x.sup.id, today)[0] || null }))
+    .sort((a, b) => String(a.next?.day || '9').localeCompare(String(b.next?.day || '9')) || byName(a.sup, b.sup));
+  const loose = S.pos.filter((o) => o.source !== 'tortilla' && o.status === 'received' && !supplierOf(o)).length;
+  openModal(`<h2><i class="ic ic-truck"></i> Pedidos por proveedor</h2>
+    <p class="muted">Elige un proveedor para ver qué conviene pedirle según tus ventas y tu inventario.</p>
+    <div class="list">${rows.map((r) => `<div class="list-row"><div><b>${esc(r.sup.name)}</b><br><small class="muted">${r.next ? `${schDayName(r.next.day)} · ${esc(visitState(r.next).text)}` : 'Sin próxima visita'}</small></div><button class="btn sm" data-so="${r.sup.id}">Ver pedido</button></div>`).join('') || '<p class="muted">Aún no hay compras recibidas con proveedor.</p>'}</div>
+    ${loose ? `<p class="muted"><small>${loose} compra(s) recibida(s) no tienen proveedor y no cuentan para las predicciones. Puedes ponérselo con <b>Editar</b> en la orden.</small></p>` : ''}
+    <div class="row end"><button class="btn ghost" data-action="close">Cerrar</button></div>`);
+  $$('[data-so]').forEach((b) => b.addEventListener('click', () => supplierOrderModal(b.dataset.so, '')));
 }
 
 // ---------- CLIENTES ----------
@@ -3892,7 +4108,7 @@ function viewPurchases() {
       <div class="row gap wrap">
         ${can('purchases') ? '<button class="btn primary" data-action="po-new">+ Nueva orden</button><button class="btn primary" data-action="exp-new"><i class="ic ic-wallet"></i> + Gasto</button>' : ''}
         ${can('ai_tickets') ? '<button class="btn accent" data-action="ticket-ai"><i class="ic ic-sparkles"></i> Analizar ticket con IA</button>' : ''}
-        ${can('purchases') ? '<button class="btn" data-action="po-suggest">Existencia baja</button><button class="btn" data-action="suppliers">Proveedores</button>' : ''}
+        ${can('purchases') ? '<button class="btn" data-action="visit-orders"><i class="ic ic-truck"></i> Pedidos por proveedor</button><button class="btn" data-action="po-suggest">Existencia baja</button><button class="btn" data-action="suppliers">Proveedores</button>' : ''}
       </div></div>
     ${viewInbox()}
     ${pendingCount() && seesPending() ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> <b>${pendingCount()} producto(s) pendiente(s) de dar de alta</b> en ${pendingOrders().length} orden(es) creada(s) desde tickets: ${pendingOrders().map((o) => esc(o.folio)).join(', ')}.</span>${pendingOrders().length === 1 ? `<button class="btn sm primary" data-action="po-open" data-id="${pendingOrders()[0].id}">Resolver</button>` : ''}</div>` : ''}
@@ -4792,7 +5008,8 @@ function supplierModal(s, onSaved, onCancel) {
     <label>Contacto<input name="contact" value="${esc(s.contact)}"></label>
     <label>Teléfono<input name="phone" value="${esc(s.phone)}" inputmode="tel"></label>
     <label class="span2">Correo<input name="email" value="${esc(s.email)}" type="email"></label>
-    <label class="span2">Notas<input name="notes" value="${esc(s.notes)}"></label></form>
+    <label class="span2">Notas<input name="notes" value="${esc(s.notes)}"></label>
+    <label class="check span2"><input type="checkbox" id="sNoVisits" ${s.no_visits === true ? 'checked' : ''}> No predecir sus visitas <small class="muted">(p. ej. una tienda a la que vas a comprar)</small></label></form>
     ${!isNew && isAdmin() ? (() => { const rows = supplierProductCosts(s.id); return `<details class="sc-box"><summary><i class="ic ic-tag"></i> Últimos costos de este proveedor${rows.length ? ` <small class="muted">(${rows.length} producto${rows.length === 1 ? '' : 's'})</small>` : ''}</summary>${supplierCostsHtml(rows, { by: 'product' })}</details>`; })() : ''}
     <div class="row gap end wrap">${isNew || !isAdmin() ? '' : '<button class="btn danger ghost" id="sDel">Eliminar</button><span class="grow"></span>'}<button class="btn ghost" id="sCancel">Cancelar</button><button class="btn primary" id="sSave">Guardar</button></div>`);
   $('#sCancel').addEventListener('click', () => { closeModal(); onCancel?.(); });
@@ -4811,7 +5028,7 @@ function supplierModal(s, onSaved, onCancel) {
   $('#sSave').addEventListener('click', async () => {
     const f = Object.fromEntries(new FormData($('#sForm')));
     if (!f.name.trim()) return toast('El nombre es obligatorio', 'err');
-    const rec = { ...s, ...f, name: f.name.trim() };
+    const rec = { ...s, ...f, name: f.name.trim(), no_visits: $('#sNoVisits').checked };
     closeModal();
     await saveMany([['suppliers', rec]]);
     onSaved?.(rec);
@@ -6954,6 +7171,9 @@ const actions = {
   'mg-product': (el) => { const p = product(el.dataset.id); if (p) productCard(p); },
   'calculator': () => calculatorModal(),
   'sched-copy': () => copyPrevWeek(),
+  'visit-new': guard('purchases', (el) => visitModal({ day: el.dataset.day })),
+  'visit-open': guard('purchases', (el) => visitModal({ day: el.dataset.day, supId: el.dataset.sup })),
+  'visit-orders': guard('purchases', () => supplierOrdersModal()),
   'go-settings': () => { S.view = 'settings'; closeModal(); render(); window.scrollTo(0, 0); },
   'app-install': async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; render(); },
   'push-on': () => pushEnable(),
