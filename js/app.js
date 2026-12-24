@@ -5,7 +5,7 @@ import { VAPID_PUBLIC_KEY } from './config.js';
 import { THEMES, THEME_VAR_NAMES, MASCOTS, seasonTheme, themeVars, mascotSVG, registerSVG, countSVG, boxSVG } from './themes.js';
 import qrcode from './qrcode.js';
 import { analyze, clock } from './analysis.js';
-import { visitPattern, forecast, dailySales, packSize, suggestQty, addDays, daysBetween } from './visits.js';
+import { visitPattern, forecast, dailySales, packSize, suggestQty, rankSuppliers, addDays, daysBetween } from './visits.js';
 
 // ---------- utilidades ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -2680,7 +2680,7 @@ function supplierOrdersModal() {
   openModal(`<h2><i class="ic ic-truck"></i> Pedidos por proveedor</h2>
     <p class="muted">Elige un proveedor para ver qué conviene pedirle según tus ventas y tu inventario.</p>
     <div class="list">${rows.map((r) => `<div class="list-row"><div><b>${esc(r.sup.name)}</b><br><small class="muted">${r.next ? `${schDayName(r.next.day)} · ${esc(visitState(r.next).text)}` : 'Sin próxima visita'}</small></div><button class="btn sm" data-so="${r.sup.id}">Ver pedido</button></div>`).join('') || '<p class="muted">Aún no hay compras recibidas con proveedor.</p>'}</div>
-    ${loose ? `<p class="muted"><small>${loose} compra(s) recibida(s) no tienen proveedor y no cuentan para las predicciones. Puedes ponérselo con <b>Editar</b> en la orden.</small></p>` : ''}
+    ${loose ? `<p class="muted"><small>${loose} compra(s) recibida(s) no tienen proveedor y no cuentan para las predicciones. <button type="button" class="btn sm" data-action="po-nosup">Ponerles proveedor</button></small></p>` : ''}
     <div class="row end"><button class="btn ghost" data-action="close">Cerrar</button></div>`);
   $$('[data-so]').forEach((b) => b.addEventListener('click', () => supplierOrderModal(b.dataset.so, '')));
 }
@@ -4111,6 +4111,7 @@ function viewPurchases() {
         ${can('purchases') ? '<button class="btn" data-action="visit-orders"><i class="ic ic-truck"></i> Pedidos por proveedor</button><button class="btn" data-action="po-suggest">Existencia baja</button><button class="btn" data-action="suppliers">Proveedores</button>' : ''}
       </div></div>
     ${viewInbox()}
+    ${ordersNoSupplier().length ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> <b>${ordersNoSupplier().length} orden(es) sin proveedor.</b></span><button class="btn sm" data-action="po-nosup">Ponerles proveedor</button></div>` : ''}
     ${pendingCount() && seesPending() ? `<div class="warn row gap wrap"><span class="grow"><i class="ic ic-alert"></i> <b>${pendingCount()} producto(s) pendiente(s) de dar de alta</b> en ${pendingOrders().length} orden(es) creada(s) desde tickets: ${pendingOrders().map((o) => esc(o.folio)).join(', ')}.</span>${pendingOrders().length === 1 ? `<button class="btn sm primary" data-action="po-open" data-id="${pendingOrders()[0].id}">Resolver</button>` : ''}</div>` : ''}
     <div class="row gap wrap purch-filters">
       ${can('purchases') ? `<select id="pfType" title="Qué mostrar">${[['all', 'Compras y gastos'], ['po', 'Solo órdenes de compra'], ['exp', 'Solo gastos']].map(([v, l]) => `<option value="${v}" ${f.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
@@ -4123,7 +4124,7 @@ function viewPurchases() {
       <thead><tr><th>Folio</th><th>Proveedor / concepto</th><th>Fecha</th><th>Estado</th><th class="r">Total</th><th></th></tr></thead>
       <tbody>${shown.map(({ kind, rec }) => (kind === 'po' ? ((o) => `<tr>
         <td>${esc(o.folio)}${o.source === 'ai_ticket' ? ' <span title="Creada desde ticket con IA"><i class="ic ic-sparkles"></i></span>' : ''}${o.edited_at ? ` <span class="badge" title="Editada el ${esc(dateTime(o.edited_at))}${o.edited_by ? ` por ${esc(o.edited_by)}` : ''}">Editada</span>` : ''}${pendingLines(o).length && (o.status === 'draft' || o.status === 'sent') ? ` <span class="badge pend">${pendingLines(o).length} pendiente(s)</span>` : ''}</td>
-        <td>${esc(o.supplier_name || '—')}${matchLinesHtml(o, q)}</td><td>${dateTime(o.created_at)}</td>
+        <td>${o.supplier_name ? esc(o.supplier_name) : '<span class="badge pend">Sin proveedor</span>'}${matchLinesHtml(o, q)}</td><td>${dateTime(o.created_at)}</td>
         <td><span class="badge ${o.status}">${PO_STATUS[o.status]}</span>${isAdmin() && o.status === 'received' ? marginSummaryBtn(o) : ''}</td>
         <td class="r">${fmt(o.total)}${num(o.discount_amount) ? `<br><small class="muted">desc. ${esc(discLabel(o))}</small>` : ''}${num(o.tax_amount) ? `<br><small class="muted">imp. ${esc(taxLabel(o))}</small>` : ''}</td>
         <td class="r">${can('purchases') ? `<button class="btn sm" data-action="po-open" data-id="${o.id}">Abrir</button>` : ''}</td></tr>`)(rec) : expenseRow(rec))).join('') || `<tr><td colspan="6" class="muted">${empty}</td></tr>`}</tbody>
@@ -4497,6 +4498,78 @@ function poReceivedModal(o, opts = {}) {
   $('#poPrint', m)?.addEventListener('click', () => printPO(o));
 }
 
+// ---------- ÓRDENES SIN PROVEEDOR ----------
+const noSupplier = (o) => !o.supplier_id && o.source !== 'tortilla';
+// Proveedores que explican los productos de una orden, según las compras recibidas: { sure, list: [{ sup, hits }], total }
+function supplierGuess(o) {
+  const lines = (x) => (x.items || []).filter((i) => i.product_id && !isIgnoredLine(i)).map((i) => i.product_id);
+  const past = [];
+  for (const x of visitOrders()) {
+    if (x.status !== 'received' || x.id === o.id) continue;
+    const s = supplierOf(x);
+    if (s) past.push({ supplier: s.id, products: lines(x) });
+  }
+  const r = rankSuppliers(lines(o), past);
+  const list = r.list.filter((x) => r.sure || x.score >= r.known * 0.15).slice(0, r.sure ? 1 : 3).map((x) => ({ sup: S.suppliers.find((s) => s.id === x.supplier), hits: x.hits }));
+  return { sure: r.sure, list, total: r.total };
+}
+const guessText = (g) => (!g.list.length ? '' : g.sure ? `Por sus productos parece de <b>${esc(g.list[0].sup.name)}</b> (${g.list[0].hits} de ${g.total} se le han comprado antes).` : 'Por sus productos podría ser de alguno de estos:');
+const guessButtons = (g, attr) => g.list.map((x) => `<button type="button" class="btn sm ${g.sure ? 'primary' : ''}" ${attr}="${x.sup.id}">${g.sure ? 'Usar ' : ''}${esc(x.sup.name)}</button>`).join('');
+// Alerta antes de guardar o recibir. Devuelve el id del proveedor elegido, '' para seguir sin proveedor o null para corregir.
+function askSupplier(o, receiving) {
+  const g = supplierGuess(o);
+  return new Promise((resolve) => {
+    let d;
+    const done = (v) => { d.close(); resolve(v); };
+    d = dialog(`<p class="dialog-msg"><b>Esta orden no tiene proveedor.</b><br>Sin él no cuenta en los costos por proveedor ni en las visitas y pedidos sugeridos.${g.list.length ? `<br><br>${guessText(g)}` : ''}</p>
+      ${g.list.length ? `<div class="row gap wrap">${guessButtons(g, 'data-use')}</div>` : ''}
+      <div class="row gap end wrap"><button type="button" class="btn ghost" data-none="1">${receiving ? 'Seguir' : 'Guardar'} sin proveedor</button><button type="button" class="btn ${g.sure ? '' : 'primary'}" data-pick="1">Elegir proveedor</button></div>`, {
+      onKey: (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); done(null); }
+        else if (e.key === 'Enter') { e.preventDefault(); document.activeElement?.closest?.('.dialog') ? document.activeElement.click() : done(null); }
+      },
+    });
+    d.wrap.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (b) done(b.dataset.use || (b.dataset.none ? '' : null)); else if (e.target === d.wrap) done(null);
+    });
+    $('[data-pick]', d.wrap).focus();
+  });
+}
+// Las que ya se guardaron sin proveedor y todavía puede corregir quien está usando la app
+const ordersNoSupplier = () => S.pos.filter((o) => noSupplier(o) && o.status !== 'cancelled' && can('purchases') && (o.status !== 'received' || canEditReceived(o)));
+function noSupplierModal() {
+  const list = ordersNoSupplier();
+  if (!list.length) return openModal('<h2>Órdenes sin proveedor</h2><p class="row gap"><span class="pos"><i class="ic ic-check"></i></span> Todas las órdenes tienen proveedor.</p><div class="row end"><button class="btn primary" data-action="close">Entendido</button></div>');
+  openModal(`<h2>Órdenes sin proveedor</h2>
+    <p class="muted">${list.length} orden(es). Solo se cambia el proveedor: no se tocan el inventario, los costos ni la caja.</p>
+    <div class="list">${list.map((o) => { const g = supplierGuess(o); const names = (o.items || []).filter((i) => !isIgnoredLine(i)).map((i) => product(i.product_id)?.name || i.name); return `<div class="list-row ns-row" data-o="${o.id}"><div class="grow"><b>${esc(o.folio)}</b> <span class="badge ${o.status}">${PO_STATUS[o.status]}</span> <small class="muted">${dateTime(o.received_at || o.created_at)} · ${fmt(o.total)}</small>
+      <br><small class="muted">${esc(names.slice(0, 3).join(', '))}${names.length > 3 ? ` y ${names.length - 3} más` : ''}</small>
+      ${g.list.length ? `<br><small>${guessText(g)}</small><div class="row gap wrap">${guessButtons(g, 'data-use')}</div>` : ''}
+      <div class="row gap wrap"><select class="nsSel grow" aria-label="Proveedor de ${esc(o.folio)}"><option value="">— Elige otro proveedor —</option>${S.suppliers.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select><button type="button" class="btn sm" data-action="po-open" data-id="${o.id}">Ver orden</button></div></div></div>`; }).join('')}</div>`, { wide: true });
+  const set = async (row, id) => {
+    const o = S.pos.find((x) => x.id === row.dataset.o), sup = S.suppliers.find((s) => s.id === id);
+    if (!o || !sup) return;
+    if (!noSupplier(o)) { toast('Esa orden ya tiene proveedor'); return noSupplierModal(); }
+    if (o.status === 'received' && !canEditReceived(o)) return toast('Ya pasó el día en que se recibió esta orden: solo el administrador puede editarla', 'err');
+    $$('button, select', row).forEach((x) => { x.disabled = true; });
+    const rec = { ...o, supplier_id: sup.id, supplier_name: sup.name };
+    if (o.status === 'received') {
+      rec.edited_at = new Date().toISOString(); rec.edited_by = userName();
+      rec.edit_log = [...(Array.isArray(o.edit_log) ? o.edit_log : []), { at: rec.edited_at, by: rec.edited_by, total_before: num(o.total), total_after: num(o.total), cash_before: num(o.cash_paid), cash_after: num(o.cash_paid), changes: poChangeLines(o, rec) }];
+    }
+    await saveMany([['purchase_orders', rec]]);
+    toast(`${o.folio}: proveedor ${sup.name}`, 'ok');
+    noSupplierModal();
+  };
+  $$('.ns-row').forEach((row) => {
+    $$('[data-use]', row).forEach((b) => b.addEventListener('click', () => set(row, b.dataset.use)));
+    $('.nsSel', row).addEventListener('change', async (e) => {
+      const s = S.suppliers.find((x) => x.id === e.target.value);
+      if (s && await ask(`¿Poner a ${s.name} como proveedor de esta orden?`, { yes: 'Sí, ponerlo', danger: false })) set(row, s.id); else e.target.value = '';
+    });
+  });
+}
 function poModal(order, opts = {}) {
   const editing = order?.status === 'received' && !!order.folio && opts.edit === true && canEditReceived(order);
   if (order?.status === 'received' && order.folio && !editing) return poReceivedModal(structuredClone(order), opts);
@@ -4529,6 +4602,7 @@ function poModal(order, opts = {}) {
     const tt = poTotals(o);
     o.total = tt.total;
     const showNet = poSpreads(o, tt);
+    const guess = !locked && noSupplier(o) && o.items.some((i) => i.product_id) ? supplierGuess(o) : null;
     const m = openModal(`<h2>${isNew ? 'Nueva orden de compra' : `${editing ? 'Editar orden' : 'Orden'} ${esc(o.folio)}`} <span class="badge ${o.status}">${PO_STATUS[o.status]}</span></h2>
       ${editing ? `<div class="info"><i class="ic ic-edit"></i> <span>Estás editando una compra ya recibida. Al guardar se ajusta el inventario con la diferencia de cantidades, se recalcula el total y, si se pagó con efectivo de caja, puedes ajustar el pago. <b>Se avisa al administrador.</b></span></div>` : ''}
       <div class="form-grid">
@@ -4536,6 +4610,7 @@ function poModal(order, opts = {}) {
         <label>Fecha esperada<input type="date" id="poDate" value="${esc(o.expected_date || '')}" ${locked ? 'disabled' : ''}></label>
         <label class="span2">Notas<input id="poNotes" value="${esc(o.notes || '')}" ${locked ? 'disabled' : ''}></label>
       </div>
+      ${guess ? `<div class="warn row gap wrap" id="poNoSup"><span class="grow"><i class="ic ic-alert"></i> <b>Falta el proveedor.</b> ${guessText(guess)}</span>${guessButtons(guess, 'data-posup')}</div>` : ''}
       ${o.ticket_photo ? '<p><button type="button" class="btn sm" id="poPhoto"><i class="ic ic-camera"></i> Ver foto del ticket</button></p>' : o.ticket_photo === '' ? '<p class="muted"><small>La foto del ticket ya se borró (se guardan 90 días).</small></p>' : ''}
       ${asksTicket && !o.ticket_photo && o.ticket_photo !== '' ? (ticketFile
         ? `<div class="info po-ticket"><i class="ic ic-camera"></i> <span class="grow">Ticket listo: <b>${esc(ticketFile.name)}</b>. Se guarda con la orden.</span><button type="button" class="btn sm ghost" id="poTkDrop">Quitar</button></div>`
@@ -4618,7 +4693,18 @@ function poModal(order, opts = {}) {
     };
     $('#poSup', m)?.addEventListener('change', (e) => {
       if (e.target.value === '__new') { sync2(); o.supplier_id = ''; supplierModal(null, (s) => { o.supplier_id = s.id; draw(); }, draw); }
+      else $('#poNoSup', m)?.classList.toggle('hidden', !!e.target.value);
     });
+    $$('[data-posup]', m).forEach((b) => b.addEventListener('click', () => { sync2(); o.supplier_id = b.dataset.posup; draw(); }));
+    // Sin proveedor: se avisa antes de guardar o recibir, con el que sugieren los productos
+    const supplierOk = async (receiving) => {
+      if (!noSupplier(o)) return true;
+      const id = await askSupplier(o, receiving);
+      const sel = $('#poSup', m);
+      if (id === null) { sel?.scrollIntoView({ block: 'center' }); sel?.focus(); return false; }
+      if (id) { o.supplier_id = id; if (sel) sel.value = id; $('#poNoSup', m)?.classList.add('hidden'); }
+      return true;
+    };
     const assign = (idx, p) => {
       // Otro renglón con el mismo producto: se junta la cantidad (nunca consigo mismo)
       const dup = o.items.findIndex((x, k) => k !== idx && x.product_id === p.id);
@@ -4790,11 +4876,17 @@ function poModal(order, opts = {}) {
       return true;
     };
     // El borrador se puede guardar sin foto (aún no se compra); se pregunta al recibir la mercancía
-    $('#poSave', m)?.addEventListener('click', () => { sync2(); persist('draft'); });
-    $('#poEditSave', m)?.addEventListener('click', () => {
+    $('#poSave', m)?.addEventListener('click', async () => {
+      sync2();
+      const err = validate();
+      if (err) return toast(err, 'err');
+      if (await supplierOk(false)) persist('draft');
+    });
+    $('#poEditSave', m)?.addEventListener('click', async () => {
       sync2();
       const err = validate(true);
       if (err) return toast(err, 'err');
+      if (!await supplierOk(true)) return;
       editConfirm();
     });
     $('#poCancel', m)?.addEventListener('click', async () => {
@@ -4804,7 +4896,7 @@ function poModal(order, opts = {}) {
       sync2();
       const err = validate(true);
       if (err) return toast(err, 'err');
-      if (!await ticketOk()) return;
+      if (!await supplierOk(true) || !await ticketOk()) return;
       receiveModal();
     });
     // --- Edición de una orden ya recibida ---
@@ -7098,6 +7190,7 @@ const actions = {
   'purchases-go': () => { S.view = 'purchases'; render(); window.scrollTo(0, 0); },
   'po-open': guard('purchases', (el) => poModal(S.pos.find((o) => o.id === el.dataset.id))),
   'po-suggest': guard('purchases', () => suggestModal()),
+  'po-nosup': guard('purchases', () => noSupplierModal()),
   'suppliers': guard('purchases', suppliersModal),
   'ticket-ai': guard('ai_tickets', ticketAIModal),
   'sale-open': (el) => saleModal(S.sales.find((x) => x.id === el.dataset.id)),

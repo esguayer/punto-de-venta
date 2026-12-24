@@ -114,3 +114,24 @@ export function suggestQty({ stock, min = 0, rate, wait, cover, coming = 0, pack
   if (bulk) return Math.ceil(need * 10 - 1e-9) / 10;
   return Math.ceil(Math.ceil(need - 1e-9) / pack) * pack;
 }
+
+// ¿De qué proveedor parece una compra? Cada producto reparte un voto entre los proveedores a los que se les ha comprado,
+// según cuántas veces: lo que solo vende uno pesa mucho y lo que se compra en todos lados (p. ej. huevo) casi nada.
+// orders: [{ supplier, products: [ids] }] → { list: [{ supplier, hits, score }], known, total, sure } (sure: el primero es claro)
+export function rankSuppliers(products, orders) {
+  const ids = [...new Set(products)];
+  const by = new Map(ids.map((id) => [id, new Map()]));
+  for (const o of orders) for (const id of new Set(o.products)) { const m = by.get(id); if (m) m.set(o.supplier, (m.get(o.supplier) || 0) + 1); }
+  const tot = new Map();
+  let known = 0;
+  for (const m of by.values()) {
+    const n = [...m.values()].reduce((a, b) => a + b, 0);
+    if (!n) continue;
+    known++;
+    for (const [s, c] of m) { const t = tot.get(s) || { supplier: s, hits: 0, score: 0 }; t.hits++; t.score += c / n; tot.set(s, t); }
+  }
+  const list = [...tot.values()].sort((a, b) => b.score - a.score || b.hits - a.hits);
+  const [a, b] = list;
+  const sure = !!a && known >= ids.length * 0.3 && a.score >= known * 0.5 && (!b || a.score >= b.score * 1.5);
+  return { list, known, total: ids.length, sure };
+}
